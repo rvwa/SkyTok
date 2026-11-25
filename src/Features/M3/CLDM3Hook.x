@@ -506,9 +506,11 @@ static Class gLensPortalCls;
             @try {
                 id blur = ((id (*)(id, SEL, id))objc_msgSend)(F, make, @"gaussianBlur");
                 id sat = ((id (*)(id, SEL, id))objc_msgSend)(F, make, @"colorSaturate");
-                [blur setValue:@12 forKey:@"inputRadius"];
+                // 2.1.13 (owner: «материал стекла как у MargyT, 1 в 1»): its live glass blurs only lightly (≈3 dp), the
+                // colours as they are; the edge band bends what is under it (CLDBarRefraction).
+                [blur setValue:@4 forKey:@"inputRadius"];
                 [blur setValue:@YES forKey:@"inputNormalizeEdges"];
-                [sat setValue:@1.5 forKey:@"inputAmount"];
+                [sat setValue:@1.0 forKey:@"inputAmount"];
                 if (blur && sat) {
                     self.layer.filters = @[sat, blur];
                     @try { [self.layer setValue:@0.25 forKey:@"scale"]; } @catch (__unused NSException *e) {}
@@ -518,6 +520,85 @@ static Class gLensPortalCls;
         }
     }
     return self;
+}
+@end
+
+// The bar's own edge (2.1.13): an 11 pt band along the rim where the page behind the bar is drawn a little larger —
+// the bend of the glass's bevel — and the lit rim, brighter at the top left (0.55 → 0.08 → 0.31 white, 0.8 pt).
+@interface CLDBarEdge : UIView
+- (void)updateForBar:(UIView *)bar page:(UIView *)page;
+@end
+@implementation CLDBarEdge {
+    UIView *_band, *_portal;
+    __weak UIView *_src;
+    CAShapeLayer *_bandMask, *_rimMask;
+    CAGradientLayer *_rim;
+}
+- (instancetype)initWithFrame:(CGRect)f {
+    if ((self = [super initWithFrame:f])) {
+        self.userInteractionEnabled = NO;
+        _band = [UIView new];
+        _band.userInteractionEnabled = NO;
+        _band.clipsToBounds = YES;
+        _bandMask = [CAShapeLayer layer];
+        _bandMask.fillRule = kCAFillRuleEvenOdd;
+        _band.layer.mask = _bandMask;
+        [self addSubview:_band];
+        _rim = [CAGradientLayer layer];
+        _rim.startPoint = CGPointMake(0, 0);
+        _rim.endPoint = CGPointMake(1, 1);
+        _rim.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.55].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.08].CGColor,
+                        (id)[UIColor colorWithWhite:1 alpha:0.31].CGColor];
+        _rimMask = [CAShapeLayer layer];
+        _rimMask.fillColor = UIColor.clearColor.CGColor;
+        _rimMask.strokeColor = UIColor.blackColor.CGColor;
+        _rimMask.lineWidth = 0.8;
+        _rim.mask = _rimMask;
+        [self.layer addSublayer:_rim];
+    }
+    return self;
+}
+- (void)updateForBar:(UIView *)bar page:(UIView *)page {
+    CGRect b = self.bounds;
+    CGFloat rad = b.size.height / 2, t = MIN(11, MIN(b.size.width, b.size.height) / 5);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _rim.frame = b; _rimMask.frame = b;
+    _rimMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 0.4, 0.4) cornerRadius:MAX(0, rad - 0.4)].CGPath;
+    _band.frame = b; _bandMask.frame = b;
+    UIBezierPath *ring = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:rad];
+    [ring appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, t, t) cornerRadius:MAX(0, rad - t)]];
+    _bandMask.path = ring.CGPath;
+    if (page && page.window && ![self isDescendantOfView:page]) {
+        if (_src != page) {
+            [_portal removeFromSuperview];
+            _portal = nil;
+            Class pc = NSClassFromString(@"_UIPortalView");
+            SEL init = NSSelectorFromString(@"initWithSourceView:");
+            if (pc && [pc instancesRespondToSelector:init]) {
+                @try {
+                    _portal = ((id (*)(id, SEL, id))objc_msgSend)([pc alloc], init, page);
+                    for (NSString *k in @[@"hidesSourceView", @"matchesPosition", @"matchesTransform", @"matchesAlpha"])
+                        @try { [_portal setValue:@NO forKey:k]; } @catch (__unused NSException *e) {}
+                    @try { [_portal setValue:@NO forKey:@"allowsHitTesting"]; } @catch (__unused NSException *e) {}
+                } @catch (__unused NSException *e) { _portal = nil; }
+                _portal.userInteractionEnabled = NO;
+                if (_portal) [_band addSubview:_portal];
+            }
+            _src = page;
+        }
+        if (_portal) {
+            // the page as it lies under the bar, 1.08× about the bar's middle (the bevel's bend)
+            const CGFloat m = 1.08;
+            CGRect pr = [page convertRect:page.bounds toView:self];
+            CGPoint c = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
+            _portal.bounds = CGRectMake(0, 0, page.bounds.size.width, page.bounds.size.height);
+            _portal.transform = CGAffineTransformMakeScale(m, m);
+            _portal.center = CGPointMake(c.x + (CGRectGetMidX(pr) - c.x) * m, c.y + (CGRectGetMidY(pr) - c.y) * m);
+            _portal.hidden = NO;
+        }
+    } else _portal.hidden = YES;
+    [CATransaction commit];
 }
 @end
 
@@ -615,7 +696,7 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     CGPoint c = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
     if (_portal) CLDPlaceMirror(_portal, bar, c, b.size, m);
     // At the rim the glass bends harder: what is under the edge band is drawn larger still.
-    if (_ringPortal) CLDPlaceMirror(_ringPortal, bar, c, b.size, m * (1 + 0.10 * st));
+    if (_ringPortal) CLDPlaceMirror(_ringPortal, bar, c, b.size, m * (1 + 0.06 * st));
     _shine.frame = b;
     _shine.backgroundColor = [UIColor colorWithWhite:1 alpha:0.035 * st].CGColor;
     _rim.frame = b; _rimMask.frame = b;
@@ -633,6 +714,7 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     UIVisualEffectView *_glassBG;      // Liquid Glass: the capsule itself (the system's material, when there is no live blur)
     CLDLiveBlur *_liveBG;              // 2.1.12: the live, see-through blur of what is behind the bar
     UIView *_liveTint;                 // its faint tint
+    CLDBarEdge *_edge;                 // 2.1.13: the bent edge band and the lit rim
     CLDBarLens *_barLens;              // 2.1.12: the held lens (a mirror of the bar)
     UILongPressGestureRecognizer *_press;
     CGFloat _mx, _mHold;               // where the drop is along the bar (NAN = not placed yet), how far it is a lens (0…1)
@@ -731,19 +813,22 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
             _selPill.layer.cornerCurve = kCACornerCurveContinuous;
         }
         UIView *bg = _liveBG ?: _glassBG;
+        if (!_edge) _edge = [[CLDBarEdge alloc] initWithFrame:CGRectZero];
         if (bg.superview != self) [self insertSubview:bg atIndex:0];
         if (_liveTint.superview != self) [self insertSubview:_liveTint aboveSubview:bg];
-        if (_selPill.superview != self) [self insertSubview:_selPill aboveSubview:_liveTint];
+        if (_edge.superview != self) [self insertSubview:_edge aboveSubview:_liveTint];
+        if (_selPill.superview != self) [self insertSubview:_selPill aboveSubview:_edge];
     } else {
         [self endDrop];
         [_liveBG removeFromSuperview];
         [_liveTint removeFromSuperview];
+        [_edge removeFromSuperview];
         [_glassBG removeFromSuperview];
         [_selPill removeFromSuperview];
         [_barLens removeFromSuperview];
     }
-    self.layer.shadowOpacity = d == 1 ? 0.18 : d == 2 ? 0.10 : 0.25;
-    self.layer.shadowRadius = d == 1 ? 18 : d == 2 ? 6 : 12;
+    self.layer.shadowOpacity = d == 1 ? 0 : d == 2 ? 0.10 : 0.25;
+    self.layer.shadowRadius = d == 1 ? 0 : d == 2 ? 6 : 12;
 }
 
 - (CLDM3Item *)selectedItem {
@@ -768,6 +853,8 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
         v.frame = b;
         v.layer.cornerRadius = self.layer.cornerRadius;
     }
+    _edge.frame = b;
+    [_edge updateForBar:self page:CLDTabController(self.tabBar).selectedViewController.view];
     if (_dropLink) return;   // in motion: the drop's own tick places it
     CLDM3Item *sel = [self selectedItem];
     _selPill.hidden = sel == nil;
@@ -812,7 +899,7 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
 static const double kDropFollow = 0.040;   // s: how closely the drop follows the finger
 static const double kDropSlide = 0.090;    // s: how softly it slides to a newly opened tab
 static const double kDropGrow = 0.070;     // s: how fast it grows into the lens and back
-static const CGFloat kLensWider = 12, kLensTaller = 12;   // pt per side past the resting drop's size when fully held
+static const CGFloat kLensWider = 12, kLensTaller = 16;   // pt per side past the resting drop's size when fully held
 static const CGFloat kLensMagnify = 0.06;  // the bar under the lens is drawn this much larger
 
 - (CGFloat)slotWidth {
@@ -1175,14 +1262,13 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
             if (_glassBG && !CLDTheme.hasNativeGlass)
                 _glassBG.effect = [UIBlurEffect effectWithStyle:light ? UIBlurEffectStyleSystemUltraThinMaterialLight : UIBlurEffectStyleSystemUltraThinMaterialDark];
             // 2.1.12 (MargyT's look): a faint tint over the live blur, the resting drop a little lighter (darker on light).
-            _liveTint.backgroundColor = light ? [UIColor colorWithWhite:1 alpha:0.42] : [UIColor colorWithWhite:0 alpha:0.18];
+            _liveTint.backgroundColor = light ? [UIColor colorWithWhite:0.93 alpha:0.18] : [UIColor colorWithWhite:0.07 alpha:0.18];
             _selPill.backgroundColor = light ? [UIColor colorWithWhite:0 alpha:20.0 / 255] : [UIColor colorWithWhite:1 alpha:34.0 / 255];
         }
         self.backgroundColor = UIColor.clearColor;
-        self.layer.borderWidth = 0.7;
-        self.layer.borderColor = (light ? [UIColor colorWithWhite:0 alpha:0.08] : [UIColor colorWithWhite:1 alpha:0.16]).CGColor;
+        self.layer.borderWidth = 0;   // the lit rim (CLDBarEdge) is the edge
         UIColor *ink = light ? [UIColor colorWithWhite:0.06 alpha:1] : UIColor.whiteColor;
-        iconC = [ink colorWithAlphaComponent:light ? 0.72 : 0.86];
+        iconC = [ink colorWithAlphaComponent:0.86];
         labelC = iconC;
         // 2.1.10 (owner's description): the open tab's icon and title in the accent blue, lying on the drop.
         // 2.1.11 (owner's video): the open tab takes the mod's accent, kept bright enough to read on the glass.
@@ -1233,7 +1319,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         if (!it.plus) it.pill.backgroundColor = pillC;
         it.label.textColor = design == 1 ? (on ? selIconC : iconC) : labelC;
         // Liquid Glass: every tab keeps a small title under its icon (iOS 26 / the owner's video 1).
-        it.label.font = design == 1 ? [UIFont systemFontOfSize:10 weight:on ? UIFontWeightSemibold : UIFontWeightMedium]
+        it.label.font = design == 1 ? [UIFont systemFontOfSize:10.5 weight:on ? UIFontWeightSemibold : UIFontWeightMedium]
                                     : [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
         it.label.textAlignment = design == 1 ? NSTextAlignmentCenter : NSTextAlignmentNatural;
         BOOL glyphShadow = design == 1 && !_glassLight;   // dark glass: legible over bright video
@@ -1925,7 +2011,8 @@ static void CLDProfilePlate(UIViewController *vc) {
     [shrunk removeAllObjects];
     // Live since 0.55 (owner: «больше функций сразу после включения»): hooks always in, the
     // switch is read here — off hides the plate on the next layout, on draws it.
-    if (!gProfile) { plate.hidden = YES; return; }
+    // 2.1.13 (owner: «новый вид профиля как у MargyT»): its look has no plate under the counters; they stand on the page.
+    if (!gProfile || YES) { plate.hidden = YES; return; }
     NSMutableArray<UIView *> *labels = [NSMutableArray array];
     CLDFindCounters(vc.view, UIScreen.mainScreen.bounds.size.height * 0.6, 30, labels);
     // Only the counters row: a caption inside a button ("Подписки ▾" on another user's

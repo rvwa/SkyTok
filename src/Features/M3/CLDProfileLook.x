@@ -145,33 +145,38 @@ static void CLDStyleButtons(UIView *container) {
     }
 }
 
+// 2.1.13 (owner: «новый вид профиля как у MargyT, прям такой же»; the owner's dump: the card started 12 pt above the bio and
+// covered the counters). One card holds the bio and TikTok's chip row under it: from the bio's first line (after the
+// «Изменить» · «Поделиться» row on your own profile) to the chips' foot, 12 pt from the screen's edges, 14 pt of padding,
+// 24 pt corners, and never above the header's top block.
 static void CLDBioPlate(id comp, UIView *header) {
     UIView *plate = objc_getAssociatedObject(header, kBioPlateKey);
     if (!CLDLookOn() || !header.window) { plate.hidden = YES; return; }
-    NSMutableArray<UIView *> *parts = [NSMutableArray array];
-    for (NSString *k in @[@"bioComponent", @"advancedComponent"]) {
-        UIView *v = CLDCompView(CLDSafeKV(comp, k));
-        if (v && !v.hidden && v.alpha > 0.05 && v.window == header.window && [v isDescendantOfView:header] && v.bounds.size.height >= 12) [parts addObject:v];
-    }
-    if (!parts.count) { plate.hidden = YES; return; }
+    UIView *bio = CLDCompView(CLDSafeKV(comp, @"bioComponent"));
+    UIView *adv = CLDCompView(CLDSafeKV(comp, @"advancedComponent"));
+    // What the bio really shows: its visible content, not our buttons, not empty room.
     CGRect u = CGRectNull;
-    for (UIView *v in parts) u = CGRectUnion(u, [v convertRect:v.bounds toView:header]);
-    // The text itself may be narrower than its component: hug the widest line of what is inside.
-    if (u.size.height < 16 || u.size.width < 80) { plate.hidden = YES; return; }
-    // 2.1.12 (owner: «раздвинь всё чуток, чтобы не налазило; панельки более MD3»): a Material 3 filled card, 12 pt from
-    // the screen's edges, the text 14 pt inside it, 16 pt corners.
+    for (UIView *part in @[bio ?: (UIView *)NSNull.null, adv ?: (UIView *)NSNull.null]) {
+        if (![part isKindOfClass:UIView.class] || part.hidden || part.alpha < 0.05 || ![part isDescendantOfView:header]) continue;
+        NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:part.subviews];
+        for (int n = 0; q.count && n < 300; n++) {
+            UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+            if (v.hidden || v.alpha < 0.05 || [NSStringFromClass(v.class) isEqualToString:@"CLDOwnButton"]) continue;
+            BOOL leaf = [v isKindOfClass:UILabel.class] || [v isKindOfClass:UICollectionViewCell.class] || [v isKindOfClass:UIControl.class]
+                     || [NSStringFromClass(v.class) hasPrefix:@"TTT"];
+            if (leaf && v.bounds.size.width > 4 && v.bounds.size.height > 4) { u = CGRectUnion(u, [v convertRect:v.bounds toView:header]); continue; }
+            [q addObjectsFromArray:v.subviews];
+        }
+    }
+    if (CGRectIsNull(u) || u.size.height < 12) { plate.hidden = YES; return; }
     CGFloat W = header.bounds.size.width;
-    // 2.1.12: the «Изменить» · «Поделиться» row at the bio's top stays outside the card (as in the owner's photo 2).
-    UIView *bioV = parts.firstObject;
-    CGFloat btnRow = 0;
-    for (UIView *v in bioV.subviews) if ([NSStringFromClass(v.class) isEqualToString:@"CLDOwnButton"] && !v.hidden && v.superview) btnRow = MAX(btnRow, CGRectGetMaxY(v.frame) + 8);
-    if (btnRow > 0) { CGFloat top = [bioV convertPoint:CGPointMake(0, btnRow) toView:header].y; CGFloat cut = top - CGRectGetMinY(u); if (cut > 0) { u.origin.y += cut; u.size.height -= cut; } }
-    CGRect f = CGRectMake(12, CGRectGetMinY(u) - (btnRow > 0 ? 4 : 12), W - 24, u.size.height + (btnRow > 0 ? 16 : 24));
-    // Never over the buttons above it.
-    UIView *cta = CLDCompView(CLDSafeKV(comp, @"ctaComponent"));
-    if (cta && [cta isDescendantOfView:header] && !cta.hidden) {
-        CGFloat top = CGRectGetMaxY([cta convertRect:cta.bounds toView:header]) + 8;
-        if (CGRectGetMinY(f) < top && CGRectGetMinY(u) >= top - 2) { f.size.height -= top - f.origin.y; f.origin.y = top; }
+    CGRect f = CGRectMake(12, CGRectGetMinY(u) - 14, W - 24, u.size.height + 28);
+    // never over the block above it (name, counters, avatar — the header's first child)
+    UIView *top = header.subviews.firstObject;
+    for (UIView *s in header.subviews) if (!s.hidden && s != plate && s.bounds.size.height > 40) { top = s; break; }
+    if (top && CGRectGetMaxY(top.frame) + 6 > CGRectGetMinY(f) && CGRectGetMinY(u) > CGRectGetMaxY(top.frame)) {
+        CGFloat t = CGRectGetMaxY(top.frame) + 6;
+        f.size.height -= t - f.origin.y; f.origin.y = t;
     }
     if (!plate) {
         plate = [UIView new];
@@ -179,21 +184,21 @@ static void CLDBioPlate(id comp, UIView *header) {
         plate.layer.cornerCurve = kCACornerCurveContinuous;
         objc_setAssociatedObject(header, kBioPlateKey, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    // Just under the lowest branch of the header that holds the bio (index 0 may be the header's own background).
-    NSUInteger below = header.subviews.count;
-    for (UIView *v in parts) {
-        UIView *br = v;
-        while (br.superview && br.superview != header) br = br.superview;
-        NSUInteger i = [header.subviews indexOfObject:br];
-        if (i != NSNotFound) below = MIN(below, i);
-    }
-    if (plate.superview != header || [header.subviews indexOfObject:plate] > below) {
+    UIView *under = bio && [bio isDescendantOfView:header] ? bio : adv;
+    while (under && under.superview != header) under = under.superview;
+    if (plate.superview != header || (under && [header.subviews indexOfObject:plate] > [header.subviews indexOfObject:under])) {
         [plate removeFromSuperview];
-        [header insertSubview:plate atIndex:MIN(below, header.subviews.count)];
+        if (under) [header insertSubview:plate belowSubview:under]; else [header insertSubview:plate atIndex:0];
     }
+    BOOL dark = header.traitCollection.userInterfaceStyle != UIUserInterfaceStyleLight;
     plate.frame = f;
-    plate.layer.cornerRadius = 16;
-    plate.backgroundColor = [CLDTheme.shared.accentBright colorWithAlphaComponent:0.11];
+    plate.layer.cornerRadius = 24;
+    // A Material 3 surface: a little lighter than the page (darker in the light theme), a breath of the accent.
+    UIColor *acc = CLDTheme.shared.accentBright;
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    [acc getRed:&r green:&g blue:&b alpha:&a];
+    plate.backgroundColor = dark ? [UIColor colorWithRed:0.12 + r * 0.06 green:0.12 + g * 0.06 blue:0.14 + b * 0.06 alpha:0.9]
+                                 : [UIColor colorWithRed:0.93 + r * 0.03 green:0.93 + g * 0.03 blue:0.95 + b * 0.03 alpha:1];
     plate.hidden = NO;
 }
 

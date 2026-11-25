@@ -23,8 +23,8 @@ def log(msg):
     print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
 
 
-def git(*args, cwd=WORK, check=True):
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+def git(*args, cwd=None, check=True):
+    r = subprocess.run(["git", *args], cwd=cwd or WORK, capture_output=True, text=True)
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(a if 'skytok:' not in a else '<url>' for a in args)}: {r.stderr.strip()[:300]}")
     return r.stdout.strip()

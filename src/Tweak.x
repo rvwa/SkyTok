@@ -45,7 +45,7 @@ BOOL CLDModDisabled(void);
             @"topTabs.new"        : @YES,   // 2.1.9: the feed's top tabs on the capsule (a switch again)
             @"nick.shimmer"       : @YES,   // 2.1.10: a slow sheen over gradient nicknames
             @"nick.particles"     : @YES,   // 2.1.10: badge glyphs float up from the badge row
-            @"profile.avatarSide" : @0,     // 2.1.10: 0 as in TikTok, 1 left, 2 right
+            @"profile.avatarSide" : @1,     // 2.1.13: avatar on the left, as in the model look (0 as in TikTok, 2 right)
             @"typing.delete"      : @1,     // 2.1.9: deleted text turns to dust
             @"feature.profileBanner" : @YES,
             @"feature.fillVideo"  : @YES,
