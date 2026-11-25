@@ -18,6 +18,7 @@
 #import "CLDDownloadHUD.h"
 #import "CLDSheet.h"
 #import <objc/runtime.h>
+#import "CLDSafeKV.h"
 #import <objc/message.h>
 #import <Photos/Photos.h>
 
@@ -27,11 +28,11 @@ static AWEAwemeModel *CLDSharedAweme(id ch) {
     Class awemeCls = objc_getClass("AWEAwemeModel");
     if (!awemeCls) return nil;
     @try {
-        id t = [[ch valueForKey:@"context"] valueForKey:@"target"];
+        id t = CLDSafeKV(CLDSafeKV(ch, @"context"), @"target");
         if ([t isKindOfClass:awemeCls]) return t;
     } @catch (__unused NSException *e) {}
     @try {
-        id a = [[ch valueForKey:@"downloadOptions"] valueForKey:@"awemeModel"];
+        id a = CLDSafeKV(CLDSafeKV(ch, @"downloadOptions"), @"awemeModel");
         if ([a isKindOfClass:awemeCls]) return a;
     } @catch (__unused NSException *e) {}
     return nil;
@@ -90,7 +91,7 @@ static BOOL CLDInterceptShare(id ch, id completion) {
         ((void (*)(id, SEL, id))objc_msgSend)(c, @selector(shareWithCompletion:), copied);
     };
     id panel = nil;
-    @try { panel = [ch valueForKey:@"shareView"]; } @catch (__unused NSException *e) {}
+    @try { panel = CLDSafeKV(ch, @"shareView"); } @catch (__unused NSException *e) {}
     SEL dismiss = sel_registerName("dismissAnimated:completion:");
     void (^show)(void) = ^{ CLDShowDownloadMenu(aweme, orig); };
     if ([panel respondsToSelector:dismiss]) ((void (*)(id, SEL, BOOL, void (^)(void)))objc_msgSend)(panel, dismiss, YES, show);
@@ -153,10 +154,10 @@ static NSArray<UIView *> *CLDShareRows(UIView *root) {
 static AWEAwemeModel *CLDPanelAweme(NSArray<UIView *> *rows) {
     for (UIView *row in rows) {
         NSArray *items = nil;
-        @try { items = [row valueForKey:@"items"]; } @catch (__unused NSException *e) {}
+        @try { items = CLDSafeKV(row, @"items"); } @catch (__unused NSException *e) {}
         for (id item in [items isKindOfClass:NSArray.class] ? items : @[]) {
             id ch = nil;
-            @try { ch = [item valueForKey:@"delegate"]; } @catch (__unused NSException *e) {}
+            @try { ch = CLDSafeKV(item, @"delegate"); } @catch (__unused NSException *e) {}
             AWEAwemeModel *a = ch ? CLDSharedAweme(ch) : nil;
             if (a) return a;
         }
@@ -176,21 +177,21 @@ static BOOL CLDIsDownloadTitle(NSString *t) {
 static BOOL CLDPanelHasDownload(NSArray<UIView *> *rows) {
     for (UIView *row in rows) {
         NSArray *items = nil;
-        @try { items = [row valueForKey:@"items"]; } @catch (__unused NSException *e) {}
+        @try { items = CLDSafeKV(row, @"items"); } @catch (__unused NSException *e) {}
         for (id item in [items isKindOfClass:NSArray.class] ? items : @[]) {
             id ch = nil;
-            @try { ch = [item valueForKey:@"delegate"]; } @catch (__unused NSException *e) {}
+            @try { ch = CLDSafeKV(item, @"delegate"); } @catch (__unused NSException *e) {}
             NSString *cn = ch ? NSStringFromClass([ch class]) : @"";
             if ([cn containsString:@"Download"] || [cn containsString:@"SaveVideo"] || [cn containsString:@"SaveAlbum"] || [cn containsString:@"SaveLocal"]) return YES;
             for (NSString *k in @[@"title", @"name", @"text"]) {
                 id tt = nil;
-                @try { tt = [item valueForKey:k]; } @catch (__unused NSException *e) {}
+                @try { tt = CLDSafeKV(item, k); } @catch (__unused NSException *e) {}
                 if ([tt isKindOfClass:NSString.class] && CLDIsDownloadTitle(tt)) return YES;
             }
         }
         for (UIView *c in row.subviews) {   // what is on screen
             UILabel *l = nil;
-            @try { l = [c valueForKey:@"titleLabel"]; } @catch (__unused NSException *e) {}
+            @try { l = CLDSafeKV(c, @"titleLabel"); } @catch (__unused NSException *e) {}
             if ([l isKindOfClass:UILabel.class] && CLDIsDownloadTitle(l.text) && ![c isKindOfClass:objc_getClass("CLDStoryTile")]) return YES;
         }
     }
@@ -243,7 +244,7 @@ static void CLDAddStoryTile(UIViewController *vc) {
         [tile addTarget:tile action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
         UIImageView *ownIcon = nil;
         UILabel *ownTitle = nil;
-        @try { ownIcon = [last valueForKey:@"imageView"]; ownTitle = [last valueForKey:@"titleLabel"]; } @catch (__unused NSException *e) {}
+        @try { ownIcon = CLDSafeKV(last, @"imageView"); ownTitle = CLDSafeKV(last, @"titleLabel"); } @catch (__unused NSException *e) {}
         CGRect iconF = [ownIcon isKindOfClass:UIView.class] ? [ownIcon convertRect:ownIcon.bounds toView:last] : CGRectMake(6, 6, 52, 52);
         UIView *circle = [[UIView alloc] initWithFrame:iconF];
         circle.layer.cornerRadius = iconF.size.width / 2;
@@ -279,6 +280,28 @@ static void CLDAddStoryTile(UIViewController *vc) {
         if (la) end = la.frame;
     }
     if (tile.superview != row) [row addSubview:tile];
+    // 2.1.16 (owner: «когда у видео отключено скачивание, надо сильно листать вбок, чтобы кнопка мода появилась»): the
+    // tile is the row's FIRST item now — the row's list is moved right by its room (its left inset) and the tile sits in
+    // front of TikTok's first item, where it is seen at once.
+    if ([row isKindOfClass:UICollectionView.class]) {
+        UICollectionView *cv = (UICollectionView *)row;
+        CGRect first = end;
+        NSInteger sec0 = cv.numberOfSections > 0 && [cv numberOfItemsInSection:0] > 0 ? 0 : -1;
+        UICollectionViewLayoutAttributes *fa = sec0 == 0 ? [cv.collectionViewLayout layoutAttributesForItemAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:0]] : nil;
+        if (fa) first = fa.frame;
+        static const void *kTileRoomKey = &kTileRoomKey;
+        CGFloat w = last.bounds.size.width, room = w + gap;
+        CGFloat had = [objc_getAssociatedObject(cv, kTileRoomKey) doubleValue];
+        if (fabs(had - room) > 0.5) {
+            UIEdgeInsets in = cv.contentInset;
+            in.left += room - had;
+            cv.contentInset = in;
+            if (cv.contentOffset.x <= -in.left + room + 1) cv.contentOffset = CGPointMake(-in.left, cv.contentOffset.y);
+            objc_setAssociatedObject(cv, kTileRoomKey, @(room), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        tile.frame = CGRectMake(CGRectGetMinX(first) - room, first.origin.y, w, last.bounds.size.height);
+        return;
+    }
     tile.frame = CGRectMake(CGRectGetMaxX(end) + gap, end.origin.y, last.bounds.size.width, last.bounds.size.height);
     // A long row scrolls: make room for the tile at its end so it can be reached.
     if ([row isKindOfClass:UIScrollView.class]) {
@@ -297,7 +320,7 @@ static void CLDAddStoryTile(UIViewController *vc) {
 static BOOL CLDIsDownloadItem(id it) {
     NSMutableArray *names = [NSMutableArray arrayWithObject:NSStringFromClass([it class])];
     for (NSString *k in @[@"channel", @"shareChannel", @"item", @"model"]) {
-        @try { id v = [it valueForKey:k]; if (v) [names addObject:NSStringFromClass([v class])]; } @catch (__unused NSException *e) {}
+        @try { id v = CLDSafeKV(it, k); if (v) [names addObject:NSStringFromClass([v class])]; } @catch (__unused NSException *e) {}
     }
     for (NSString *n in names) if ([n containsString:@"Download"] || [n containsString:@"SaveVideo"] || [n containsString:@"SaveLocal"]) return YES;
     return NO;
@@ -498,6 +521,11 @@ static UIImageView *CLDLargestImageView(UIView *root) {
 // controllers and their models (a few levels of their object properties), a video-looking one preferred; it is saved
 // by the comment stickers' saver, which tells a video from an animated picture by the data itself.
 extern void CLDStickerSave(NSURL *url, BOOL asVideo, void (^done)(BOOL ok));
+// 2.1.16 (owner's crash log 23.11 21:30: «когда пытаешься скачать стикер, TikTok крашится»): -valueForKey: was sent to
+// TikTok's objects found on the way, some of them pure Swift objects. Those do not know KVC at all, and Swift ends the
+// app on an unknown message (no exception @try could catch). Only getters an object really has are called now
+// (CLDSafeKV, here and everywhere in this file), and the walk remembers objects by address, neither retaining them
+// nor taking weak references to them.
 static void CLDCollectURLs(id obj, int depth, NSMutableOrderedSet<NSString *> *out, NSHashTable *seen) {
     if (!obj || depth > 3 || out.count > 40 || [seen containsObject:obj]) return;
     [seen addObject:obj];
@@ -513,8 +541,10 @@ static void CLDCollectURLs(id obj, int depth, NSMutableOrderedSet<NSString *> *o
             if (!attr || strncmp(attr, "T@", 2) != 0) continue;   // objects only
             NSString *name = @(property_getName(pl[i]));
             if ([name hasPrefix:@"delegate"] || [name containsString:@"Delegate"] || [name containsString:@"parent"] || [name containsString:@"View"] || [name isEqualToString:@"superclass"]) continue;
-            id v = nil;
-            @try { v = [obj valueForKey:name]; } @catch (__unused NSException *e) { continue; }
+            const char *g = strstr(attr, ",G");   // a custom getter name
+            NSString *getter = name;
+            if (g) { g += 2; const char *e = strchr(g, ','); getter = e ? [[NSString alloc] initWithBytes:g length:(NSUInteger)(e - g) encoding:NSUTF8StringEncoding] : @(g); }
+            id v = getter.length ? CLDSafeKV(obj, getter) : nil;
             CLDCollectURLs(v, depth + 1, out, seen);
         }
         free(pl);
@@ -522,7 +552,7 @@ static void CLDCollectURLs(id obj, int depth, NSMutableOrderedSet<NSString *> *o
 }
 static NSURL *CLDStickerFileURL(UIView *panel) {
     NSMutableOrderedSet<NSString *> *urls = [NSMutableOrderedSet orderedSet];
-    NSHashTable *seen = [NSHashTable weakObjectsHashTable];
+    NSHashTable *seen = [NSHashTable hashTableWithOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality];
     for (UIResponder *r = panel; r; r = r.nextResponder) {
         if ([r isKindOfClass:UIViewController.class]) { CLDCollectURLs(r, 0, urls, seen); if (urls.count) break; }
     }

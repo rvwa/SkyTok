@@ -204,11 +204,41 @@ static BOOL CLDHasRepostID(id upvote) {
 
 static NSUInteger gRefusedInRow = 0;   // 2.1.12: three answers missing in a row → TikTok has stopped taking them
 static NSUInteger gSkipped = 0;        // reposts TikTok gave no repost id for
+static BOOL CLDDeleteWith(id deleter, id aweme, NSString *aid, id up);
 static BOOL CLDDeleteOne(id deleter, id aweme, NSString *aid) {
-    Class mc = NSClassFromString(@"TTKUpvoteDataControllerDeleteModel");
-    if (!mc) return NO;
     id up = CLDMyUpvoteFor(aweme, aid);
     if (!up || !CLDHasRepostID(up)) { gSkipped++; return NO; }
+    return CLDDeleteWith(deleter, aweme, aid, up);
+}
+// 2.1.16 (owner: «удаление репостов должно работать всегда, принцип работы из MargyT бери»). MargyT takes each repost's
+// own id from the list (item, repost id, carrier) and takes them back one by one. Here a video whose repost model TikTok
+// had not loaded yet was skipped. Now its repost data is loaded first — TikTok's own data controller of the video
+// (+[TTKUpvoteDataController dataControllerWithAwemeId:], -refreshWithInsertId:completion:) — and your repost read from it.
+static void CLDFetchMyUpvote(NSString *aid, void (^done)(id up)) {
+    id up = CLDUpvoteFromManager(aid);
+    if (up && CLDHasRepostID(up)) { done(up); return; }
+    Class dcc = NSClassFromString(@"TTKUpvoteDataController");
+    SEL mk = NSSelectorFromString(@"dataControllerWithAwemeId:");
+    id dc = nil;
+    @try { dc = [dcc respondsToSelector:mk] ? ((id (*)(id, SEL, id))objc_msgSend)(dcc, mk, aid) : nil; } @catch (__unused NSException *e) {}
+    id mine = CLDKV(dc, @"myUpvote");
+    if (mine && CLDHasRepostID(mine)) { done(mine); return; }
+    SEL rf = NSSelectorFromString(@"refreshWithInsertId:completion:");
+    if (![dc respondsToSelector:rf]) { done(nil); return; }
+    __block BOOL answered = NO;
+    void (^fin)(void) = ^{
+        if (answered) return;
+        answered = YES;
+        id m = CLDKV(dc, @"myUpvote");
+        done(CLDHasRepostID(m) ? m : nil);
+    };
+    void (^cb)(void) = ^{ dispatch_async(dispatch_get_main_queue(), fin); };   // its arguments are not needed
+    @try { ((void (*)(id, SEL, id, id))objc_msgSend)(dc, rf, nil, cb); } @catch (__unused NSException *e) { fin(); return; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), dispatch_get_main_queue(), fin);
+}
+static BOOL CLDDeleteWith(id deleter, id aweme, NSString *aid, id up) {
+    Class mc = NSClassFromString(@"TTKUpvoteDataControllerDeleteModel");
+    if (!mc || !up) return NO;
     id m = [mc new];
     @try {
         [m setValue:up forKey:@"upvote"];
@@ -361,16 +391,23 @@ static void CLDRepostDeleteBatch(NSArray *awemes, NSUInteger i, NSMutableSet *do
     }
     id deleter = CLDRepostDeleter();
     if (!deleter) { CLDRepostFinish(CLDL(@"В этой версии TikTok удаление репостов недоступно.")); return; }
-    BOOL sent = NO;
-    while (i < awemes.count && !sent) {
-        id a = awemes[i++];
+    while (i < awemes.count) {
+        id a = awemes[i];
         NSString *aid = [CLDKV(a, @"awemeId") description] ?: [CLDKV(a, @"awemeID") description];
-        if (!aid.length || [done containsObject:aid]) continue;
-        [done addObject:aid];
-        sent = CLDDeleteOne(deleter, a, aid);
+        if (aid.length && ![done containsObject:aid]) break;
+        i++;
     }
     if (i < awemes.count) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((sent ? 1.5 : 0.05) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDRepostDeleteBatch(awemes, i, done, hasMore); });
+        id a = awemes[i];
+        NSString *aid = [CLDKV(a, @"awemeId") description] ?: [CLDKV(a, @"awemeID") description];
+        [done addObject:aid];
+        gInFlight++;   // the repost data is being loaded: nothing else starts meanwhile
+        CLDFetchMyUpvote(aid, ^(id up) {
+            if (gInFlight) gInFlight--;
+            BOOL sent = up ? CLDDeleteWith(deleter, a, aid, up) : NO;
+            if (!up) gSkipped++;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((sent ? 1.5 : 0.05) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDRepostDeleteBatch(awemes, i + 1, done, hasMore); });
+        });
         return;
     }
     CLDRepostUI(CLDL(@"Удаляю…"));

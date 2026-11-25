@@ -22,6 +22,9 @@ static CLDAccentTokens TokensFromColor(UIColor *c) {
     // turned the top-row greys of the picker purple.
     BOOL grey = s < 0.08;
     if (grey) s = 0;
+    // 2.1.16 (owner: «добавь нормальный чёрный цвет акцента, а то серый всегда»): every colour was lifted to at least 60 %
+    // brightness, so a black pick came out grey. A black pick is black now (buttons black with white words, pages black).
+    if (grey && b < 0.15) return (CLDAccentTokens){ 0x000000, 0x2A2A2A, 0xFFFFFF, 0x000000, 0x0E0E0E, 0x161616 };
     return (CLDAccentTokens){ CLDHexHSB(h, grey ? 0 : MAX(s, 0.25), MAX(b, 0.6)), CLDHexHSB(h, s * 0.32, 0.95), CLDHexHSB(h, MIN(1, s + 0.2), 0.24),
                               CLDHexHSB(h, s * 0.45, 0.07), CLDHexHSB(h, s * 0.38, 0.13), CLDHexHSB(h, s * 0.34, 0.17) };
 }

@@ -199,8 +199,29 @@ static NSString *CLDRegisterCustomFont(NSString *file) {
     return name;
 }
 
+// 2.1.16 (owner: «сделай по умолчанию в приложении во всём шрифт Nunito»): Nunito (SIL OFL 1.1, its licence lies next to
+// it in the app) ships with the mod. Once per install it becomes the app-wide font, as an imported font would; any
+// other font can be chosen afterwards as before.
+static void CLDNunitoByDefault(CLDSettings *s) {
+    if ([s boolForKey:@"font.nunitoDefault"]) return;
+    NSString *src = [NSBundle.mainBundle pathForResource:@"cld_nunito" ofType:@"ttf"];
+    if (!src) return;
+    [s setBool:YES forKey:@"font.nunitoDefault"];   // first: the setters below call back into this refresh
+    NSString *dst = [CLDFilesDir(@"fonts").path stringByAppendingPathComponent:@"Nunito.ttf"];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (![fm fileExistsAtPath:dst]) {
+        [fm createDirectoryAtPath:dst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        if (![fm copyItemAtPath:src toPath:dst error:nil]) return;
+    }
+    [s setObject:@"Nunito.ttf" forKey:@"font.custom"];
+    [s setInteger:4 forKey:@"font.family"];
+    [s setBool:YES forKey:@"feature.globalFont"];
+    CLDLog(@"Font: Nunito set as the app-wide font");
+}
+
 void CLDFontHookRefresh(void) {
     CLDSettings *s = CLDSettings.shared;
+    CLDNunitoByDefault(s);
     NSInteger pct = [s integerForKey:@"font.scalePct"];
     if (pct < 50 || pct > 200) pct = 100;   // clamp to a sane range
     int family = (int)[s integerForKey:@"font.family"];

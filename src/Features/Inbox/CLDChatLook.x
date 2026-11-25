@@ -88,9 +88,13 @@ static void CLDChatLookApply(UIViewController *vc) {
     if (!root.window) return;
     CLDTheme *t = CLDTheme.shared;
     BOOL dark = root.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    UIColor *tonal = dark ? [t.accentBright colorWithAlphaComponent:0.30] : [t.accentBright colorWithAlphaComponent:0.20];
+    // 2.1.16 (owner: «новый вид чатов работает, но сделай элементы менее прозрачными»): solid surfaces, the accent mixed in
+    CGFloat ar = 0, ag = 0, ab = 0, aa = 1;
+    [t.accentBright getRed:&ar green:&ag blue:&ab alpha:&aa];
+    CGFloat sv = dark ? 0.15 : 0.92, mixA = dark ? 0.32 : 0.24;
+    UIColor *tonal = [UIColor colorWithRed:sv + (ar - sv) * mixA green:sv + (ag - sv) * mixA blue:sv + (ab - sv) * mixA alpha:0.97];
     // MargyT's chat: the back button, the input and the round buttons by it on a neutral surface, call · menu in the accent
-    UIColor *plain = dark ? [UIColor colorWithWhite:1 alpha:0.10] : [UIColor colorWithWhite:0 alpha:0.06];
+    UIColor *plain = dark ? [UIColor colorWithWhite:0.16 alpha:0.96] : [UIColor colorWithWhite:0.93 alpha:0.97];
     // 2.1.6 (owner: «новый вид чатов делает обои в чатах чёрными, хотя должен менять только интерфейс»): the page itself
     // (and with it the chat's wallpaper) is left alone; only the input, the header's buttons and the bubbles change.
     CGFloat H = root.bounds.size.height, W = root.bounds.size.width;

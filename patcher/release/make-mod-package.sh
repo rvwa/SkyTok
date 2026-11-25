@@ -28,6 +28,7 @@ P="$T/pkg"; mkdir -p "$P/Frameworks" "$P/Bundle"
 cp "$APP/Frameworks/SkyTok.dylib" "$P/" || exit 1
 cp -R "$APP/Frameworks/CydiaSubstrate.framework" "$P/Frameworks/" || exit 1
 cp "$APP"/cld_*.png "$P/Bundle/" || exit 1
+cp "$APP"/cld_*.ttf "$APP"/cld_*-OFL.txt "$P/Bundle/" 2>/dev/null || true   # 2.1.16: the bundled Nunito and its licence
 cp "$ROOT/build/info-additions.plist" "$P/Info-additions.plist"
 # Alternate app icons (menu → «Иконка приложения»): merged one level deep into TikTok's
 # CFBundleIcons by the patcher (1.0.1+), which keeps the primary icon. A separate file, so an

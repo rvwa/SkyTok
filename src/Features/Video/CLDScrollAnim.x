@@ -43,11 +43,17 @@ static void CLDScrollApply(UITableView *tv) {
     NSInteger mode = CLDScrollMode();
     CGFloat H = tv.bounds.size.height;
     if (H < 100) return;
+    // 2.1.16 (owner: «куб в конце дёргается», «анимация «стопка» не работает»): after the finger is lifted TikTok glides the
+    // feed to the page with an animation of its own, which never calls -setContentOffset: on the way — the pages stood
+    // still there and jumped flat at the end, and the stack (most of it happens in that glide) was not seen at all. The
+    // offset is read from what is on screen now (the layer's presentation), every frame while the feed moves.
+    CALayer *shown = tv.layer.presentationLayer;
+    CGFloat y = shown ? shown.bounds.origin.y : tv.contentOffset.y;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     for (UITableViewCell *cell in tv.visibleCells) {
         if (mode == 0 || UIAccessibilityIsReduceMotionEnabled()) { CLDFlat(cell); continue; }
-        CGFloat p = (cell.frame.origin.y - tv.contentOffset.y) / H;
+        CGFloat p = (cell.frame.origin.y - y) / H;
         if (fabs(p) < 0.001 || fabs(p) >= 1) { CLDFlat(cell); continue; }
         if (mode == 1) {
             // Stack: the page above (p < 0) is the one being covered — held in place, sinking and dimming.
@@ -79,10 +85,43 @@ static void CLDScrollApply(UITableView *tv) {
     [CATransaction commit];
 }
 
+// Every frame while the feed moves (and a little after the last move: the glide to the page).
+static CADisplayLink *gScrollLink;
+static __weak UITableView *gScrollTV;
+static CFTimeInterval gScrollUntil;
+@interface CLDScrollTicker : NSObject
+@end
+@implementation CLDScrollTicker
++ (void)tick:(CADisplayLink *)l {
+    UITableView *tv = gScrollTV;
+    BOOL moving = tv.layer.animationKeys.count > 0 || tv.isDragging || tv.isDecelerating;
+    if (!tv.window || (!moving && CACurrentMediaTime() > gScrollUntil)) {
+        [l invalidate];
+        gScrollLink = nil;
+        @try { if (tv) CLDScrollApply(tv); } @catch (__unused NSException *e) {}
+        return;
+    }
+    @try { CLDScrollApply(tv); } @catch (__unused NSException *e) {}
+}
+@end
+static void CLDScrollKick(UITableView *tv) {
+    if (CLDScrollMode() == 0) return;
+    gScrollTV = tv;
+    gScrollUntil = CACurrentMediaTime() + 0.7;
+    if (gScrollLink) return;
+    gScrollLink = [CADisplayLink displayLinkWithTarget:CLDScrollTicker.class selector:@selector(tick:)];
+    if (@available(iOS 15.0, *)) gScrollLink.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+    [gScrollLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+
 %hook AWENewFeedTableView
 - (void)setContentOffset:(CGPoint)o {
     %orig;
-    @try { CLDScrollApply((UITableView *)self); } @catch (__unused NSException *e) {}
+    @try { CLDScrollApply((UITableView *)self); CLDScrollKick((UITableView *)self); } @catch (__unused NSException *e) {}
+}
+- (void)setContentOffset:(CGPoint)o animated:(BOOL)animated {
+    %orig;
+    @try { CLDScrollKick((UITableView *)self); } @catch (__unused NSException *e) {}
 }
 - (void)layoutSubviews {
     %orig;

@@ -1904,8 +1904,6 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             }];
         }],
         // 2.1.10 (owner: «переливающийся градиент ников» and «частицы по бейджам»): how everyone else's nicknames look here.
-        [self toggleRow:@"sparkles" title:CLDL(@"Переливание ников") subtitle:CLDL(@"по градиентным никам медленно проходит блик") key:@"nick.shimmer"],
-        [self toggleRow:@"aqi.low" title:CLDL(@"Частицы у бейджей") subtitle:CLDL(@"значки бейджей тихо всплывают над ником") key:@"nick.particles"],
         // 2.1.10 (owner, photo 2): plates under the counters and the bio, capsule buttons, the avatar's side.
         [self fn:[self toggleRow:@"person.crop.rectangle" title:CLDL(@"Новый вид профиля")
                         subtitle:CLDL(@"плашки, кнопки-капсулы, сторона аватарки") key:@"feature.m3Profile"]
@@ -1969,7 +1967,6 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         // 2.1.4 (owner's list 22.11).
         [self toggleRow:@"gauge.with.dots.needle.33percent" title:CLDL(@"Запоминать скорость") subtitle:CLDL(@"выбранная скорость остаётся на следующих видео") key:@"speed.remember"],
         [self toggleRow:@"waveform.path" title:CLDL(@"Вибрация в такт") subtitle:CLDL(@"телефон отбивает бит звука видео") key:@"vibe.beat"],
-        [self toggleRow:@"heart.text.square" title:CLDL(@"Счётчик лайков истории") subtitle:CLDL(@"над лайком истории — сколько раз ты нажал") key:@"story.likeCount"],
         [self toggleRow:@"info.circle" title:CLDL(@"Описание по ⓘ") subtitle:CLDL(@"описание видео скрыто, открывается по ⓘ") key:@"feature.descInfo"],
         // «Офлайн-видео» убран из меню (0.54): выбор теперь в самом экране TikTok «Видео офлайн»
         // (прокрути ниже вариантов TikTok — там карточка SkyTok).
@@ -1983,7 +1980,6 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                 [ws rebuild];
             });
         }],
-        [self toggleRow:@"nosign" title:CLDL(@"Без рекламы") subtitle:CLDL(@"видео с пометкой «Реклама», во всех лентах") key:kFlagHideAds],
         [self toggleRow:@"dot.radiowaves.left.and.right" title:CLDL(@"Без LIVE") subtitle:CLDL(@"прямые эфиры не попадают в ленту") key:@"feature.hideLive"],
         [self toggleRow:@"sparkles" title:CLDL(@"Без ИИ-видео") subtitle:CLDL(@"созданные ИИ — по метке TikTok") key:@"feature.hideAI"],
         [self fn:[self toggleRow:@"number" title:CLDL(@"Фильтр хэштегов") subtitle:CLDL(@"видео с этими хэштегами не попадают в ленту") key:@"feature.hashtagFilter"]
@@ -1995,16 +1991,12 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self valueRow:@"person.crop.circle.badge.xmark" title:CLDL(@"Скрытые авторы") value:[self handlesSummary:@"feed.blockedAuthors"]
                    tap:^{ [ws editHandles:@"feed.blockedAuthors" title:CLDL(@"Скрытые авторы через пробел")]; }],
         [self toggleRow:@"square.stack" title:CLDL(@"Без подборок") subtitle:CLDL(@"видео из подборок не попадают в ленту") key:@"feed.hideMixes"],
-        [self toggleRow:@"arrow.uturn.backward.circle" title:CLDL(@"Без повторов") subtitle:CLDL(@"просмотренные видео не возвращаются в «Рекомендации»") key:@"feed.noRepeats"],
         [self groupRow:CLDL(@"Комментарии")],
-        [self toggleRow:@"doc.on.doc" title:CLDL(@"Копировать без @") subtitle:CLDL(@"комментарий без «@автор:» в начале") key:@"comments.copyNoAt"],
-        [self toggleRow:@"arrow.2.squarepath" title:CLDL(@"Репост комментов") subtitle:CLDL(@"«Репост» в меню комментария, даже если TikTok его не дал · после перезапуска") key:@"comments.repost"],
         [self toggleRow:@"text.alignleft" title:CLDL(@"Полные комменты") subtitle:CLDL(@"комментарии сразу целиком, без «…ещё»") key:@"comments.expandAll"],
         [self valueRow:@"photo.on.rectangle.angled" title:CLDL(@"Фон комментариев")
                  value:[[CLDSettings.shared objectForKey:@"comments.bg"] length] ? CLDL(@"свой") : CLDL(@"нет") tap:^{ [ws pickCommentBackground]; }],
         [self toggleRow:@"face.smiling" title:CLDL(@"Круглые стикеры") subtitle:CLDL(@"стикеры и картинки в комментариях и чатах") key:@"stickers.round"],
         [self groupRow:CLDL(@"Входящие")],
-        [self toggleRow:@"envelope.open" title:CLDL(@"Прочитать всё") subtitle:CLDL(@"зажми «Входящие» — прочитать уведомления и чаты") key:@"feature.readAll"],
         [self toggleRow:@"heart.slash" title:CLDL(@"Без лайков") subtitle:CLDL(@"в «Активности» не видно лайков") key:@"notices.hideLikes"],
         [self toggleRow:@"text.bubble" title:CLDL(@"Без комментариев") subtitle:CLDL(@"в «Активности» не видно комментариев") key:@"notices.hideComments"],
         [self toggleRow:@"person.badge.plus" title:CLDL(@"Без подписчиков") subtitle:CLDL(@"в «Активности» не видно новых подписчиков") key:@"notices.hideFollows"],

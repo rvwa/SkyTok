@@ -754,7 +754,8 @@ static id CLDBarMesh(CGSize s) {
 @implementation CLDBarLens {
     UIView *_clip, *_warp, *_ringClip, *_portal, *_ringPortal;
     CAShapeLayer *_ringMask, *_rimMask, *_shineMask;
-    CAGradientLayer *_rim;
+    CAGradientLayer *_rim, *_rainbow;
+    CAShapeLayer *_rainbowMask;
     CALayer *_shine;
     __weak UIView *_src;
     BOOL _meshTried, _mesh;   // the render server warps the mirror (MargyT's lens); else the stepped rim below
@@ -798,6 +799,26 @@ static id CLDBarMesh(CGSize s) {
         _rimMask.lineWidth = 1.3;
         _rim.mask = _rimMask;
         [self.layer addSublayer:_rim];
+        // 2.1.16 (owner: «сделай блики радужные, как на видео, один в один»): in the video the drop's edge parts the colours
+        // (MargyT's lens: red and blue bent 6 % apart) — a thin band of the spectrum round the rim, brightest where the
+        // light falls (top left) and where it leaves (bottom right), laid over in «screen» so it only adds light.
+        _rainbow = [CAGradientLayer layer];
+        if (@available(iOS 12.0, *)) _rainbow.type = kCAGradientLayerConic;
+        _rainbow.startPoint = CGPointMake(0.5, 0.5);
+        _rainbow.endPoint = CGPointMake(0.5, 0);
+        NSMutableArray *cols = [NSMutableArray array];
+        for (int i = 0; i <= 12; i++) {
+            CGFloat hue = fmod(0.62 + i / 12.0, 1.0);
+            // the spectrum is strongest on the diagonal the light runs along, faint across it
+            CGFloat lit = 0.35 + 0.65 * pow(fabs(cos((i / 12.0) * 2 * M_PI + M_PI_4)), 3);
+            [cols addObject:(id)[UIColor colorWithHue:hue saturation:0.85 brightness:1 alpha:lit].CGColor];
+        }
+        _rainbow.colors = cols;
+        _rainbowMask = [CAShapeLayer layer];
+        _rainbowMask.fillRule = kCAFillRuleEvenOdd;
+        _rainbow.mask = _rainbowMask;
+        @try { _rainbow.compositingFilter = @"screenBlendMode"; } @catch (__unused NSException *e) {}
+        [self.layer addSublayer:_rainbow];
     }
     return self;
 }
@@ -871,6 +892,12 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     // MargyT's bubble has no drawn edge (its bend is the edge): with the mesh only a faint one is kept, so the drop
     // still reads where the render server would not warp a portal
     _rim.opacity = _mesh ? 0.45 * st : 0.35 + 0.65 * st;
+    // the spectrum's band: 2.5 pt just inside the rim, as bright as the lens is bent
+    _rainbow.frame = b; _rainbowMask.frame = b;
+    UIBezierPath *band = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 0.5, 0.5) cornerRadius:MAX(0, rad - 0.5)];
+    [band appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 3, 3) cornerRadius:MAX(0, rad - 3)]];
+    _rainbowMask.path = band.CGPath;
+    _rainbow.opacity = 0.16 + 0.34 * st;
     self.alpha = _fade * (_mesh ? 1 : MIN(1, st * 1.6));
     self.hidden = _fade < 0.01;
     [CATransaction commit];
@@ -1118,7 +1145,9 @@ static const CGFloat kRestBend = 0.5;
 }
 - (void)setAlpha:(CGFloat)alpha {
     [super setAlpha:alpha];
-    if (_barLens) { _barLens.fade = self.hidden ? 0 : alpha; _barLens.alpha = alpha; }
+    // 2.1.16 (owner: «капля часто не отображается»): after the bar faded out and back in, the drop stayed hidden until the
+    // next layout of the bar. It comes back with the bar's own alpha now.
+    if (_barLens) { _barLens.fade = self.hidden ? 0 : alpha; if (alpha > 0.01) [self placeLens]; else _barLens.hidden = YES; }
 }
 - (void)removeFromSuperview {
     [_barLens removeFromSuperview];

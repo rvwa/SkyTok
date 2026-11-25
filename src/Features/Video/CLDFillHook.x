@@ -22,6 +22,7 @@
 #import "CLDSettings.h"
 
 #import <objc/runtime.h>
+#import "CLDSafeKV.h"
 
 static const NSInteger kAspectFit = 1, kAspectFill = 2;
 static const void *kFillingKey = &kFillingKey;   // on the element: we turned fit into fill
@@ -29,7 +30,7 @@ static const void *kFillingKey = &kFillingKey;   // on the element: we turned fi
 static void CLDBandViews(id el, BOOL filling) {
     for (NSString *k in @[@"topImageGaussianBlurView", @"bottomImageGaussianBlurView"]) {
         UIView *v = nil;
-        @try { v = [el valueForKey:k]; } @catch (__unused NSException *e) {}
+        @try { v = CLDSafeKV(el, k); } @catch (__unused NSException *e) {}
         if (![v isKindOfClass:UIView.class]) continue;
         if (filling) v.hidden = YES;
         else if (objc_getAssociatedObject(el, kFillingKey)) v.hidden = NO;   // only undo our own hiding

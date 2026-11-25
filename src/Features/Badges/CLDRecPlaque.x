@@ -432,9 +432,22 @@ static void CLDTapView(UIView *v) {
 + (void)edit:(CLDOwnButton *)b {
     UIViewController *vc = nil;
     for (UIResponder *r = b; r; r = r.nextResponder) if ([r isKindOfClass:UIViewController.class]) vc = (UIViewController *)r;
+    // 2.1.16 (owner: «кнопка «Изменить» в новом профиле не работает»): TikTok's own «edit profile» page is opened directly
+    // (TIKTOKProfileEditMainViewController, made with a plain -init, it reads the signed-in account itself); finding TikTok's
+    // pencil by its words missed it.
+    Class page = NSClassFromString(@"TIKTOKProfileEditMainViewController");
+    UINavigationController *nav = nil;
+    for (UIResponder *r = b; r && !nav; r = r.nextResponder)
+        if ([r isKindOfClass:UIViewController.class]) nav = ((UIViewController *)r).navigationController;
+    if (page && nav) {
+        @try {
+            UIViewController *edit = [page new];
+            if (edit) { [nav pushViewController:edit animated:YES]; return; }
+        } @catch (__unused NSException *e) {}
+    }
     UIView *root = vc.view ?: b.window;
     UIControl *c = CLDFindControl(root, @[@"изменить", @"редакт", @"edit"], nil);
-    if (c) CLDTapView(c); else CLDLog(@"profile buttons: TikTok's edit control not found");
+    if (c) CLDTapView(c); else CLDLog(@"profile buttons: TikTok's edit page and control not found");
 }
 + (void)share:(CLDOwnButton *)b {
     UIViewController *vc = nil;
@@ -537,6 +550,31 @@ static void CLDAskRemeasure(UIView *bio) {
         @try { if ([c respondsToSelector:ui]) ((void (*)(id, SEL))objc_msgSend)(c, ui); } @catch (__unused NSException *e) {}
     });
 }
+// 2.1.16 (owner's dump of 23.11 23:34: the bio block still 125 pt, its text pushed under the chips). TikTok's header adds
+// up its blocks' -height (TTKProfileHeaderViewComponent -viewHeight reads -height, not what -viewHeight returned — the
+// mod's room never reached it, in any version), and lays a block's insides out with constraints. So the room is added
+// to the bio component's -height (hook below) and TikTok's own constraint that holds the text's top is moved down by the
+// buttons' row (its bottom one up by the plates' row): TikTok then lays everything out itself, nothing is stretched.
+static const void *kConsKey = &kConsKey;   // on a constraint: its constant before the mod moved it
+static BOOL CLDShiftByConstraint(UIView *bio, UIView *part, CGFloat top, CGFloat foot) {
+    BOOL found = NO;
+    for (NSLayoutConstraint *c in bio.constraints) {
+        if (!c.active) continue;
+        id a = c.firstItem, b = c.secondItem;
+        NSLayoutAttribute fa = c.firstAttribute, sa = c.secondAttribute;
+        NSNumber *orig = objc_getAssociatedObject(c, kConsKey);
+        CGFloat base = orig ? orig.doubleValue : c.constant, want;
+        if (a == part && b == bio && fa == NSLayoutAttributeTop && sa == NSLayoutAttributeTop) want = base + top;
+        else if (a == bio && b == part && fa == NSLayoutAttributeTop && sa == NSLayoutAttributeTop) want = base - top;
+        else if (a == part && b == bio && fa == NSLayoutAttributeBottom && sa == NSLayoutAttributeBottom) want = base - foot;
+        else if (a == bio && b == part && fa == NSLayoutAttributeBottom && sa == NSLayoutAttributeBottom) want = base + foot;
+        else continue;
+        if (fa == NSLayoutAttributeTop) found = YES;
+        if (!orig) objc_setAssociatedObject(c, kConsKey, @(c.constant), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (fabs(c.constant - want) > 0.25) c.constant = want;
+    }
+    return found;
+}
 static void CLDFitBio(UIView *bio) {
     if (!bio) return;
     CGFloat top = [objc_getAssociatedObject(bio, kBioBtnKey) doubleValue];
@@ -558,6 +596,10 @@ static void CLDFitBio(UIView *bio) {
     }
     for (UIView *v in bio.subviews) {
         if ([v isKindOfClass:CLDOwnButton.class] || [v isKindOfClass:CLDProfileCapsule.class]) continue;
+        if (CLDShiftByConstraint(bio, v, on ? top : 0, on ? foot : 0)) {   // TikTok's constraints carry it
+            CLDFitPart(v, 0, 0, 0);   // a frame moved by 2.1.14–2.1.15 goes back
+            continue;
+        }
         CLDFitPart(v, on ? top : 0, limit, 0);
         // its inner boxes were stretched to the old height as well
         NSMutableArray<UIView *> *level = [NSMutableArray arrayWithArray:v.subviews];
@@ -890,10 +932,21 @@ noPlate:
     }
 }
 
+static const void *kCompRowsKey = &kCompRowsKey;   // on the bio component: the mod's rows in its height
+static BOOL gInBioMeasure;
 %group BioRow
 %hook TTKProfileBIOComponent
-- (double)viewHeight {
+// TikTok's header adds up its blocks' -height: the mod's rows go in there (not while the block measures itself).
+- (double)height {
     double h = %orig;
+    if (gInBioMeasure || h <= 0) return h;
+    return h + [objc_getAssociatedObject(self, kCompRowsKey) doubleValue];
+}
+- (double)viewHeight {
+    BOOL was = gInBioMeasure;
+    gInBioMeasure = YES;
+    double h = %orig;
+    gInBioMeasure = was;
     @try {
         SEL g = NSSelectorFromString(@"getView");
         id me = (id)self;
@@ -924,6 +977,7 @@ noPlate:
         CGFloat extra = caps || mine ? [objc_getAssociatedObject(v, kBioExtraKey) doubleValue] : 0;
         if (!(caps || mine)) objc_setAssociatedObject(v, kBioExtraKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         h += extra;
+        objc_setAssociatedObject(me, kCompRowsKey, @((caps ? kCapRowH : 0) + (mine ? kBtnRowH : 0) + extra), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v, kBioUsedKey, @(extra), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v, kBioMeasuredKey, @(h), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v, kBioMeasuredAtKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);

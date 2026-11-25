@@ -97,8 +97,20 @@ static void CLDCacheClear(void) {
     return v;
 }
 
+// 2.1.16 (owner: «без рекламы, без повторов, копировать без @, репост комментариев, прочитать всё, счётчик лайков,
+// переливание ников, частицы у бейджей работают всегда, убери переключатели»): these are always on, whatever was stored.
+static BOOL CLDAlwaysOn(NSString *key) {
+    static NSSet<NSString *> *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = [NSSet setWithArray:@[@"feature.hideAds", @"feed.noRepeats", @"comments.copyNoAt", @"comments.repost",
+                                     @"feature.readAll", @"story.likeCount", @"nick.shimmer", @"nick.particles"]];
+    });
+    return key && [keys containsObject:key];
+}
 - (BOOL)boolForKey:(NSString *)key {
     if (CLDFeatureKey(key) && !CLDGuardOK()) return NO;
+    if (CLDAlwaysOn(key)) return YES;
     id v = [self cachedObjectForKey:key];
     return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
 }
