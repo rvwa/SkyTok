@@ -66,6 +66,14 @@ static void CLDLoadSticker(CLDStreakStickerCandidate *c, BOOL animatedFirst, voi
     });
 }
 
+// 2.1.14 (owner: «когда выбираешь стикер для продления огонька, к некоторым из них цвет акцента применяется»): the
+// accent tint (CLDAccentTint.x) turns small one-colour pictures into accent icons and spares artwork by the names of the
+// views it lies in. The cells were spared («Sticker»), the big preview on top was not: it now lies in a view so named.
+@interface CLDStickerStage : UIView
+@end
+@implementation CLDStickerStage
+@end
+
 @interface CLDStickerCell : UICollectionViewCell
 @property (nonatomic, strong) UIImageView *image;
 @property (nonatomic, strong) UILabel *text;
@@ -123,7 +131,7 @@ static void CLDLoadSticker(CLDStreakStickerCandidate *c, BOOL animatedFirst, voi
     title.font = [t displayFontOfSize:22 weight:UIFontWeightBold];
     title.textColor = t.textPrimary;
     title.translatesAutoresizingMaskIntoConstraints = NO;
-    UIView *stage = [UIView new];
+    UIView *stage = [CLDStickerStage new];
     stage.backgroundColor = t.surface;
     stage.layer.cornerRadius = 28;
     stage.layer.cornerCurve = kCACornerCurveContinuous;

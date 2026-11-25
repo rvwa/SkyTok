@@ -217,6 +217,30 @@ __unused static void CLDPlaceChip(UIView *header, NSDictionary *rec) {
 // Own profile: in the row of TikTok's own pills, right after «TikTok Studio» (photo 2, purple then red); any
 // profile without that row: on the @handle line after the badges; no room there — the next line under it is not
 // TikTok's, so they wait in the @handle line's free space only (never over TikTok's buttons).
+// 2.1.14 (owner: «кнопки в новом виде профиля просто не нажимаются»): TikTok's bio block has its own tap gesture, and
+// UIKit lets a parent's tap gesture win over a plain UIControl (only UIButton and a few system controls get the touch
+// first). The mod's controls there carry a tap gesture of their own that every other gesture has to wait for.
+@interface CLDTapFirst : NSObject <UIGestureRecognizerDelegate>
++ (void)arm:(UIControl *)c;
+@end
+@implementation CLDTapFirst
++ (instancetype)shared { static CLDTapFirst *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [CLDTapFirst new]; }); return s; }
++ (void)arm:(UIControl *)c {
+    UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:[self shared] action:@selector(tap:)];
+    t.delegate = [self shared];
+    [c addGestureRecognizer:t];
+}
+- (void)tap:(UITapGestureRecognizer *)g {
+    UIControl *c = [g.view isKindOfClass:UIControl.class] ? (UIControl *)g.view : nil;
+    if (!c.enabled || g.state != UIGestureRecognizerStateRecognized) return;
+    [UIView animateWithDuration:0.08 animations:^{ c.transform = CGAffineTransformMakeScale(0.96, 0.96); }
+                     completion:^(__unused BOOL f) { [UIView animateWithDuration:0.18 animations:^{ c.transform = CGAffineTransformIdentity; }]; }];
+    [c sendActionsForControlEvents:UIControlEventTouchUpInside];
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)other { return YES; }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+@end
+
 @interface CLDProfileCapsule : UIControl
 @property (nonatomic, strong) UILabel *label;
 @property (nonatomic, strong) UIImageView *icon;   // 2.1.13: the frame's own picture (owner: «не смайликом, а её картинкой»)
@@ -238,24 +262,33 @@ __unused static void CLDPlaceChip(UIView *header, NSDictionary *rec) {
         [self addSubview:_icon];
         self.layer.cornerCurve = kCACornerCurveContinuous;
         [self addTarget:self action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
+        [CLDTapFirst arm:self];
     }
     return self;
 }
+// 2.1.14 (owner: «вкладки с рамкой и рекомендовано более миниатюрными, а также MD3»): a Material 3 chip — 8 pt corners,
+// a leading icon, 8 pt before it and 12 pt after the words.
+static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    self.layer.cornerRadius = self.bounds.size.height / 2;
+    CGFloat h = self.bounds.size.height;
+    self.layer.cornerRadius = MIN(8, h / 2);
     BOOL pic = _icon.image && !_icon.hidden;
-    CGFloat s = MIN(22, self.bounds.size.height - 8);
-    _icon.frame = CGRectMake(9, (self.bounds.size.height - s) / 2, s, s);
-    _label.frame = pic ? CGRectMake(9 + s + 6, 0, self.bounds.size.width - (9 + s + 6) - 10, self.bounds.size.height) : CGRectInset(self.bounds, 10, 0);
+    CGFloat s = CLDChipIcon(h);
+    _icon.frame = CGRectMake(8, (h - s) / 2, s, s);
+    _label.hidden = !_label.text.length;
+    _label.frame = pic ? CGRectMake(8 + s + 6, 0, MAX(0, self.bounds.size.width - (8 + s + 6) - 12), h) : CGRectInset(self.bounds, 12, 0);
 }
 - (void)setHighlighted:(BOOL)h {
     [super setHighlighted:h];
     [UIView animateWithDuration:0.15 animations:^{ self.transform = h ? CGAffineTransformMakeScale(0.95, 0.95) : CGAffineTransformIdentity; }];
 }
 - (CGFloat)fitWidth {
-    CGFloat w = ceil([_label sizeThatFits:CGSizeMake(400, 40)].width) + 22;
-    return _icon.image && !_icon.hidden ? w + MIN(22, self.bounds.size.height > 8 ? self.bounds.size.height - 8 : 22) + 6 - 1 : w;
+    BOOL pic = _icon.image && !_icon.hidden;
+    CGFloat s = CLDChipIcon(self.bounds.size.height > 0 ? self.bounds.size.height : 28);
+    CGFloat tw = _label.text.length ? ceil([_label sizeThatFits:CGSizeMake(400, 40)].width) : 0;
+    if (!tw) return pic ? 8 + s + 8 : 24;
+    return (pic ? 8 + s + 6 : 12) + tw + 12;
 }
 - (void)tapped {
     UIViewController *top = self.window.rootViewController;
@@ -311,7 +344,7 @@ static const void *kBioRowKey = &kBioRowKey;
 static const void *kBioBtnKey = &kBioBtnKey;   // 2.1.12: room for the «Изменить» · «Поделиться» row at the bio's top
 static const void *kBioUIDKey = &kBioUIDKey;   // 2.1.13: whose profile this bio is (TikTok's page context)
 UIImage *CLDAvatarFramePreview(NSInteger kind);
-static const CGFloat kCapRowH = 46, kBtnRowH = 56;
+static const CGFloat kCapRowH = 40, kBtnRowH = 56;
 static UIView *CLDFindBioRow(UIView *header) {
     NSMutableArray<UIView *> *level = [NSMutableArray arrayWithObject:header];
     for (int d = 0; d < 6 && level.count; d++) {
@@ -344,6 +377,7 @@ static UIView *CLDFindBioRow(UIView *header) {
         [self addSubview:_icon];
         [self addSubview:_label];
         self.layer.cornerCurve = kCACornerCurveContinuous;
+        [CLDTapFirst arm:self];
     }
     return self;
 }
@@ -406,13 +440,107 @@ static void CLDTapView(UIView *v) {
             id h = u ? CLDKV(u, @"uniqueID") ?: CLDKV(u, @"uniqueId") : nil;
             if ([h isKindOfClass:NSString.class] && [h length]) { handle = h; break; }
         }
-    if (!handle.length || !vc) return;
+    if (!handle.length) handle = [CLDRegistry.shared currentUsername];
+    if (!handle.length || !vc) { CLDLog(@"profile buttons: nothing to share (no share control, no handle)"); return; }
     NSURL *url = [NSURL URLWithString:[@"https://www.tiktok.com/@" stringByAppendingString:handle]];
     UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
     a.popoverPresentationController.sourceView = b;
     [vc presentViewController:a animated:YES completion:nil];
 }
 @end
+
+// 2.1.14 (owner's dump: the bio's third line under the plates, the card over the profile tabs). TikTok stretches the bio's
+// content to the whole height of its block, the room the mod asked for included, and sets the text in the middle of it.
+// Moving it down by a transform then pushed the text out under the next row. Now TikTok's boxes are moved down by the
+// buttons' row and cut back to end where the plates' row (or the block) begins: the text keeps the room TikTok gave it.
+// What TikTok set is kept, so its own next layout is taken as it is and nothing moves twice.
+static const void *kFitKey = &kFitKey;
+static const void *kBioExtraKey = &kBioExtraKey;   // room the text needs on top of what TikTok measured (a scaled font)
+static const void *kBioAskKey = &kBioAskKey;
+static void CLDFitPart(UIView *v, CGFloat dy, CGFloat limit, CGFloat atLeast) {
+    if (!CGAffineTransformIsIdentity(v.transform)) v.transform = CGAffineTransformIdentity;   // 2.1.12–2.1.13 moved it so
+    NSArray<NSValue *> *s = objc_getAssociatedObject(v, kFitKey);
+    CGRect cur = v.frame, base = cur;
+    if (s.count == 2 && CGRectEqualToRect(cur, s[1].CGRectValue)) base = s[0].CGRectValue;
+    CGRect f = CGRectOffset(base, 0, dy);
+    if (limit > 0 && CGRectGetMaxY(f) > limit + 0.5 && f.origin.y < limit) f.size.height = MAX(atLeast, limit - f.origin.y);
+    if (CGRectEqualToRect(f, base)) {
+        if (s) {
+            if (!CGRectEqualToRect(cur, base)) v.frame = base;
+            objc_setAssociatedObject(v, kFitKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+    if (!CGRectEqualToRect(f, cur)) v.frame = f;
+    objc_setAssociatedObject(v, kFitKey, @[[NSValue valueWithCGRect:base], [NSValue valueWithCGRect:f]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static UILabel *CLDBioText(UIView *root) {
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:root.subviews];
+    for (int n = 0; q.count && n < 200; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if (v.hidden || v.alpha < 0.05 || [v isKindOfClass:CLDOwnButton.class] || [v isKindOfClass:CLDProfileCapsule.class]) continue;
+        if ([v isKindOfClass:UILabel.class]) {
+            UILabel *l = (UILabel *)v;
+            if (l.numberOfLines != 1 && (l.attributedText.length || l.text.length) && l.bounds.size.width > 40) return l;
+            continue;
+        }
+        [q addObjectsFromArray:v.subviews];
+    }
+    return nil;
+}
+id CLDProfileHeaderComponent(UIView *header);   // CLDProfileLook.x
+static void CLDAskRemeasure(UIView *bio) {
+    UIView *header = bio.superview;
+    while (header && ![NSStringFromClass(header.class) isEqualToString:@"TTKProfileHeaderView"]) header = header.superview;
+    id comp = CLDProfileHeaderComponent(header);
+    if (!comp) return;
+    CFTimeInterval now = CACurrentMediaTime(), last = [objc_getAssociatedObject(bio, kBioAskKey) doubleValue];
+    if (now - last < 1.0) return;
+    objc_setAssociatedObject(bio, kBioAskKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak id wc = comp;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        id c = wc;
+        @try {
+            SEL need = NSSelectorFromString(@"setNeedUpdateHeight:"), upd = NSSelectorFromString(@"setUpdateHeightIfNeed");
+            if ([c respondsToSelector:need]) ((void (*)(id, SEL, BOOL))objc_msgSend)(c, need, YES);
+            if ([c respondsToSelector:upd]) ((void (*)(id, SEL))objc_msgSend)(c, upd);
+        } @catch (__unused NSException *e) {}
+    });
+}
+static void CLDFitBio(UIView *bio) {
+    if (!bio) return;
+    CGFloat top = [objc_getAssociatedObject(bio, kBioBtnKey) doubleValue];
+    CGFloat foot = [objc_getAssociatedObject(bio, kBioRowKey) doubleValue];
+    BOOL on = top > 0 || foot > 0;
+    CGFloat limit = on ? bio.bounds.size.height - foot : 0;
+    UILabel *text = on ? CLDBioText(bio) : nil;
+    CGFloat need = text ? ceil([text sizeThatFits:CGSizeMake(text.bounds.size.width, CGFLOAT_MAX)].height) : 0;
+    for (UIView *v in bio.subviews) {
+        if ([v isKindOfClass:CLDOwnButton.class] || [v isKindOfClass:CLDProfileCapsule.class]) continue;
+        CLDFitPart(v, on ? top : 0, limit, 0);
+        // its inner boxes were stretched to the old height as well
+        NSMutableArray<UIView *> *level = [NSMutableArray arrayWithArray:v.subviews];
+        for (int d = 0; d < 3 && level.count; d++) {
+            NSMutableArray<UIView *> *next = [NSMutableArray array];
+            for (UIView *c in level) {
+                CLDFitPart(c, 0, on ? c.superview.bounds.size.height : 0, c == text ? need : 0);
+                [next addObjectsFromArray:c.subviews];
+            }
+            level = next;
+        }
+    }
+    if (!on || !text || need < 8) return;
+    // A scaled font needs more room than TikTok measured with its own: the difference is added to the block's height
+    // (-viewHeight below) and TikTok is asked to measure the header again. It settles once the text fits.
+    CGFloat room = limit - [text convertRect:text.bounds toView:bio].origin.y;
+    CGFloat extra = [objc_getAssociatedObject(bio, kBioExtraKey) doubleValue], d = need - room;
+    if (fabs(d) <= 3 || (d < 0 && extra <= 0)) return;
+    CGFloat now = MAX(0, MIN(200, extra + d));
+    if (fabs(now - extra) < 1) return;
+    objc_setAssociatedObject(bio, kBioExtraKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CLDLog(@"profile bio: text needs %.0f pt, has %.0f: extra %.0f", need, room, now);
+    CLDAskRemeasure(bio);
+}
 
 static const void *kOwnBtnsKey = &kOwnBtnsKey;
 static UIView *CLDFindClassIn(UIView *root, NSString *name, int depth);
@@ -421,8 +549,7 @@ static void CLDLayoutOwnButtons(UIView *header, UIView *bio) {
     CGFloat rowH = bio ? [objc_getAssociatedObject(bio, kBioBtnKey) doubleValue] : 0;
     if (rowH <= 0) {
         for (UIView *b in btns) [b removeFromSuperview];
-        UIView *b2 = bio ?: CLDFindClassIn(header, @"TTKProfileBIOSectionView", 6);
-        for (UIView *v in b2.subviews) if (v.transform.ty != 0 && ![v isKindOfClass:CLDProfileCapsule.class]) v.transform = CGAffineTransformIdentity;
+        CLDFitBio(bio ?: CLDFindClassIn(header, @"TTKProfileBIOSectionView", 6));
         return;
     }
     if (!btns) {
@@ -437,12 +564,8 @@ static void CLDLayoutOwnButtons(UIView *header, UIView *bio) {
         btns = @[e, sh];
         objc_setAssociatedObject(header, kOwnBtnsKey, btns, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    // TikTok's bio moves down by the row (its own layout is left as it is).
-    for (UIView *v in bio.subviews) {
-        if ([btns containsObject:(CLDOwnButton *)v] || [v isKindOfClass:CLDProfileCapsule.class]) continue;
-        CGAffineTransform t = CGAffineTransformMakeTranslation(0, rowH);
-        if (!CGAffineTransformEqualToTransform(v.transform, t)) v.transform = t;
-    }
+    // TikTok's bio moves down by the row, its boxes cut back to the room it measured (see CLDFitBio).
+    CLDFitBio(bio);
     UIColor *acc = CLDTheme.shared.accentBright;
     CGFloat ab = 0; [acc getHue:NULL saturation:NULL brightness:&ab alpha:NULL];
     CGFloat W = bio.bounds.size.width, gap = 8, x0 = 12, w = (W - x0 * 2 - gap) / 2, y = 4, h = rowH - 16;
@@ -485,6 +608,9 @@ static void CLDLayoutCapsules(UIView *header) {
     NSMutableArray<CLDProfileCapsule *> *caps = objc_getAssociatedObject(header, kCapsulesKey);
     if (!caps) { caps = [NSMutableArray array]; objc_setAssociatedObject(header, kCapsulesKey, caps, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     while (caps.count > kinds.count) { [caps.lastObject removeFromSuperview]; [caps removeLastObject]; }
+    // 2.1.14 (owner: «кнопки «Изменить» и «Поделиться» часто пропадают»): they were laid out only after the plates, so a
+    // profile with no plate yet (the list of recommendations and frames not loaded) had none.
+    @try { CLDLayoutOwnButtons(header, bioRow); } @catch (__unused NSException *e) {}
     if (!kinds.count) return;
     while (caps.count < kinds.count) [caps addObject:[CLDProfileCapsule new]];
     UIColor *acc = CLDTheme.shared.accentBright;
@@ -494,15 +620,16 @@ static void CLDLayoutCapsules(UIView *header) {
         NSString *fid = [CLDRegistry.shared frameIDForUID:uid];
         BOOL frame = [kinds[i] isEqualToString:@"frame"];
         // 2.1.13 (owner: «рамка должна показываться не смайликом, а её картинкой»): the frame's own picture, then its name.
-        UIImage *pic = frame ? CLDAvatarFramePreview(200) : nil;
+        UIImage *pic = frame ? CLDAvatarFramePreview(200) : [UIImage systemImageNamed:@"checkmark.seal.fill"];
         c.icon.image = pic;
         c.icon.hidden = pic == nil;
+        c.icon.tintColor = acc;
         NSString *frameName = [fid isEqualToString:@"rays"] || !fid.length ? CLDL(@"Ангельское свечение") : fid;
-        c.label.text = frame ? (pic ? frameName : [@"🖼 " stringByAppendingString:frameName]) : CLDL(@"✅ Рекомендовано");
+        c.label.text = frame ? (pic ? frameName : [@"🖼 " stringByAppendingString:frameName]) : (pic ? CLDL(@"Рекомендовано") : CLDL(@"✅ Рекомендовано"));
         c.label.textColor = UIColor.labelColor;
-        c.backgroundColor = [kinds[i] isEqualToString:@"rec"] ? [acc colorWithAlphaComponent:0.18] : [[UIColor colorWithRed:1 green:0.78 blue:0.3 alpha:1] colorWithAlphaComponent:0.2];
+        // Material 3 tonal chips: one surface for both, a breath of the accent; the icon tells them apart
+        c.backgroundColor = [acc colorWithAlphaComponent:0.16];
     }
-    @try { CLDLayoutOwnButtons(header, bioRow); } @catch (__unused NSException *e) {}
     // 2.1.13 (owner: «новый вид профиля как у MargyT, прям такой же»): the mod's plates are chips at the START of TikTok's
     // own row of chips (TTKProfileAdvancedSectionView: «TikTok Studio» …), inside the bio card. TikTok's chips move right
     // by their room (the list's left inset), so nothing overlaps and no height is needed.
@@ -510,10 +637,10 @@ static void CLDLayoutCapsules(UIView *header) {
         UIScrollView *adv = (UIScrollView *)CLDFindClassIn(header, @"TTKProfileAdvancedSectionView", 8);
         static const void *kAdvInsetKey = &kAdvInsetKey;
         if ([adv isKindOfClass:UIScrollView.class] && !adv.hidden && adv.bounds.size.height >= 24) {
-            CGFloat h = MIN(36, adv.bounds.size.height), y = (adv.bounds.size.height - h) / 2, x = 16, gap = 8;
+            CGFloat h = MIN(28, adv.bounds.size.height - 4), y = (adv.bounds.size.height - h) / 2, x = 16, gap = 8;
             NSMutableArray<CLDProfileCapsule *> *placed = [NSMutableArray array];
             for (CLDProfileCapsule *c in caps) {
-                c.label.font = [CLDTheme.shared bodyFontOfSize:15 weight:UIFontWeightRegular];
+                c.label.font = [CLDTheme.shared bodyFontOfSize:13 weight:UIFontWeightMedium];
                 c.bounds = CGRectMake(0, 0, 100, h);
                 CGFloat w = MIN(220, [c fitWidth]);
                 if (c.superview != adv) [adv addSubview:c];
@@ -537,14 +664,14 @@ static void CLDLayoutCapsules(UIView *header) {
         }
     }
     if (bioRow && [objc_getAssociatedObject(bioRow, kBioRowKey) doubleValue] > 0) {
-        CGFloat bx = 20, by = bioRow.bounds.size.height - kCapRowH + 2, bh = kCapRowH - 12, bend = bioRow.bounds.size.width - 16;
+        CGFloat bh = 28, bx = 16, by = bioRow.bounds.size.height - kCapRowH + (kCapRowH - bh) / 2, bend = bioRow.bounds.size.width - 16;
         for (CLDProfileCapsule *c in caps) {
-            c.label.font = [CLDTheme.shared bodyFontOfSize:14 weight:UIFontWeightSemibold];
+            c.label.font = [CLDTheme.shared bodyFontOfSize:13 weight:UIFontWeightMedium];
+            c.bounds = CGRectMake(0, 0, 100, bh);
             CGFloat w = MIN([c fitWidth], bend - bx);
-            if (w < 44) { [c removeFromSuperview]; continue; }
+            if (w < 36) { [c removeFromSuperview]; continue; }
             if (c.superview != bioRow) [bioRow addSubview:c];
             c.frame = CGRectMake(bx, by, w, bh);
-            c.layer.cornerRadius = 10;   // Material 3: a small rounded chip, not a pill
             [bioRow bringSubviewToFront:c];
             bx += w + 8;
         }
@@ -620,8 +747,10 @@ static void CLDLayoutCapsules(UIView *header) {
     for (CLDProfileCapsule *c in caps) {
         c.label.font = [CLDTheme.shared bodyFontOfSize:h >= 30 ? 14 : 12 weight:UIFontWeightSemibold];
         CGFloat w = [c fitWidth];
-        if (compact && x + w > endX) {   // only the emoji, the words open on a tap as before
-            c.label.text = [c.kind isEqualToString:@"rec"] ? @"✅" : @"😇";
+        if (compact && x + w > endX) {   // only the icon (or the emoji), the words open on a tap as before
+            BOOL pic = c.icon.image && !c.icon.hidden;
+            c.label.text = pic ? @"" : [c.kind isEqualToString:@"rec"] ? @"✅" : @"😇";
+            c.bounds = CGRectMake(0, 0, 100, h);
             w = [c fitWidth];
         }
         if (x + w > endX) { [c removeFromSuperview]; continue; }   // no room on this line: never over TikTok's own
@@ -715,8 +844,18 @@ noPlate:
         objc_setAssociatedObject(v, kBioBtnKey, mine ? @(kBtnRowH) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (caps) h += kCapRowH;
         if (mine) h += kBtnRowH;
+        // 2.1.14: the room a scaled font needs on top of TikTok's measure (CLDFitBio)
+        if (caps || mine) h += [objc_getAssociatedObject(v, kBioExtraKey) doubleValue];
+        else objc_setAssociatedObject(v, kBioExtraKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } @catch (__unused NSException *e) {}
     return h;
+}
+%end
+// 2.1.14: TikTok lays its bio out again by itself (a translation arriving, «…ещё»): the room for the mod's rows is kept.
+%hook TTKProfileBIOSectionView
+- (void)layoutSubviews {
+    %orig;
+    @try { CLDFitBio((UIView *)self); } @catch (__unused NSException *e) {}
 }
 %end
 %end

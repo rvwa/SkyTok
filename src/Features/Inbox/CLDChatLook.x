@@ -10,6 +10,7 @@
 #import <objc/runtime.h>
 #import "CLDSettings.h"
 #import "CLDTheme.h"
+#import "CLDLogger.h"
 
 static BOOL CLDChatLookOn(void) { return YES; }
 static const void *kSavedKey = &kSavedKey;
@@ -68,12 +69,28 @@ static void CLDGroupMask(UIView *v, CGFloat tl, CGFloat tr, CGFloat br, CGFloat 
     [CATransaction commit];
 }
 
+// 2.1.14 (owner: «новый вид чатов не работает, кнопки интерфейса должны быть как на фото»; the photo is MargyT's chat).
+// TikTok 47.8 draws its own round plate inside each header button (a view of the button's size, black at 50 %), over
+// the button's own background: the mod's colour was under it. Such plates are cleared (and given back when the look
+// goes) and the button wears the colour itself.
+static void CLDClearPlates(UIView *b) {
+    CGSize bs = b.bounds.size;
+    for (UIView *s in b.subviews) {
+        if ([s isKindOfClass:UIImageView.class] || [s isKindOfClass:UILabel.class] || s.hidden) continue;
+        if (!s.backgroundColor || CGColorGetAlpha(s.backgroundColor.CGColor) < 0.05) continue;
+        if (fabs(s.bounds.size.width - bs.width) > 6 || fabs(s.bounds.size.height - bs.height) > 6) continue;
+        CLDRestyle(s, UIColor.clearColor, s.layer.cornerRadius);
+    }
+}
+
 static void CLDChatLookApply(UIViewController *vc) {
     UIView *root = vc.view;
     if (!root.window) return;
     CLDTheme *t = CLDTheme.shared;
     BOOL dark = root.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    UIColor *tonal = dark ? [t.accentBright colorWithAlphaComponent:0.22] : [t.accentBright colorWithAlphaComponent:0.18];
+    UIColor *tonal = dark ? [t.accentBright colorWithAlphaComponent:0.30] : [t.accentBright colorWithAlphaComponent:0.20];
+    // MargyT's chat: the back button, the input and the round buttons by it on a neutral surface, call · menu in the accent
+    UIColor *plain = dark ? [UIColor colorWithWhite:1 alpha:0.10] : [UIColor colorWithWhite:0 alpha:0.06];
     // 2.1.6 (owner: «новый вид чатов делает обои в чатах чёрными, хотя должен менять только интерфейс»): the page itself
     // (and with it the chat's wallpaper) is left alone; only the input, the header's buttons and the bubbles change.
     CGFloat H = root.bounds.size.height, W = root.bounds.size.width;
@@ -96,15 +113,16 @@ static void CLDChatLookApply(UIViewController *vc) {
                 CGRect bf = [box.superview convertRect:box.superview.bounds toView:root];
                 if (bf.size.height <= 64 && bf.size.width > 140 && bf.size.width < W - 20) box = box.superview; else break;
             }
-            CLDRestyle(box, tonal, MIN(box.bounds.size.height / 2, 26));
+            CLDRestyle(box, plain, MIN(box.bounds.size.height / 2, 26));
             inputBox = box;
             continue;
         }
         // small buttons in the header: the back button a tonal circle, the ones on the right a connected group
         if (!inList && [v isKindOfClass:UIButton.class] && CGRectGetMaxY(f) < H * 0.16 && f.size.width >= 24 && f.size.width <= 56 && f.size.height >= 24 && f.size.height <= 56) {
-            if (CGRectGetMidX(f) < W * 0.25) CLDRestyle(v, tonal, MIN(f.size.width, f.size.height) / 2);
+            CLDClearPlates(v);
+            if (CGRectGetMidX(f) < W * 0.25) CLDRestyle(v, plain, MIN(f.size.width, f.size.height) / 2);
             else if (CGRectGetMidX(f) > W * 0.5) [headRight addObject:v];
-            else CLDRestyle(v, tonal, 14);
+            else CLDRestyle(v, plain, 14);
             continue;
         }
         // the buttons round the input (camera, gallery, stickers, «+», the heart)
@@ -147,12 +165,22 @@ static void CLDChatLookApply(UIViewController *vc) {
     }
     for (UIView *v in bottom) {
         if (inputBox && [v isDescendantOfView:inputBox]) continue;   // the mic inside the input stays plain
-        CLDRestyle(v, tonal, MIN(v.bounds.size.width, v.bounds.size.height) / 2);
+        CLDClearPlates(v);
+        CLDRestyle(v, plain, MIN(v.bounds.size.width, v.bounds.size.height) / 2);
     }
     for (UIView *c in chips) {
         UIView *cv = ((UICollectionViewCell *)c).contentView;
-        CLDRestyle(cv, tonal, MIN(14, cv.bounds.size.height / 2));
+        CLDRestyle(cv, plain, MIN(14, cv.bounds.size.height / 2));
         cv.layer.masksToBounds = YES;
+    }
+    {   // once a minute at most: what the look found on this chat screen (the developer report)
+        static CFTimeInterval said;
+        CFTimeInterval now = CACurrentMediaTime();
+        if (now - said > 60) {
+            said = now;
+            CLDLog(@"chat look: input %@, header right %lu, round %lu, chips %lu", inputBox ? @"yes" : @"no",
+                   (unsigned long)headRight.count, (unsigned long)bottom.count, (unsigned long)chips.count);
+        }
     }
 }
 

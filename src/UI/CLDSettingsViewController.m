@@ -3081,7 +3081,9 @@ void CLDShowStickerPicker(UIViewController *host, void (^done)(void));
 static BOOL CLDIsOurs(UIView *v) {
     // Our small pieces inside TikTok's screens (the like heart, seek wave, story tile) stay in
     // the dump — 0.26 hid our heart from it; only our menu / sheets are left out.
-    if ([NSStringFromClass(v.class) hasPrefix:@"CLD"]) return v.bounds.size.width > 150 || v.bounds.size.height > 150;
+    // 2.1.14: wide but low pieces (the tab bar capsule, the profile's buttons and chips) are in it too; the menu and
+    // sheets are tall.
+    if ([NSStringFromClass(v.class) hasPrefix:@"CLD"]) return v.bounds.size.height > 150;
     UIResponder *r = v.nextResponder;   // a view controller's root view
     if ([r isKindOfClass:UINavigationController.class]) r = ((UINavigationController *)r).viewControllers.firstObject;
     return [r isKindOfClass:UIViewController.class] && [NSStringFromClass(r.class) hasPrefix:@"CLD"];

@@ -523,16 +523,25 @@ static Class gLensPortalCls;
 }
 @end
 
-// The bar's own edge (2.1.13): an 11 pt band along the rim where the page behind the bar is drawn a little larger —
-// the bend of the glass's bevel — and the lit rim, brighter at the top left (0.55 → 0.08 → 0.31 white, 0.8 pt).
+// The bar's own edge (2.1.13): an 11 pt band along the rim where the page behind the bar is bent — the glass's bevel —
+// and the lit rim, brighter at the top left (0.55 → 0.08 → 0.31 white, 0.8 pt).
+// 2.1.14 (owner: «таббар стеклянный, такие же эффекты бликов, прозрачности, 1 в 1 как у MargyT»): the bend is MargyT's
+// bar shader now (Telegram's liquid glass: bevel min(11, a fifth of the bar), index 1.5, intensity 0.75), worked out on a
+// mesh the render server warps the page's live mirror along (see CLDBubbleMesh), with the bar's light blur over the band.
+// Without the mesh the band is the page drawn 1.08× larger, as before.
+static id CLDBubbleMesh(CGSize s, CGFloat strength);
+static id CLDBarMesh(CGSize s);
 @interface CLDBarEdge : UIView
 - (void)updateForBar:(UIView *)bar page:(UIView *)page;
 @end
 @implementation CLDBarEdge {
-    UIView *_band, *_portal;
+    UIView *_band, *_warp, *_portal;
+    CLDLiveBlur *_bandBlur;
     __weak UIView *_src;
-    CAShapeLayer *_bandMask, *_rimMask;
+    CAShapeLayer *_bandMask, *_blurMask, *_rimMask;
     CAGradientLayer *_rim;
+    BOOL _meshTried, _mesh;
+    CGSize _meshSize;
 }
 - (instancetype)initWithFrame:(CGRect)f {
     if ((self = [super initWithFrame:f])) {
@@ -544,6 +553,9 @@ static Class gLensPortalCls;
         _bandMask.fillRule = kCAFillRuleEvenOdd;
         _band.layer.mask = _bandMask;
         [self addSubview:_band];
+        _warp = [UIView new];
+        _warp.userInteractionEnabled = NO;
+        [_band addSubview:_warp];
         _rim = [CAGradientLayer layer];
         _rim.startPoint = CGPointMake(0, 0);
         _rim.endPoint = CGPointMake(1, 1);
@@ -566,9 +578,29 @@ static Class gLensPortalCls;
     _rim.frame = b; _rimMask.frame = b;
     _rimMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 0.4, 0.4) cornerRadius:MAX(0, rad - 0.4)].CGPath;
     _band.frame = b; _bandMask.frame = b;
+    _warp.frame = b;
     UIBezierPath *ring = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:rad];
     [ring appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, t, t) cornerRadius:MAX(0, rad - t)]];
     _bandMask.path = ring.CGPath;
+    if (!_meshTried || (_mesh && (fabs(_meshSize.width - b.size.width) > 0.5 || fabs(_meshSize.height - b.size.height) > 0.5))) {
+        id mesh = b.size.width > 20 && b.size.height > 20 ? CLDBarMesh(b.size) : nil;
+        if (mesh || b.size.width > 20) _meshTried = YES;
+        _mesh = mesh != nil;
+        if (mesh) @try { [_warp.layer setValue:mesh forKey:@"meshTransform"]; } @catch (__unused NSException *e) { _mesh = NO; }
+        _meshSize = b.size;
+    }
+    if (_mesh && !_bandBlur) {
+        // MargyT blurs what is under the glass before bending it: the band's bend gets the bar's own light blur
+        _bandBlur = [[CLDLiveBlur alloc] initWithFrame:CGRectZero];
+        if (_bandBlur.live) {
+            _blurMask = [CAShapeLayer layer];
+            _blurMask.fillRule = kCAFillRuleEvenOdd;
+            _bandBlur.layer.mask = _blurMask;
+            [self insertSubview:_bandBlur aboveSubview:_band];
+        } else _bandBlur = nil;
+    }
+    _bandBlur.frame = b; _blurMask.frame = b; _blurMask.path = ring.CGPath;
+    _bandBlur.hidden = !_mesh;
     if (page && page.window && ![self isDescendantOfView:page]) {
         if (_src != page) {
             [_portal removeFromSuperview];
@@ -583,13 +615,13 @@ static Class gLensPortalCls;
                     @try { [_portal setValue:@NO forKey:@"allowsHitTesting"]; } @catch (__unused NSException *e) {}
                 } @catch (__unused NSException *e) { _portal = nil; }
                 _portal.userInteractionEnabled = NO;
-                if (_portal) [_band addSubview:_portal];
+                if (_portal) [_warp addSubview:_portal];
             }
             _src = page;
         }
         if (_portal) {
-            // the page as it lies under the bar, 1.08× about the bar's middle (the bevel's bend)
-            const CGFloat m = 1.08;
+            // the page as it lies under the bar (the mesh bends it); without the mesh 1.08× about the bar's middle
+            const CGFloat m = _mesh ? 1 : 1.08;
             CGRect pr = [page convertRect:page.bounds toView:self];
             CGPoint c = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
             _portal.bounds = CGRectMake(0, 0, page.bounds.size.width, page.bounds.size.height);
@@ -603,18 +635,129 @@ static Class gLensPortalCls;
 @end
 
 // The held lens: a live mirror of the bar itself (its glass and its icons), a little larger about the lens' middle,
-// bent more towards the rim, with light caught along its edge. It lives next to the bar (in the bar's superview), so
-// the mirror never contains itself.
+// bent at its rim. It lives next to the bar (in the bar's superview), so the mirror never contains itself.
+//
+// 2.1.14 (owner, with MargyT's video: «капля… её перетаскивать, анимации такие же, как на видео»; «блики, прозрачность,
+// когда каплю переносишь, 1 в 1 как у MargyT»). In the video the held drop bends hard at its rim: what lies under the
+// edge comes from further inside, the band next to it is blown up, the very edge turns it over. That is MargyT's bubble
+// shader (a rounded rectangle with an 8 pt bevel, refractive index 1.5, intensity 0.12 × how far it is held, light
+// of 0.035 caught along the rim, no tint, no blur). Layers cannot run a shader, but the render server can warp a layer
+// along a mesh: the same formula is worked out here for every point of a fine mesh over the lens (denser at the edges),
+// which tells it where each point's picture comes from. The mirror stays live (a video under the bar keeps playing).
 static Class gBarPortalCls;
+typedef struct { CGFloat x, y, z; } CLDMeshPoint3D;
+typedef struct { CGPoint from; CLDMeshPoint3D to; } CLDMeshVertex;
+typedef struct { unsigned int indices[4]; float w[4]; } CLDMeshFace;
+static CGFloat CLDSdfRound(CGFloat px, CGFloat py, CGFloat hw, CGFloat hh, CGFloat r) {
+    CGFloat qx = fabs(px) - hw + r, qy = fabs(py) - hh + r;
+    CGFloat ox = MAX(qx, 0), oy = MAX(qy, 0);
+    return sqrt(ox * ox + oy * oy) + MIN(MAX(qx, qy), 0) - r;
+}
+// MargyT's BUBBLE shader for one point (x, y) of a w × h lens: how far its picture is pulled (dx, dy).
+static CGPoint CLDBubbleBend(CGFloat x, CGFloat y, CGFloat w, CGFloat h, CGFloat t, CGFloat intensity) {
+    CGFloat hw = w / 2, hh = h / 2, rad = MIN(hw, hh);
+    CGFloat px = x - hw, py = y - hh;
+    CGFloat sd = CLDSdfRound(px, py, hw, hh, rad);
+    if (sd >= 0) return CGPointZero;
+    CGFloat sdX = CLDSdfRound(px + 1, py, hw, hh, rad), sdY = CLDSdfRound(px, py + 1, hw, hh, rad);
+    CGFloat nc = MAX(t + sd, 0) / t, ns = sqrt(MAX(0, 1 - nc * nc));
+    CGFloat nx = (sdX - sd) * nc, ny = (sdY - sd) * nc, nz = ns;
+    CGFloat nl = sqrt(nx * nx + ny * ny + nz * nz);
+    if (nl < 1e-6) return CGPointZero;
+    nx /= nl; ny /= nl; nz /= nl;
+    // refract((0, 0, −1), n, 1 / 1.5)
+    const CGFloat eta = 1 / 1.5;
+    CGFloat k = 1 - eta * eta * (1 - nz * nz);
+    if (k < 0) return CGPointZero;
+    CGFloat coef = -eta * nz + sqrt(k);
+    CGFloat rx = -coef * nx, ry = -coef * ny, rz = -eta - coef * nz;
+    CGFloat depth = sd < -t ? t : sqrt(MAX(0, sd * (-2 * t - sd)));
+    CGFloat len = (depth + 8 * t) / MAX(1e-4, -rz);
+    return CGPointMake(rx * len * intensity, ry * len * intensity);
+}
+static CGFloat CLDMeshStep(int i, int n) { return 0.5 - 0.5 * cos(M_PI * i / n); }   // finer towards both edges
+static id CLDBubbleMesh(CGSize s, CGFloat strength) {
+    static Class mt;
+    static SEL make;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        mt = NSClassFromString(@"CAMeshTransform");
+        make = NSSelectorFromString(@"meshTransformWithVertexCount:vertices:faceCount:faces:depthNormalization:");
+        if (mt && ![mt respondsToSelector:make]) mt = nil;
+    });
+    if (!mt || s.width < 8 || s.height < 8) return nil;
+    const int N = 26, M = 22;
+    CGFloat t = MAX(2, MIN(s.height / 5, 8)), inten = 0.12 * strength;
+    CLDMeshVertex *v = calloc((N + 1) * (M + 1), sizeof *v);
+    CLDMeshFace *f = calloc(N * M, sizeof *f);
+    if (!v || !f) { free(v); free(f); return nil; }
+    for (int r = 0; r <= M; r++)
+        for (int c = 0; c <= N; c++) {
+            CGFloat u = CLDMeshStep(c, N), w = CLDMeshStep(r, M);
+            CGPoint d = CLDBubbleBend(u * s.width, w * s.height, s.width, s.height, t, inten);
+            CLDMeshVertex *x = &v[r * (N + 1) + c];
+            x->to = (CLDMeshPoint3D){ u, w, 0 };
+            x->from = CGPointMake(u + d.x / s.width, w + d.y / s.height);
+        }
+    for (int r = 0; r < M; r++)
+        for (int c = 0; c < N; c++) {
+            unsigned a = (unsigned)(r * (N + 1) + c);
+            f[r * N + c] = (CLDMeshFace){ { a, a + 1, a + (unsigned)N + 2, a + (unsigned)N + 1 }, { 0, 0, 0, 0 } };
+        }
+    id mesh = nil;
+    @try {
+        mesh = ((id (*)(id, SEL, NSUInteger, const void *, NSUInteger, const void *, NSString *))objc_msgSend)(
+            mt, make, (NSUInteger)((N + 1) * (M + 1)), v, (NSUInteger)(N * M), f, @"none");
+    } @catch (__unused NSException *e) { mesh = nil; }
+    free(v); free(f);
+    return mesh;
+}
+// The bar's own glass (MargyT's LiveGlass shader: bevel min(11, a fifth of the bar), index 1.5, intensity 0.75): the same
+// optics, much stronger, on a mesh over the whole bar. Where it would reach past the bar it takes the bar's own edge.
+static id CLDBarMesh(CGSize s) {
+    Class mt = NSClassFromString(@"CAMeshTransform");
+    SEL make = NSSelectorFromString(@"meshTransformWithVertexCount:vertices:faceCount:faces:depthNormalization:");
+    if (!mt || ![mt respondsToSelector:make] || s.width < 20 || s.height < 20) return nil;
+    const int N = 44, M = 18;
+    CGFloat t = MAX(1, MIN(11, MIN(s.width, s.height) / 5));
+    CLDMeshVertex *v = calloc((N + 1) * (M + 1), sizeof *v);
+    CLDMeshFace *f = calloc(N * M, sizeof *f);
+    if (!v || !f) { free(v); free(f); return nil; }
+    for (int r = 0; r <= M; r++)
+        for (int c = 0; c <= N; c++) {
+            CGFloat u = CLDMeshStep(c, N), w = CLDMeshStep(r, M);
+            CGPoint d = CLDBubbleBend(u * s.width, w * s.height, s.width, s.height, t, 0.75);
+            CLDMeshVertex *x = &v[r * (N + 1) + c];
+            x->to = (CLDMeshPoint3D){ u, w, 0 };
+            x->from = CGPointMake(MIN(1, MAX(0, u + d.x / s.width)), MIN(1, MAX(0, w + d.y / s.height)));
+        }
+    for (int r = 0; r < M; r++)
+        for (int c = 0; c < N; c++) {
+            unsigned a = (unsigned)(r * (N + 1) + c);
+            f[r * N + c] = (CLDMeshFace){ { a, a + 1, a + (unsigned)N + 2, a + (unsigned)N + 1 }, { 0, 0, 0, 0 } };
+        }
+    id mesh = nil;
+    @try {
+        mesh = ((id (*)(id, SEL, NSUInteger, const void *, NSUInteger, const void *, NSString *))objc_msgSend)(
+            mt, make, (NSUInteger)((N + 1) * (M + 1)), v, (NSUInteger)(N * M), f, @"none");
+    } @catch (__unused NSException *e) { mesh = nil; }
+    free(v); free(f);
+    if (mesh) CLDLog(@"lg bar: edge on a mesh (MargyT's glass)");
+    return mesh;
+}
+
 @interface CLDBarLens : UIView
 - (void)showBar:(UIView *)bar rect:(CGRect)r magnify:(CGFloat)m strength:(CGFloat)s;
 @end
 @implementation CLDBarLens {
-    UIView *_clip, *_ringClip, *_portal, *_ringPortal;
-    CAShapeLayer *_ringMask, *_rimMask;
+    UIView *_clip, *_warp, *_ringClip, *_portal, *_ringPortal;
+    CAShapeLayer *_ringMask, *_rimMask, *_shineMask;
     CAGradientLayer *_rim;
     CALayer *_shine;
     __weak UIView *_src;
+    BOOL _meshTried, _mesh;   // the render server warps the mirror (MargyT's lens); else the stepped rim below
+    CGSize _meshSize;
+    CGFloat _meshStrength;
 }
 - (instancetype)initWithFrame:(CGRect)f {
     if ((self = [super initWithFrame:f])) {
@@ -624,6 +767,9 @@ static Class gBarPortalCls;
         _clip.layer.cornerCurve = kCACornerCurveContinuous;
         _clip.userInteractionEnabled = NO;
         [self addSubview:_clip];
+        _warp = [UIView new];
+        _warp.userInteractionEnabled = NO;
+        [_clip addSubview:_warp];
         _ringClip = [UIView new];
         _ringClip.clipsToBounds = YES;
         _ringClip.userInteractionEnabled = NO;
@@ -631,7 +777,11 @@ static Class gBarPortalCls;
         _ringMask.fillRule = kCAFillRuleEvenOdd;
         _ringClip.layer.mask = _ringMask;
         [_clip addSubview:_ringClip];
+        // a little light caught in the bevel (MargyT: + 0.035 towards the rim)
         _shine = [CALayer layer];
+        _shineMask = [CAShapeLayer layer];
+        _shineMask.fillRule = kCAFillRuleEvenOdd;
+        _shine.mask = _shineMask;
         [_clip.layer addSublayer:_shine];
         _rim = [CAGradientLayer layer];
         _rim.startPoint = CGPointMake(0.1, 0);
@@ -679,7 +829,7 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
         [_portal removeFromSuperview]; [_ringPortal removeFromSuperview];
         _portal = [self portalOf:bar];
         _ringPortal = [self portalOf:bar];
-        if (_portal) [_clip insertSubview:_portal atIndex:0];
+        if (_portal) [_warp addSubview:_portal];
         if (_ringPortal) [_ringClip addSubview:_ringPortal];
         _src = bar;
     }
@@ -689,20 +839,36 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     CGRect b = self.bounds;
     CGFloat rad = b.size.height / 2, t = MAX(2, MIN(b.size.height / 5, 8));
     _clip.frame = b; _clip.layer.cornerRadius = rad;
+    _warp.frame = b;
     _ringClip.frame = b;
     UIBezierPath *ring = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:rad];
     [ring appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, t, t) cornerRadius:MAX(0, rad - t)]];
     _ringMask.frame = b; _ringMask.path = ring.CGPath;
     CGPoint c = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
     if (_portal) CLDPlaceMirror(_portal, bar, c, b.size, m);
-    // At the rim the glass bends harder: what is under the edge band is drawn larger still.
-    if (_ringPortal) CLDPlaceMirror(_ringPortal, bar, c, b.size, m * (1 + 0.06 * st));
+    // The mesh: worked out again only when the lens' size or how far it is held changes (not while it slides).
+    CGFloat sq = round(st * 50) / 50;
+    if (!_meshTried || (_mesh && (fabs(_meshSize.width - b.size.width) > 0.5 || fabs(_meshSize.height - b.size.height) > 0.5 || fabs(_meshStrength - sq) > 0.001))) {
+        id mesh = CLDBubbleMesh(b.size, sq);
+        if (!_meshTried) CLDLog(@"lg lens: %@", mesh ? @"mesh (MargyT's bubble)" : @"stepped rim");
+        _meshTried = YES;
+        _mesh = mesh != nil;
+        if (mesh) @try { [_warp.layer setValue:mesh forKey:@"meshTransform"]; } @catch (__unused NSException *e) { _mesh = NO; }
+        _meshSize = b.size;
+        _meshStrength = sq;
+    }
+    // Without the mesh the rim is drawn in a step: what is under the edge band, larger still.
+    _ringClip.hidden = _mesh;
+    if (!_mesh && _ringPortal) CLDPlaceMirror(_ringPortal, bar, c, b.size, m * (1 + 0.06 * st));
     _shine.frame = b;
+    _shineMask.frame = b; _shineMask.path = ring.CGPath;
     _shine.backgroundColor = [UIColor colorWithWhite:1 alpha:0.035 * st].CGColor;
     _rim.frame = b; _rimMask.frame = b;
     _rimMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 0.65, 0.65) cornerRadius:MAX(0, rad - 0.65)].CGPath;
-    _rim.opacity = 0.35 + 0.65 * st;
-    self.alpha = MIN(1, st * 1.6);
+    // MargyT's bubble has no drawn edge (its bend is the edge): with the mesh only a faint one is kept, so the drop
+    // still reads where the render server would not warp a portal
+    _rim.opacity = _mesh ? 0.45 * st : 0.35 + 0.65 * st;
+    self.alpha = _mesh ? 1 : MIN(1, st * 1.6);
     self.hidden = NO;
     [CATransaction commit];
 }
@@ -721,8 +887,8 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     BOOL _mDragging, _mMoved;
     CGFloat _mDragX, _mDownX;
     __weak CLDM3Item *_mFrom;
-    CFTimeInterval _mTickAt;
-    UIColor *_quietC, *_litC;          // the tabs' glyphs: away from the drop, and on it
+    CFTimeInterval _mTickAt, _mTouchedAt;
+    UIColor *_quietC, *_litC;         // the tabs' glyphs: away from the drop, and on it
     UIView *_selPill;                  // Liquid Glass: the resting selection (a soft grey pill, no accent)
     CLDGlassDrop *_drop;               // Liquid Glass: the held selection
     CADisplayLink *_dropLink;
@@ -783,7 +949,9 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return YES; }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     if (g != _press) return YES;
-    if (CLDBarDesign() != 1 || UIAccessibilityIsReduceMotionEnabled()) return NO;
+    // 2.1.14: as in MargyT, the drop is held and dragged whatever the motion setting («Уменьшение движения» used to
+    // switch the drag off altogether).
+    if (CLDBarDesign() != 1) return NO;
     CLDM3Item *sel = [self selectedItem];
     return sel && CGRectContainsPoint(CGRectInset(sel.frame, -2, -8), [g locationInView:self]);
 }
@@ -969,6 +1137,8 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
     CFTimeInterval now = CACurrentMediaTime();
     double dt = _mTickAt > 0 ? MIN(0.064, MAX(0.001, now - _mTickAt)) : 1.0 / 60;
     _mTickAt = now;
+    // a finger that went away without an end or a cancel does not keep the drop held (MargyT: 4 s)
+    if (_mDragging && now - _mTouchedAt > 4.0) _mDragging = NO;
     CLDM3Item *sel = [self selectedItem];
     CGFloat goal = _mDragging ? _mDragX : sel ? CGRectGetMidX(sel.frame) : _mx;
     if (isnan(_mx)) _mx = goal;
@@ -997,6 +1167,7 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
     if (CLDBarDesign() != 1) return;
     CGPoint p = [g locationInView:self];
     CGRect b = self.bounds;
+    _mTouchedAt = CACurrentMediaTime();
     switch (g.state) {
         case UIGestureRecognizerStateBegan:
             _mFrom = [self selectedItem];
@@ -1005,11 +1176,16 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
             _mDragX = _mDownX = p.x;
             [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft] impactOccurred];
             [self kickDrop];
+            {   // once a minute at most: whether the drop was taken and how its lens is drawn (the developer report)
+                static CFTimeInterval said;
+                if (_mTouchedAt - said > 60) { said = _mTouchedAt; CLDLog(@"lg drop: held on tab %ld", (long)_selected); }
+            }
             break;
         case UIGestureRecognizerStateChanged: {
             if (!_mDragging) return;
             if (fabs(p.x - _mDownX) > 8) _mMoved = YES;
-            CGFloat lo = CGRectGetMinX(b) + 6 + [self slotWidth] / 2 - 2, hi = CGRectGetMaxX(b) - 6 - [self slotWidth] / 2 + 2;
+            // MargyT: the drop follows the finger to the bar's very ends
+            CGFloat lo = CGRectGetMinX(b), hi = CGRectGetMaxX(b);
             CGFloat old = _mDragX;
             _mDragX = MAX(lo, MIN(hi, p.x));
             CLDM3Item *a = [self itemAtX:old], *c = [self itemAtX:_mDragX];
@@ -1384,7 +1560,6 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         // Liquid Glass (2.1.12): the tabs keep their places; the drop slides over to the open tab.
         [self layoutItems];
         [self showSelection];
-        if (UIAccessibilityIsReduceMotionEnabled()) { [self endDrop]; return; }
         [self kickDrop];
         return;
     }

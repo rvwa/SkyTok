@@ -44,6 +44,11 @@ static UIView *CLDCompView(id comp) {
 @end
 @implementation CLDHeaderParts @end
 static const void *kPartsKey = &kPartsKey;
+// 2.1.14: the header's TikTok component, for CLDRecPlaque.x to ask TikTok to measure the header again.
+id CLDProfileHeaderComponent(UIView *header) {
+    CLDHeaderParts *p = header ? objc_getAssociatedObject(header, kPartsKey) : nil;
+    return p.comp;
+}
 
 static void CLDApplySide(id comp) {
     UIView *side = CLDSafeKV(comp, @"sideView"), *main = CLDSafeKV(comp, @"mainView");
@@ -178,6 +183,9 @@ static void CLDBioPlate(id comp, UIView *header) {
         CGFloat t = CGRectGetMaxY(top.frame) + 6;
         f.size.height -= t - f.origin.y; f.origin.y = t;
     }
+    // 2.1.14 (owner's photo: the card ran over the row of profile tabs): it ends inside the header, above TikTok's tabs.
+    CGFloat lowest = header.bounds.size.height - 4;
+    if (CGRectGetMaxY(f) > lowest && lowest - f.origin.y > 24) f.size.height = lowest - f.origin.y;
     if (!plate) {
         plate = [UIView new];
         plate.userInteractionEnabled = NO;
