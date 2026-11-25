@@ -120,9 +120,22 @@ static const void *kSavedMaskKey = &kSavedMaskKey;
     for (CLDTypeAnim *a in anims) { [a.ghost.layer removeAllAnimations]; [self finish:a of:input]; }
 }
 
+// 2.1.19 (owner: «когда на видео добавляешь текст, анимация текста очень дёрганная»): TikTok's video editor animates its
+// own text stickers while you type; the mod's copy of the letters fought with that. Inside the editor (its views are
+// TikTok's creation kit: ACC…, Studio…, CKE…, text stickers) the typing effect stays off.
+BOOL CLDInVideoEditor(UIView *v) {
+    for (int d = 0; v && d < 14; d++, v = v.superview) {
+        NSString *n = NSStringFromClass(v.class);
+        if ([n hasPrefix:@"ACC"] || [n hasPrefix:@"CKE"] || [n containsString:@"Studio"] || [n containsString:@"TextSticker"]
+            || [n containsString:@"TextEditor"] || [n containsString:@"CoverText"]) return YES;
+    }
+    return NO;
+}
+
 + (void)changed:(NSNotification *)n {
     UIView *input = n.object;
     if (![input isKindOfClass:UIView.class] || !input.window) return;
+    if (CLDInVideoEditor(input)) return;
     NSString *now = [self textOf:input];
     NSString *was = objc_getAssociatedObject(input, kPrevTextKey) ?: @"";
     NSAttributedString *wasAttr = objc_getAssociatedObject(input, kPrevAttrKey);

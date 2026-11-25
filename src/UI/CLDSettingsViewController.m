@@ -75,6 +75,9 @@ void CLDScreamerSaveImage(UIImage *img);
 void CLDScreamerReset(void);
 void CLDScreamerPickSound(UIViewController *host, void (^done)(NSString *));
 UIImage *CLDScreamerPreviewImage(void);
+void CLDAvariykaShowNow(void);
+void CLDChatFolderCreate(UIViewController *host);
+UIImage *CLDAvariykaPreviewImage(void);
 UIImage *CLDEmojiSystemPreview(void);
 BOOL CLDFontIsCBDT(NSData *font);
 NSData *CLDConvertCBDTToSbix(NSData *font);
@@ -2085,6 +2088,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self toggleRow:@"at" title:CLDL(@"Без упоминаний") subtitle:CLDL(@"в «Активности» не видно упоминаний") key:@"notices.hideMentions"],
         [self toggleRow:@"person.3" title:CLDL(@"Без групп") subtitle:CLDL(@"групповые чаты не показываются во «Входящих»") key:@"inbox.hideGroups"],
         [self toggleRow:@"clock" title:CLDL(@"Точное время сообщений") subtitle:CLDL(@"под каждым сообщением в чате время до секунды") key:@"chat.exactTime"],
+        [self linkRow:@"folder.badge.plus" title:CLDL(@"Новая папка чатов") subtitle:CLDL(@"чипом рядом с фильтрами «Входящих»")
+                  tap:^{ CLDChatFolderCreate(ws); }],
         // 0.104 (owner): «Автопролистывание» removed for now (CLDFeedButtons.x, kAutoScrollRemoved).
         [self groupRow:CLDL(@"Обложки")],
         [self fn:[self toggleRow:@"rectangle.roundedtop" title:CLDL(@"Обложки") subtitle:CLDL(@"обложки видео в профилях и списках") key:@"feature.roundCovers"]
@@ -2336,6 +2341,23 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                   tap:^{ CLDScreamerReset(); [ws rebuild]; }],
     ]];
 
+    // 2.1.20 (owner: «добавь функцию аварийки … с другим фото, там две вариации, белая тема / чёрная тема»)
+    CLDRowView *alarmToggle = [self toggleRow:@"light.beacon.max.fill" title:CLDL(@"Аварийка")
+                                     subtitle:CLDL(@"раз в пару минут посреди экрана «экстренное обновление», крестик через 5 секунд") key:@"fun.avariyka"];
+    alarmToggle.preview = [CLDMiniPreview previewWithDraw:^(CGContextRef ctx, CGRect rect) {
+        UIImage *k = CLDAvariykaPreviewImage();
+        if (!k.size.width) return;
+        CGFloat sc = MIN(rect.size.width / k.size.width, rect.size.height / k.size.height);
+        CGSize z = CGSizeMake(k.size.width * sc, k.size.height * sc);
+        [k drawInRect:CGRectMake(CGRectGetMidX(rect) - z.width / 2, CGRectGetMidY(rect) - z.height / 2, z.width, z.height)];
+    }];
+    CLDRowView *alarmRow = [self fn:alarmToggle key:@"fun.avariyka" options:@[
+        [self groupRow:CLDL(@"Аварийка")],
+        [self linkRow:@"play.circle" title:CLDL(@"Показать сейчас") subtitle:CLDL(@"предпросмотр: так она и выскочит") tap:^{
+            [ws dismissViewControllerAnimated:YES completion:^{ CLDAvariykaShowNow(); }];
+        }],
+    ]];
+
     [self addSection:CLDL(@"смехуятинка🤝🤣🥶") rows:@[
         [self toggleRow:@"sparkles" title:CLDL(@"Невесомость") subtitle:CLDL(@"встряхни — интерфейс поплывёт, ещё раз — вернётся") key:@"fun.zeroG"],
         fxPress, pro, dots,
@@ -2357,6 +2379,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         // можно поставить свою фотку / звук»).
         [self toggleRow:@"tortoise" title:CLDL(@"Лаги") subtitle:CLDL(@"бешеные лаги, только в «Рекомендациях»") key:@"fun.lags"],
         screamRow,
+        alarmRow,
     ]];
 
     CLDRowView *donNote = [[CLDRowView alloc] initWithSymbol:@"seal.fill"

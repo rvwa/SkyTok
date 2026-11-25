@@ -33,8 +33,30 @@ BOOL CLDModDisabled(void);
 @property (nonatomic) double pulse;        // 1 right after a keystroke, fades out
 @property (nonatomic) BOOL pulseDelete;    // that keystroke removed text
 @property (nonatomic) NSInteger lastLen;
+// 2.1.19 (owner: «когда зажимаешь пробел, то появляется оригинальная полоска для выбора текста, вместо из мода»): holding
+// the space bar turns the keyboard into a trackpad and UIKit draws a second, floating caret view. It is masked too, and
+// while it is up the bar follows it closely instead of the resting caret.
+@property (nonatomic, weak) UIView *floating;
+@property (nonatomic) CFTimeInterval floatLook;
+@property (nonatomic, strong) CALayer *floatMask;
 @end
 @implementation CLDCaret @end
+
+// Any other caret view UIKit put in the field (the trackpad's floating one), searched a few levels down.
+static UIView *CLDFindOtherCaret(UIView *input, UIView *native) {
+    NSMutableArray<UIView *> *level = [NSMutableArray arrayWithObject:input];
+    for (int d = 0; d < 7 && level.count; d++) {
+        NSMutableArray *next = [NSMutableArray array];
+        for (UIView *v in level) {
+            NSString *n = NSStringFromClass(v.class);
+            if (v != native && ![v isDescendantOfView:native] && ![n containsString:@"CLD"]
+                && ([n containsString:@"Floating"] || [n containsString:@"CursorView"])) return v;
+            [next addObjectsFromArray:v.subviews];
+        }
+        level = next;
+    }
+    return nil;
+}
 
 static CLDCaret *gCaret;
 static CADisplayLink *gLink;
@@ -77,6 +99,8 @@ static void CLDCaretStop(void) {
     [c.bar removeFromSuperlayer];
     UIView *n = c.native;
     if (n && n.layer.mask == c.emptyMask) n.layer.mask = nil;
+    UIView *f = c.floating;
+    if (f && f.layer.mask == c.floatMask) f.layer.mask = nil;
     [CATransaction commit];
 }
 
@@ -119,12 +143,22 @@ static NSInteger CLDTextLength(UIView *v) {
         c.placed = NO;
     }
     if (native.layer.mask != c.emptyMask) native.layer.mask = c.emptyMask;
+    if (now - c.floatLook > 0.12) {   // a few looks a second: is the trackpad's caret up?
+        c.floatLook = now;
+        UIView *f = CLDFindOtherCaret(input, native);
+        if (f != c.floating) c.floating = f;
+    }
+    UIView *fl = c.floating;
+    BOOL floatUp = fl && fl.window && !fl.hidden && fl.alpha > 0.01 && fl.bounds.size.height >= 4;
+    if (fl && !c.floatMask) c.floatMask = [CALayer layer];
+    if (fl && fl.layer.mask != c.floatMask) fl.layer.mask = c.floatMask;
 
-    CGRect t = native.frame;
+    CGRect t = floatUp ? [fl convertRect:fl.bounds toView:native.superview] : native.frame;
+    if (floatUp) c.lastNativeShown = now;
     // Shown while the field is edited with no text selected. UIKit's own caret hides itself for moments (its blink on
     // older iOS, a relayout): that alone no longer hides and re-places the bar — that was the rare jump.
     BOOL selEmpty = YES;
-    if ([input conformsToProtocol:@protocol(UITextInput)]) {
+    if (!floatUp && [input conformsToProtocol:@protocol(UITextInput)]) {
         UITextRange *r = [(id<UITextInput>)input selectedTextRange];
         selEmpty = !r || r.isEmpty;
     }
@@ -150,6 +184,7 @@ static NSInteger CLDTextLength(UIView *v) {
     if (now - c.lastKey > 1.2) c.tempo *= exp(-dt / 0.6);
     double fast = MAX(0.0, MIN(1.0, (c.tempo - 2.0) / 7.0));
     double kf = 1500 + 1100 * fast, kb = 460 + 900 * fast;
+    if (floatUp) { kf = 5200; kb = 3400; }   // the trackpad: right under the finger, a short trail only
     double df = 2 * sqrt(kf) * 0.92, db = 2 * sqrt(kb) * 0.95;
     int steps = (int)ceil(dt / (1.0 / 240.0));
     double hstep = dt / steps;
@@ -204,8 +239,10 @@ static void CLDCaretKey(UIView *v) {
     gLink.preferredFramesPerSecond = 0;
 }
 
+BOOL CLDInVideoEditor(UIView *v);
 static void CLDCaretStart(UIView *input) {
     if (!CLDCaretOn() || !input.window) return;
+    if (CLDInVideoEditor(input)) return;   // 2.1.19: TikTok's video editor keeps its own caret
     if ([input respondsToSelector:@selector(isSecureTextEntry)] && [(id)input isSecureTextEntry]) return;
     if (gCaret.input == input && gCaret.native) return;
     CLDCaretStop();

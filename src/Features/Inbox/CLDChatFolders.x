@@ -176,6 +176,21 @@ static void CLDNewFolderWith(UIView *from, UIViewController *host, NSString *fir
     }];
 }
 static void CLDNewFolder(UIView *from) { CLDNewFolderWith(from, nil, nil, nil); }
+// 2.1.20: from the mod's menu too (Функции → Входящие), for when the chat menu's row is not there. The new folder is
+// filled from «Состав папки» the next time the Inbox is open.
+void CLDChatFolderCreate(UIViewController *host) {
+    if (CLDFolders().count >= 12) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Папок может быть не больше 12")]; return; }
+    [CLDSheet showTextFieldFrom:host title:CLDL(@"Новая папка") placeholder:CLDL(@"Название папки") text:nil onDone:^(NSString *text) {
+        NSString *name = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!name.length) return;
+        if (name.length > 24) name = [name substringToIndex:24];
+        NSMutableArray *all = [CLDFolders() mutableCopy];
+        [all addObject:@{ @"id": NSUUID.UUID.UUIDString, @"name": name, @"members": @[], @"names": @{} }];
+        CLDSaveFolders(all);
+        [[CLDDownloadHUD showInKeyWindow] finishWithTitle:[CLDL(@"Папка создана: ") stringByAppendingString:name] subtitle:CLDL(@"чипом во «Входящих», чаты в неё добавляются долгим нажатием")];
+        CLDRefreshInbox();
+    }];
+}
 
 // «Добавить в папку» from a chat's long-press menu: the folders, each ticked when the chat is in it, and «Новая папка».
 static UIViewController *CLDTopVC(void) {
@@ -261,9 +276,11 @@ static id CLDFolderMenuEntry(id sample, NSString *key, NSString *name) {
 + (void)tap:(CLDFolderChip *)c {
     [[UISelectionFeedbackGenerator new] selectionChanged];
     if (!c.folderID) { CLDNewFolder(c); return; }
-    if ([gOpenFolder isEqual:c.folderID]) { CLDFolderSheet(c.folderID, c); return; }
+    // 2.1.20 (as in the reference): a tap on the chosen folder goes back to TikTok's list; the long press manages it
+    if ([gOpenFolder isEqual:c.folderID]) { gOpenFolder = nil; CLDRefreshInbox(); [gBar setNeedsLayout]; return; }
     gOpenFolder = c.folderID;
     CLDRefreshInbox();
+    [gBar setNeedsLayout];
     if (!CLDMembers(c.folderID).count) CLDCompose(c.folderID, c);
 }
 + (void)hold:(UILongPressGestureRecognizer *)g {
@@ -275,28 +292,27 @@ static id CLDFolderMenuEntry(id sample, NSString *key, NSString *name) {
 }
 @end
 
-// TikTok's own chip look, read from one of its unselected filters (so ours match whatever TikTok draws).
-static void CLDChipLook(UICollectionView *cv, UIColor **bg, UIColor **fg, UIFont **font, CGFloat *radius, CGRect *frame) {
-    Class tab = NSClassFromString(@"_TtC17TikTokIMImplSwift20DMInboxFilterTabCell");
-    NSCountedSet *bgs = [NSCountedSet set];
-    for (UICollectionViewCell *cell in cv.visibleCells) {
-        if (tab && ![cell isKindOfClass:tab]) continue;
-        *frame = cell.frame;
-        UIView *box = nil; UILabel *t = nil;
-        NSMutableArray *q = [NSMutableArray arrayWithObject:cell.contentView];
-        for (int n = 0; q.count && n < 40; n++) {
-            UIView *v = q.firstObject; [q removeObjectAtIndex:0];
-            if (!box && v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.02 && v.bounds.size.height >= 24) box = v;
-            if (!t && [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) t = (UILabel *)v;
-            [q addObjectsFromArray:v.subviews];
-        }
-        if (box) { [bgs addObject:box.backgroundColor]; *radius = box.layer.cornerRadius; }
-        if (t) { *font = t.font; if (!*fg) *fg = t.textColor; }
+// 2.1.20 (owner: «папки полностью переделай, скопируй с маргиТ всё, визуал, работу»), the reference's way: a folder is
+// one more chip in TikTok's own look, right after TikTok's FIRST chip (the strip runs past the screen's edge, and what
+// is put at its end would have to be looked for); TikTok's other chips move along to make room. What a chosen chip and a
+// plain one look like is learnt from TikTok's chips themselves (the chosen one is the one whose words have another
+// colour); while a folder is open, TikTok's chosen chip wears the plain look and the folder the chosen one. A tap on any
+// of TikTok's chips leaves the folder; a tap on the open folder too. Folders are made from a chat's long-press menu
+// («Добавить в папку» → «Новая папка»).
+typedef struct { UIColor *bg, *fg; } CLDChipPaint;
+static UIView *CLDChipBox(UICollectionViewCell *cell, UILabel **label) {
+    UIView *box = nil; UILabel *t = nil;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:cell.contentView];
+    for (int n = 0; q.count && n < 40; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if (!box && v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.02 && v.bounds.size.height >= 20) box = v;
+        if (!t && [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) t = (UILabel *)v;
+        [q addObjectsFromArray:v.subviews];
     }
-    UIColor *best = nil; NSUInteger n = 0;
-    for (UIColor *c in bgs) if ([bgs countForObject:c] > n) { n = [bgs countForObject:c]; best = c; }
-    if (best) *bg = best;
+    if (label) *label = t;
+    return box;
 }
+static const void *kPaintSavedKey = &kPaintSavedKey;   // on a TikTok chip we dressed down: its own colours
 
 static void CLDLayoutChips(UIView *bar) {
     if (!bar.window) return;
@@ -308,11 +324,61 @@ static void CLDLayoutChips(UIView *bar) {
     if (!cv || cv.bounds.size.height < 20) return;
     NSArray<NSDictionary *> *folders = CLDFolders();
     if (gOpenFolder && !CLDFolder(gOpenFolder)) gOpenFolder = nil;
+    // TikTok's chips, left to right (by their item, not by where a shift put them)
+    Class tab = NSClassFromString(@"_TtC17TikTokIMImplSwift20DMInboxFilterTabCell");
+    NSMutableArray<UICollectionViewCell *> *theirs = [NSMutableArray array];
+    for (UICollectionViewCell *cell in cv.visibleCells) if (!tab || [cell isKindOfClass:tab]) [theirs addObject:cell];
+    [theirs sortUsingComparator:^NSComparisonResult(UICollectionViewCell *x, UICollectionViewCell *y) {
+        NSInteger a1 = [cv indexPathForCell:x].item, b1 = [cv indexPathForCell:y].item;
+        return a1 < b1 ? NSOrderedAscending : a1 > b1 ? NSOrderedDescending : NSOrderedSame;
+    }];
+    if (!theirs.count) return;
+    UICollectionViewCell *first = theirs.firstObject;
+    NSInteger firstItem = [cv indexPathForCell:first].item;
+    // the looks: the chosen chip is the one whose words are not the colour of the others'
+    static CLDChipPaint chosenLook, plainLook;
+    UIFont *font = nil; CGFloat radius = 0;
+    NSMutableArray<UIColor *> *inks = [NSMutableArray array];
+    for (UICollectionViewCell *cell in theirs) {
+        UILabel *t = nil; UIView *box = CLDChipBox(cell, &t);
+        NSArray *saved = objc_getAssociatedObject(cell, kPaintSavedKey);
+        UIColor *ink = saved ? saved[1] : t.textColor;
+        [inks addObject:ink ?: UIColor.clearColor];
+        if (t && !font) font = t.font;
+        if (box && !radius) radius = box.layer.cornerRadius;
+    }
+    if (!gOpenFolder && theirs.count >= 2) {
+        NSInteger odd = -1, oddCount = 0;
+        for (NSUInteger i = 0; i < inks.count; i++) {
+            NSUInteger same = 0;
+            for (UIColor *c in inks) if ([c isEqual:inks[i]]) same++;
+            if (same == 1) { odd = (NSInteger)i; oddCount++; }
+        }
+        for (NSUInteger i = 0; i < theirs.count; i++) {
+            UILabel *t = nil; UIView *box = CLDChipBox(theirs[i], &t);
+            if ((NSInteger)i == odd && oddCount == 1) { chosenLook.bg = box.backgroundColor; chosenLook.fg = t.textColor; }
+            else if (!plainLook.fg || (NSInteger)i != odd) { plainLook.bg = box.backgroundColor; plainLook.fg = t.textColor; }
+        }
+    }
+    // TikTok's chosen chip, dressed down while a folder is open (its own colours back when it is not)
+    for (UICollectionViewCell *cell in theirs) {
+        UILabel *t = nil; UIView *box = CLDChipBox(cell, &t);
+        NSArray *saved = objc_getAssociatedObject(cell, kPaintSavedKey);
+        BOOL chosen = chosenLook.fg && [(saved ? saved[1] : t.textColor) isEqual:chosenLook.fg];
+        if (gOpenFolder && chosen && plainLook.fg) {
+            if (!saved) objc_setAssociatedObject(cell, kPaintSavedKey, @[box.backgroundColor ?: (id)NSNull.null, t.textColor ?: (id)NSNull.null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            box.backgroundColor = plainLook.bg;
+            t.textColor = plainLook.fg;
+        } else if (saved && !gOpenFolder) {
+            box.backgroundColor = saved[0] == NSNull.null ? nil : saved[0];
+            t.textColor = saved[1] == NSNull.null ? nil : saved[1];
+            objc_setAssociatedObject(cell, kPaintSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
     NSMutableArray<CLDFolderChip *> *chips = objc_getAssociatedObject(cv, kChipsKey);
     if (!chips) { chips = [NSMutableArray array]; objc_setAssociatedObject(cv, kChipsKey, chips, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-    NSUInteger want = folders.count + 1;   // the folders, then «+»
-    while (chips.count > want) { [chips.lastObject removeFromSuperview]; [chips removeLastObject]; }
-    while (chips.count < want) {
+    while (chips.count > folders.count) { [chips.lastObject removeFromSuperview]; [chips removeLastObject]; }
+    while (chips.count < folders.count) {
         CLDFolderChip *c = [CLDFolderChip buttonWithType:UIButtonTypeCustom];
         c.layer.cornerCurve = kCACornerCurveContinuous;
         c.contentEdgeInsets = UIEdgeInsetsMake(0, 14, 0, 14);
@@ -320,44 +386,50 @@ static void CLDLayoutChips(UIView *bar) {
         [c addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:CLDChipTarget.class action:@selector(hold:)]];
         [chips addObject:c];
     }
-    UIColor *bg = [UIColor colorWithWhite:1 alpha:0.1], *fg = UIColor.labelColor;
-    UIFont *font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-    CGFloat radius = 10;
-    CGRect ref = CGRectMake(0, (cv.bounds.size.height - 32) / 2, 0, 32);
-    CLDChipLook(cv, &bg, &fg, &font, &radius, &ref);
+    // where they go: right after TikTok's first chip, with TikTok's own spacing
+    CGRect firstFrame = CGRectMake(first.center.x - first.bounds.size.width / 2 - first.transform.tx, first.center.y - first.bounds.size.height / 2,
+                                   first.bounds.size.width, first.bounds.size.height);
+    CGFloat gap = 8;
+    if (theirs.count >= 2) {
+        UICollectionViewCell *second = theirs[1];
+        CGFloat sx = second.center.x - second.bounds.size.width / 2 - second.transform.tx;
+        CGFloat g = sx - CGRectGetMaxX(firstFrame);
+        if (g >= 0 && g <= 24) gap = g;
+    }
     UIColor *acc = CLDTheme.shared.accentBright;
-    CGFloat x = cv.contentSize.width + 8, h = ref.size.height ?: 32, y = ref.origin.y;
+    CGFloat h = firstFrame.size.height ?: 32, y = firstFrame.origin.y, x = CGRectGetMaxX(firstFrame) + gap;
+    if (!font) font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
     for (NSUInteger i = 0; i < chips.count; i++) {
         CLDFolderChip *c = chips[i];
-        BOOL plus = i == folders.count;
-        c.folderID = plus ? nil : folders[i][@"id"];
-        BOOL on = !plus && [gOpenFolder isEqual:c.folderID];
-        if (plus) {
-            [c setTitle:nil forState:UIControlStateNormal];
-            [c setImage:[UIImage systemImageNamed:@"plus" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
-            c.tintColor = fg;
-            c.accessibilityLabel = CLDL(@"Новая папка");
-        } else {
-            [c setImage:nil forState:UIControlStateNormal];
-            [c setTitle:folders[i][@"name"] forState:UIControlStateNormal];
-            c.accessibilityLabel = folders[i][@"name"];
-        }
+        c.folderID = folders[i][@"id"];
+        BOOL on = [gOpenFolder isEqual:c.folderID];
+        [c setImage:nil forState:UIControlStateNormal];
+        [c setTitle:folders[i][@"name"] forState:UIControlStateNormal];
+        c.accessibilityLabel = folders[i][@"name"];
         c.titleLabel.font = font;
-        [c setTitleColor:on ? acc : fg forState:UIControlStateNormal];
-        c.backgroundColor = on ? [acc colorWithAlphaComponent:0.24] : bg;
+        CLDChipPaint look = on ? chosenLook : plainLook;
+        UIColor *fg = look.fg ?: (on ? acc : UIColor.labelColor), *bg = look.bg ?: (on ? [acc colorWithAlphaComponent:0.2] : [UIColor colorWithWhite:0.5 alpha:0.12]);
+        [c setTitleColor:fg forState:UIControlStateNormal];
+        c.backgroundColor = bg;
         c.layer.cornerRadius = radius > 0 ? radius : h / 2;
-        CGFloat w = plus ? h : MIN(180, ceil([c sizeThatFits:CGSizeMake(400, h)].width));
+        CGFloat w = MIN(180, ceil([c sizeThatFits:CGSizeMake(400, h)].width));
         if (c.superview != cv) [cv addSubview:c];
         c.frame = CGRectMake(x, y, w, h);
-        x += w + 8;
+        x += w + gap;
     }
-    CGFloat extra = x - cv.contentSize.width;
+    CGFloat shift = chips.count ? x - (CGRectGetMaxX(firstFrame) + gap) : 0;
+    for (UICollectionViewCell *cell in cv.visibleCells) {
+        NSInteger item = [cv indexPathForCell:cell].item;
+        CGAffineTransform t = item > firstItem && shift > 0 ? CGAffineTransformMakeTranslation(shift, 0) : CGAffineTransformIdentity;
+        if (!CGAffineTransformEqualToTransform(cell.transform, t)) cell.transform = t;
+    }
+    for (CLDFolderChip *c in chips) [cv bringSubviewToFront:c];
     CGFloat ours = [objc_getAssociatedObject(cv, kInsetKey) doubleValue];
     UIEdgeInsets in = cv.contentInset;
-    if (fabs(ours - extra) > 0.5) {
-        in.right += extra - ours;
+    if (fabs(ours - shift) > 0.5) {
+        in.right += shift - ours;
         cv.contentInset = in;
-        objc_setAssociatedObject(cv, kInsetKey, @(extra), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(cv, kInsetKey, @(shift), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 
@@ -462,7 +534,11 @@ static void CLDCompose(NSString *fid, UIView *from) {
         id u = CLDSafeKV(chat, @"peerUser");
         NSString *name = [CLDSafeKV(u, @"nickname") description] ?: gChats[key][@"name"];
         id mine = CLDFolderMenuEntry([(NSArray *)orig firstObject], key, name);
-        if (mine) return [(NSArray *)orig arrayByAddingObject:mine];
+        if (mine) {   // 2.1.20: the fourth row, as in the reference (the end of a long menu was out of sight)
+            NSMutableArray *m = [(NSArray *)orig mutableCopy];
+            [m insertObject:mine atIndex:MIN((NSUInteger)3, m.count)];
+            return m;
+        }
     } @catch (__unused NSException *e) {}
     return orig;
 }

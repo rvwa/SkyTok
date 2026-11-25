@@ -43,6 +43,7 @@ if [ -d "$HERE/launch" ]; then
   mkdir -p "$STAGE/$APPDIR/Launch Screen I18N.storyboardc"
   cp "$HERE/launch/"*.png "$STAGE/$APPDIR/"
   cp "$HERE/launch/"cld_*.ttf "$HERE/launch/"cld_*-OFL.txt "$STAGE/$APPDIR/" 2>/dev/null || true   # 2.1.16: Nunito (SIL OFL 1.1), the default font
+  cp "$HERE/launch/"cld_*.jpg "$STAGE/$APPDIR/" 2>/dev/null || true   # 2.1.20: the owner's «Аварийка» pictures
   cp "$HERE/launch/"*.nib "$STAGE/$APPDIR/Launch Screen I18N.storyboardc/"
   # Alternate app icons (menu → «Иконка приложения»): loose PNGs + CFBundleAlternateIcons,
   # merged into the existing CFBundleIcons so the primary icon stays as cyan set it.
