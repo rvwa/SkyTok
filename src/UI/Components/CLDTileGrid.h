@@ -22,4 +22,5 @@
 - (NSInteger)sizeOfKey:(NSString *)key;
 + (NSArray<NSString *> *)orderedKeys:(NSArray<NSString *> *)keys;   // saved order applied
 + (BOOL)editingNow;   // survives a menu rebuild
++ (void)resetEditing;   // 2.1.19: a fresh menu starts out of the editing mode
 @end

@@ -39,8 +39,8 @@ static BOOL CLDIsOwnAweme(id aweme) {
 }
 %end
 
-// 2.1.12 (owner: «механизм репоста своих видео возьми у MargyT»): the server says «no» to a self-repost unless TikTok's own
-// self-repost experiment is on for the account. MargyT switches that experiment on (enable_self_repost = 1); here the same
+// 2.1.12 (owner: «механизм репоста своих видео возьми у эталон»): the server says «no» to a self-repost unless TikTok's own
+// self-repost experiment is on for the account. the reference switches that experiment on (enable_self_repost = 1); here the same
 // key is answered in CLDNoticeNames.x, and TikTok's ObjC getter of it says yes too, so TikTok's own self-repost flow runs.
 %group SelfRepostAB
 %hook TTKCIShareABExposeRepostButton

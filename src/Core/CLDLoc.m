@@ -1,12 +1,47 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 #import "CLDLoc.h"
+#import <UIKit/UIKit.h>
+#import <objc/message.h>
 #import "CLDSettings.h"
 #include "CLDLocTable.h"   // static const char *kCLDLocRows[][4] = {{ru, en, uk, be}, …}
 
+// 2.1.19 (owner: «кнопки в профиле, и в принципе другие интерфейсы мода должны совпадать с языком в настройках тик ток»):
+// «auto» (the default now) follows TikTok's own app language (-[AWELanguageManager currentLanguage], read on the main
+// thread once the app is up, again at most every 20 s), before that the app's localization iOS picked.
+static NSString *CLDMapLang(NSString *code) {
+    NSString *c = [code isKindOfClass:NSString.class] ? code.lowercaseString : @"";
+    for (NSString *k in @[@"ru", @"uk", @"be"]) if ([c hasPrefix:k]) return k;
+    return @"en";
+}
+static NSString *CLDTikTokLang(void) {
+    static NSString *cached;
+    static CFAbsoluteTime at;
+    static BOOL appUp;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (cached && (now - at < 20 || !NSThread.isMainThread)) return cached;
+    NSString *code = nil;
+    if (NSThread.isMainThread) {
+        if (!appUp) appUp = UIApplication.sharedApplication.applicationState != UIApplicationStateBackground && UIApplication.sharedApplication.keyWindow != nil;
+        if (appUp) {
+            @try {
+                Class c = NSClassFromString(@"AWELanguageManager");
+                SEL sh = NSSelectorFromString(@"sharedInstance"), cur = NSSelectorFromString(@"currentLanguage");
+                id m = [c respondsToSelector:sh] ? ((id (*)(id, SEL))objc_msgSend)(c, sh) : nil;
+                id v = [m respondsToSelector:cur] ? ((id (*)(id, SEL))objc_msgSend)(m, cur) : nil;
+                if ([v isKindOfClass:NSString.class] && [(NSString *)v length]) code = v;
+            } @catch (__unused NSException *e) {}
+        }
+    }
+    if (!code.length) code = NSBundle.mainBundle.preferredLocalizations.firstObject ?: NSLocale.preferredLanguages.firstObject;
+    cached = CLDMapLang(code);
+    at = now;
+    return cached;
+}
+
 NSString *CLDLang(void) {
     NSString *l = [CLDSettings.shared objectForKey:@"app.language"];
-    if ([l isKindOfClass:NSString.class] && ([l isEqualToString:@"ru"] || [l isEqualToString:@"uk"] || [l isEqualToString:@"be"])) return l;
-    return @"en";
+    if ([l isKindOfClass:NSString.class] && ([l isEqualToString:@"ru"] || [l isEqualToString:@"uk"] || [l isEqualToString:@"be"] || [l isEqualToString:@"en"])) return l;
+    return CLDTikTokLang();
 }
 
 NSString *CLDL(NSString *ru) {

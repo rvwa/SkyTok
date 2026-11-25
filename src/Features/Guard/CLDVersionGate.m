@@ -30,9 +30,27 @@ static NSString *CLDGateKey(void) { return [@"cld.versionGate.revoked." stringBy
 
 static int gState = -1;   // -1 unread, 0 active, 1 revoked
 
+// 2.1.19 (owner: «сделай, что если человеку отзываю токен беты, то скачанная бета у него перестаёт работать»): Sky Patcher
+// writes SkyTokBetaTicket (the SHA-256 of the beta token, hex; never the token) into a build it makes from the beta
+// channel. Such a build asks GET https://skytok.site/beta/ticket/<hex> with the version check: 410 or {"revoked":true}
+// turns the mod off like a revoked version (screen «Бета-доступ отозван»), 200 turns it back on. A network error keeps
+// the last answer. A build without the key (a public release) is not asked.
+static NSString *CLDBetaTicket(void) {
+    id t = [NSBundle.mainBundle objectForInfoDictionaryKey:@"SkyTokBetaTicket"];
+    if (![t isKindOfClass:NSString.class] || [(NSString *)t length] != 64) return nil;
+    NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"];
+    return [[(NSString *)t stringByTrimmingCharactersInSet:hex] length] ? nil : [(NSString *)t lowercaseString];
+}
+static NSString *CLDBetaKey(void) { NSString *t = CLDBetaTicket(); return t ? [@"cld.betaGate.revoked." stringByAppendingString:[t substringToIndex:16]] : nil; }
+static int gBetaState = -1;
+static BOOL CLDBetaRevoked(void) {
+    if (gBetaState < 0) { NSString *k = CLDBetaKey(); gBetaState = k && [NSUserDefaults.standardUserDefaults boolForKey:k] ? 1 : 0; }
+    return gBetaState == 1;
+}
+
 BOOL CLDModDisabled(void) {
     if (gState < 0) gState = [NSUserDefaults.standardUserDefaults boolForKey:CLDGateKey()] ? 1 : 0;
-    return gState == 1;
+    return gState == 1 || CLDBetaRevoked();
 }
 
 static UIWindow *gGateWindow;
@@ -84,9 +102,10 @@ void CLDVersionGateShow(void) {
     icon.tintColor = [UIColor colorWithRed:0x6F / 255.0 green:0x9F / 255.0 blue:0xF4 / 255.0 alpha:1];
     icon.translatesAutoresizingMaskIntoConstraints = NO;
 
+    BOOL beta = CLDBetaRevoked();
     UILabel *title = [UILabel new];
     title.translatesAutoresizingMaskIntoConstraints = NO;
-    title.text = @"Эта версия больше не поддерживается";
+    title.text = beta ? @"Бета-доступ отозван" : @"Эта версия больше не поддерживается";
     title.textColor = UIColor.whiteColor;
     title.font = [UIFont systemFontOfSize:24 weight:UIFontWeightBold];
     title.textAlignment = NSTextAlignmentCenter;
@@ -94,7 +113,8 @@ void CLDVersionGateShow(void) {
 
     UILabel *body = [UILabel new];
     body.translatesAutoresizingMaskIntoConstraints = NO;
-    body.text = [NSString stringWithFormat:@"Обновите SkyTok до последней версии, чтобы продолжить пользоваться модом.\n\nУ вас SkyTok %@. Пока что работает обычный TikTok без мода.", CLDVersionString()];
+    body.text = beta ? [NSString stringWithFormat:@"Доступ к бете SkyTok у этой установки отозван. Поставьте открытую версию из Sky Patcher.\n\nУ вас бета SkyTok %@. Пока что работает обычный TikTok без мода.", CLDVersionString()]
+                     : [NSString stringWithFormat:@"Обновите SkyTok до последней версии, чтобы продолжить пользоваться модом.\n\nУ вас SkyTok %@. Пока что работает обычный TikTok без мода.", CLDVersionString()];
     body.textColor = [UIColor colorWithWhite:0.82 alpha:1];
     body.font = [UIFont systemFontOfSize:16];
     body.textAlignment = NSTextAlignmentCenter;
@@ -132,7 +152,8 @@ void CLDVersionGateShow(void) {
 
 static void CLDVersionGateApply(BOOL revoked) {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    BOOL was = CLDModDisabled();
+    (void)CLDModDisabled();   // reads gState
+    BOOL was = gState == 1;   // the version's own state (the beta ticket has its own)
     [d setObject:@(NSDate.date.timeIntervalSince1970) forKey:kLastCheck];
     if (revoked == was) return;
     [d setBool:revoked forKey:CLDGateKey()];
@@ -162,16 +183,43 @@ static void CLDVersionGateCheck(void) {
     }] resume];
 }
 
+static void CLDBetaGateApply(BOOL revoked) {
+    NSString *k = CLDBetaKey();
+    if (!k) return;
+    BOOL was = CLDBetaRevoked();
+    if (revoked == was) return;
+    [NSUserDefaults.standardUserDefaults setBool:revoked forKey:k];
+    gBetaState = revoked ? 1 : 0;
+    CLDLog(@"beta gate: %@", revoked ? @"ticket REVOKED — mod off" : @"ticket active again (features back after relaunch)");
+    [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSettingsDidChangeNotification" object:nil];
+    if (revoked) CLDVersionGateShow();
+}
+static void CLDBetaGateCheck(void) {
+    NSString *t = CLDBetaTicket();
+    if (!t) return;
+    NSURL *u = [NSURL URLWithString:[@"https://skytok.site/beta/ticket/" stringByAppendingString:t]];
+    NSURLRequest *req = [NSURLRequest requestWithURL:u cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        BOOL saysRevoked = [json isKindOfClass:NSDictionary.class] && [json[@"revoked"] respondsToSelector:@selector(boolValue)] && [json[@"revoked"] boolValue];
+        if (code == 410 || (code == 200 && saysRevoked)) dispatch_async(dispatch_get_main_queue(), ^{ CLDBetaGateApply(YES); });
+        else if (code == 200) dispatch_async(dispatch_get_main_queue(), ^{ CLDBetaGateApply(NO); });
+        else CLDLog(@"beta gate: not read (%ld %@), keeping last known", (long)code, err.localizedDescription ?: @"");
+    }] resume];
+}
+
 void CLDVersionGateStart(void) {
     static BOOL started;
     if (started) return;
     started = YES;
     if (CLDModDisabled()) CLDVersionGateShow();
     CLDVersionGateCheck();
+    CLDBetaGateCheck();
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
                                                      queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
         double last = [NSUserDefaults.standardUserDefaults doubleForKey:kLastCheck];
-        if (NSDate.date.timeIntervalSince1970 - last > 6 * 3600) CLDVersionGateCheck();
+        if (NSDate.date.timeIntervalSince1970 - last > 6 * 3600) { CLDVersionGateCheck(); CLDBetaGateCheck(); }
     }];
 }
 

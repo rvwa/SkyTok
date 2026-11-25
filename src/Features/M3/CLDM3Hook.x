@@ -486,7 +486,7 @@ static Class gLensPortalCls;
 }
 @end
 
-// 2.1.12 (owner: «ЛИКВИД ГЛАС ВООБЩЕ НЕ КАК НА ВИДЕО, ОН НЕ ПРОЗРАЧНЫЙ», with MargyT's Android bar as the model of what
+// 2.1.12 (owner: «ЛИКВИД ГЛАС ВООБЩЕ НЕ КАК НА ВИДЕО, ОН НЕ ПРОЗРАЧНЫЙ», with the reference's Android bar as the model of what
 // is wanted; its behaviour is followed here, the code is SkyTok's own).
 // The bar's glass: what is behind the bar, live (a playing video too), blurred by the render server and a little more
 // saturated, with a faint tint on top — see-through, unlike the system's frosted material.
@@ -507,7 +507,7 @@ static Class gLensPortalCls;
             @try {
                 id blur = ((id (*)(id, SEL, id))objc_msgSend)(F, make, @"gaussianBlur");
                 id sat = ((id (*)(id, SEL, id))objc_msgSend)(F, make, @"colorSaturate");
-                // 2.1.13 (owner: «материал стекла как у MargyT, 1 в 1»): its live glass blurs only lightly (≈3 dp), the
+                // 2.1.13 (owner: «материал стекла как у эталон, 1 в 1»): its live glass blurs only lightly (≈3 dp), the
                 // colours as they are; the edge band bends what is under it (CLDBarRefraction).
                 [blur setValue:@4 forKey:@"inputRadius"];
                 [blur setValue:@YES forKey:@"inputNormalizeEdges"];
@@ -526,7 +526,7 @@ static Class gLensPortalCls;
 
 // The bar's own edge (2.1.13): an 11 pt band along the rim where the page behind the bar is bent — the glass's bevel —
 // and the lit rim, brighter at the top left (0.55 → 0.08 → 0.31 white, 0.8 pt).
-// 2.1.14 (owner: «таббар стеклянный, такие же эффекты бликов, прозрачности, 1 в 1 как у MargyT»): the bend is MargyT's
+// 2.1.14 (owner: «таббар стеклянный, такие же эффекты бликов, прозрачности, 1 в 1 как у эталон»): the bend is the reference's
 // bar shader now (Telegram's liquid glass: bevel min(11, a fifth of the bar), index 1.5, intensity 0.75), worked out on a
 // mesh the render server warps the page's live mirror along (see CLDBubbleMesh), with the bar's light blur over the band.
 // Without the mesh the band is the page drawn 1.08× larger, as before.
@@ -591,7 +591,7 @@ static id CLDBarMesh(CGSize s);
         _meshSize = b.size;
     }
     if (_mesh && !_bandBlur) {
-        // MargyT blurs what is under the glass before bending it: the band's bend gets the bar's own light blur
+        // the reference blurs what is under the glass before bending it: the band's bend gets the bar's own light blur
         _bandBlur = [[CLDLiveBlur alloc] initWithFrame:CGRectZero];
         if (_bandBlur.live) {
             _blurMask = [CAShapeLayer layer];
@@ -638,9 +638,9 @@ static id CLDBarMesh(CGSize s);
 // The held lens: a live mirror of the bar itself (its glass and its icons), a little larger about the lens' middle,
 // bent at its rim. It lives next to the bar (in the bar's superview), so the mirror never contains itself.
 //
-// 2.1.14 (owner, with MargyT's video: «капля… её перетаскивать, анимации такие же, как на видео»; «блики, прозрачность,
-// когда каплю переносишь, 1 в 1 как у MargyT»). In the video the held drop bends hard at its rim: what lies under the
-// edge comes from further inside, the band next to it is blown up, the very edge turns it over. That is MargyT's bubble
+// 2.1.14 (owner, with the reference's video: «капля… её перетаскивать, анимации такие же, как на видео»; «блики, прозрачность,
+// когда каплю переносишь, 1 в 1 как у the reference»). In the video the held drop bends hard at its rim: what lies under the
+// edge comes from further inside, the band next to it is blown up, the very edge turns it over. That is the reference's bubble
 // shader (a rounded rectangle with an 8 pt bevel, refractive index 1.5, intensity 0.12 × how far it is held, light
 // of 0.035 caught along the rim, no tint, no blur). Layers cannot run a shader, but the render server can warp a layer
 // along a mesh: the same formula is worked out here for every point of a fine mesh over the lens (denser at the edges),
@@ -654,7 +654,7 @@ static CGFloat CLDSdfRound(CGFloat px, CGFloat py, CGFloat hw, CGFloat hh, CGFlo
     CGFloat ox = MAX(qx, 0), oy = MAX(qy, 0);
     return sqrt(ox * ox + oy * oy) + MIN(MAX(qx, qy), 0) - r;
 }
-// MargyT's BUBBLE shader for one point (x, y) of a w × h lens: how far its picture is pulled (dx, dy).
+// the reference's BUBBLE shader for one point (x, y) of a w × h lens: how far its picture is pulled (dx, dy).
 static CGPoint CLDBubbleBend(CGFloat x, CGFloat y, CGFloat w, CGFloat h, CGFloat t, CGFloat intensity) {
     CGFloat hw = w / 2, hh = h / 2, rad = MIN(hw, hh);
     CGFloat px = x - hw, py = y - hh;
@@ -713,7 +713,7 @@ static id CLDBubbleMesh(CGSize s, CGFloat strength) {
     free(v); free(f);
     return mesh;
 }
-// The bar's own glass (MargyT's LiveGlass shader: bevel min(11, a fifth of the bar), index 1.5, intensity 0.75): the same
+// The bar's own glass (the reference's LiveGlass shader: bevel min(11, a fifth of the bar), index 1.5, intensity 0.75): the same
 // optics, much stronger, on a mesh over the whole bar. Where it would reach past the bar it takes the bar's own edge.
 static id CLDBarMesh(CGSize s) {
     Class mt = NSClassFromString(@"CAMeshTransform");
@@ -743,7 +743,7 @@ static id CLDBarMesh(CGSize s) {
             mt, make, (NSUInteger)((N + 1) * (M + 1)), v, (NSUInteger)(N * M), f, @"none");
     } @catch (__unused NSException *e) { mesh = nil; }
     free(v); free(f);
-    if (mesh) CLDLog(@"lg bar: edge on a mesh (MargyT's glass)");
+    if (mesh) CLDLog(@"lg bar: edge on a mesh (lens glass)");
     return mesh;
 }
 
@@ -758,7 +758,7 @@ static id CLDBarMesh(CGSize s) {
     CAShapeLayer *_rainbowMask;
     CALayer *_shine;
     __weak UIView *_src;
-    BOOL _meshTried, _mesh;   // the render server warps the mirror (MargyT's lens); else the stepped rim below
+    BOOL _meshTried, _mesh;   // the render server warps the mirror (the reference's lens); else the stepped rim below
     CGSize _meshSize;
     CGFloat _meshStrength;
 }
@@ -781,7 +781,7 @@ static id CLDBarMesh(CGSize s) {
         _ringMask.fillRule = kCAFillRuleEvenOdd;
         _ringClip.layer.mask = _ringMask;
         [_clip addSubview:_ringClip];
-        // a little light caught in the bevel (MargyT: + 0.035 towards the rim)
+        // a little light caught in the bevel (the reference: + 0.035 towards the rim)
         _shine = [CALayer layer];
         _shineMask = [CAShapeLayer layer];
         _shineMask.fillRule = kCAFillRuleEvenOdd;
@@ -800,7 +800,7 @@ static id CLDBarMesh(CGSize s) {
         _rim.mask = _rimMask;
         [self.layer addSublayer:_rim];
         // 2.1.16 (owner: «сделай блики радужные, как на видео, один в один»): in the video the drop's edge parts the colours
-        // (MargyT's lens: red and blue bent 6 % apart) — a thin band of the spectrum round the rim, brightest where the
+        // (the reference's lens: red and blue bent 6 % apart) — a thin band of the spectrum round the rim, brightest where the
         // light falls (top left) and where it leaves (bottom right), laid over in «screen» so it only adds light.
         _rainbow = [CAGradientLayer layer];
         if (@available(iOS 12.0, *)) _rainbow.type = kCAGradientLayerConic;
@@ -874,7 +874,7 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     CGFloat sq = round(st * 50) / 50;
     if (!_meshTried || (_mesh && (fabs(_meshSize.width - b.size.width) > 0.5 || fabs(_meshSize.height - b.size.height) > 0.5 || fabs(_meshStrength - sq) > 0.001))) {
         id mesh = CLDBubbleMesh(b.size, sq);
-        if (!_meshTried) CLDLog(@"lg lens: %@", mesh ? @"mesh (MargyT's bubble)" : @"stepped rim");
+        if (!_meshTried) CLDLog(@"lg lens: %@", mesh ? @"mesh (bubble)" : @"stepped rim");
         _meshTried = YES;
         _mesh = mesh != nil;
         if (mesh) @try { [_warp.layer setValue:mesh forKey:@"meshTransform"]; } @catch (__unused NSException *e) { _mesh = NO; }
@@ -889,7 +889,7 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     _shine.backgroundColor = [UIColor colorWithWhite:1 alpha:0.035 * st].CGColor;
     _rim.frame = b; _rimMask.frame = b;
     _rimMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 0.65, 0.65) cornerRadius:MAX(0, rad - 0.65)].CGPath;
-    // MargyT's bubble has no drawn edge (its bend is the edge): with the mesh only a faint one is kept, so the drop
+    // the reference's bubble has no drawn edge (its bend is the edge): with the mesh only a faint one is kept, so the drop
     // still reads where the render server would not warp a portal
     _rim.opacity = _mesh ? 0.45 * st : 0.35 + 0.65 * st;
     // the spectrum's band: 2.5 pt just inside the rim, as bright as the lens is bent
@@ -952,7 +952,7 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
         _items = [NSMutableArray array];
         _selected = -1;
         _styleBuilt = -1;
-        // Liquid Glass (2.1.12, as in MargyT): the drop on the OPEN tab is taken at the touch itself (no wait) and can be slid
+        // Liquid Glass (2.1.12, as in the reference): the drop on the OPEN tab is taken at the touch itself (no wait) and can be slid
         // along the bar; letting go over another tab opens it, a touch that did not move is the open tab's re-tap. A touch on
         // any other tab stays that tab's own.
         _mx = NAN;
@@ -979,7 +979,7 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return YES; }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     if (g != _press) return YES;
-    // 2.1.14: as in MargyT, the drop is held and dragged whatever the motion setting («Уменьшение движения» used to
+    // 2.1.14: as in the reference, the drop is held and dragged whatever the motion setting («Уменьшение движения» used to
     // switch the drag off altogether).
     if (CLDBarDesign() != 1) return NO;
     CLDM3Item *sel = [self selectedItem];
@@ -1092,7 +1092,7 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     return MIN(MAX(x, w / 2 - 4), W - w / 2 + 4);
 }
 
-// 2.1.12 (owner: MargyT's bar as the model). The drop slides on soft exponential easing, no spring and no overshoot: it
+// 2.1.12 (owner: the reference's bar as the model). The drop slides on soft exponential easing, no spring and no overshoot: it
 // follows a finger closely and moves between tabs softly; it grows into the lens while held. The knobs:
 static const double kDropFollow = 0.040;   // s: how closely the drop follows the finger
 static const double kDropSlide = 0.090;    // s: how softly it slides to a newly opened tab
@@ -1164,7 +1164,7 @@ static const CGFloat kRestBend = 0.5;
         if (it.hidden || it.plus) continue;
         it.icon.transform = CGAffineTransformIdentity;
         it.label.transform = CGAffineTransformIdentity;
-        // The tab under the drop is lit; the colour follows the drop as it slides (MargyT's «lift»).
+        // The tab under the drop is lit; the colour follows the drop as it slides (the reference's «lift»).
         CGFloat lift = isnan(_mx) ? 0 : MAX(0, 1 - fabs(CGRectGetMidX(it.frame) - _mx) / slot);
         lift = round(lift * 20) / 20;
         UIColor *c = CLDBlendColor(_quietC, _litC, lift);
@@ -1203,7 +1203,7 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
     CFTimeInterval now = CACurrentMediaTime();
     double dt = _mTickAt > 0 ? MIN(0.064, MAX(0.001, now - _mTickAt)) : 1.0 / 60;
     _mTickAt = now;
-    // a finger that went away without an end or a cancel does not keep the drop held (MargyT: 4 s)
+    // a finger that went away without an end or a cancel does not keep the drop held (the reference: 4 s)
     if (_mDragging && now - _mTouchedAt > 4.0) _mDragging = NO;
     CLDM3Item *sel = [self selectedItem];
     CGFloat goal = _mDragging ? _mDragX : sel ? CGRectGetMidX(sel.frame) : _mx;
@@ -1240,7 +1240,7 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
         case UIGestureRecognizerStateChanged: {
             if (!_mDragging) return;
             if (fabs(p.x - _mDownX) > 8) _mMoved = YES;
-            // MargyT: the drop follows the finger to the bar's very ends
+            // the reference: the drop follows the finger to the bar's very ends
             CGFloat lo = CGRectGetMinX(b), hi = CGRectGetMaxX(b);
             CGFloat old = _mDragX;
             _mDragX = MAX(lo, MIN(hi, p.x));
@@ -1363,12 +1363,7 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
     while (_items.count < btns.count) { CLDM3Item *it = [self makeItem]; [self addSubview:it]; [_items addObject:it]; }
     while (_items.count > btns.count) { [_items.lastObject removeFromSuperview]; [_items removeLastObject]; }
 
-    UITabBarController *tbc = CLDTabController(bar);
-    NSInteger sel = -1;
-    for (NSUInteger i = 0; i < btns.count; i++) {
-        id vc = CLDKV(btns[i], @"viewController");
-        if (vc && tbc && vc == tbc.selectedViewController) sel = (NSInteger)i;
-    }
+    NSInteger sel = [self selectionIn:btns];
     if (sel < 0) for (NSUInteger i = 0; i < btns.count; i++)
         if ([btns[i] isKindOfClass:UIControl.class] && ((UIControl *)btns[i]).isSelected) sel = (NSInteger)i;
     if (sel < 0) sel = _selected >= 0 ? _selected : 0;
@@ -1450,12 +1445,37 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
     }
 }
 
-- (NSInteger)selectionIn:(NSArray<UIView *> *)btns {
-    UITabBarController *tbc = CLDTabController(self.tabBar);
+// 2.1.19 (owner: «после того как приложение было в фоне… таббар на вкладке, в которой ты был перед выходом, а само
+// приложение в рекомендациях»): TikTok's buttons often have no view controller of their own, and after TikTok puts its
+// root back on Home by itself their «selected» flag stays on the old tab. The tab TikTok really shows is then told by
+// the screen its tab controller has selected (its class: feed, friends, inbox, profile, shop).
+static NSInteger CLDRoleOfScreen(UIViewController *vc) {
+    for (int d = 0; vc && d < 3; d++) {
+        NSString *n = NSStringFromClass(vc.class);
+        if ([n containsString:@"Profile"]) return 3;
+        if ([n containsString:@"Inbox"] || [n containsString:@"Notification"] || [n containsString:@"Message"]) return 2;
+        if ([n containsString:@"Friend"] || [n containsString:@"Following"]) return 1;
+        if ([n containsString:@"Shop"] || [n containsString:@"Mall"] || [n containsString:@"ECM"]) return 4;
+        if ([n containsString:@"Feed"] || [n containsString:@"Home"]) return 0;
+        vc = [vc isKindOfClass:UINavigationController.class] ? ((UINavigationController *)vc).viewControllers.firstObject
+                                                              : vc.childViewControllers.firstObject;
+    }
+    return -1;
+}
+static NSInteger CLDShownTab(UITabBarController *tbc, NSArray<UIView *> *btns) {
+    if (!tbc) return -1;
     for (NSUInteger i = 0; i < btns.count; i++) {
         id vc = CLDKV(btns[i], @"viewController");
-        if (vc && tbc && vc == tbc.selectedViewController) return (NSInteger)i;
+        if (vc && vc == tbc.selectedViewController) return (NSInteger)i;
     }
+    NSInteger role = CLDRoleOfScreen(tbc.selectedViewController);
+    if (role < 0) return -1;
+    for (NSUInteger i = 0; i < btns.count; i++) if (CLDTabRole(CLDTabTitle(btns[i])) == role) return (NSInteger)i;
+    return -1;
+}
+- (NSInteger)selectionIn:(NSArray<UIView *> *)btns {
+    NSInteger shown = CLDShownTab(CLDTabController(self.tabBar), btns);
+    if (shown >= 0) return shown;
     for (NSUInteger i = 0; i < btns.count; i++)
         if ([btns[i] isKindOfClass:UIControl.class] && ((UIControl *)btns[i]).isSelected) return (NSInteger)i;
     return -1;
@@ -1493,7 +1513,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
             _glassBG.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
             if (_glassBG && !CLDTheme.hasNativeGlass)
                 _glassBG.effect = [UIBlurEffect effectWithStyle:light ? UIBlurEffectStyleSystemUltraThinMaterialLight : UIBlurEffectStyleSystemUltraThinMaterialDark];
-            // 2.1.12 (MargyT's look): a faint tint over the live blur, the resting drop a little lighter (darker on light).
+            // 2.1.12 (the reference's look): a faint tint over the live blur, the resting drop a little lighter (darker on light).
             _liveTint.backgroundColor = light ? [UIColor colorWithWhite:0.93 alpha:0.18] : [UIColor colorWithWhite:0.07 alpha:0.18];
             _selPill.backgroundColor = light ? [UIColor colorWithWhite:0 alpha:20.0 / 255] : [UIColor colorWithWhite:1 alpha:34.0 / 255];
         }
@@ -1509,7 +1529,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
             [CLDTheme.shared.accentBright getHue:&ah saturation:&as brightness:&ab alpha:&aa];
             selIconC = as < 0.08 ? ink : [UIColor colorWithHue:ah saturation:MIN(1, MAX(0.45, as)) brightness:light ? MIN(0.75, MAX(0.45, ab)) : MAX(0.78, ab) alpha:1];
         }
-        {   // the lit glyph: the accent taken 40 % towards the ink (MargyT), so it reads on the glass
+        {   // the lit glyph: the accent taken 40 % towards the ink (the reference), so it reads on the glass
             CGFloat ar = 0, ag = 0, ab2 = 0, aa2 = 1, ir = 0, ig = 0, ib = 0, ia = 1;
             [CLDTheme.shared.accentBright getRed:&ar green:&ag blue:&ab2 alpha:&aa2];
             [ink getRed:&ir green:&ig blue:&ib alpha:&ia];
@@ -2244,7 +2264,7 @@ static void CLDProfilePlate(UIViewController *vc) {
     [shrunk removeAllObjects];
     // Live since 0.55 (owner: «больше функций сразу после включения»): hooks always in, the
     // switch is read here — off hides the plate on the next layout, on draws it.
-    // 2.1.13 (owner: «новый вид профиля как у MargyT»): its look has no plate under the counters; they stand on the page.
+    // 2.1.13 (owner: «новый вид профиля как у эталон»): its look has no plate under the counters; they stand on the page.
     if (!gProfile || YES) { plate.hidden = YES; return; }
     NSMutableArray<UIView *> *labels = [NSMutableArray array];
     CLDFindCounters(vc.view, UIScreen.mainScreen.bounds.size.height * 0.6, 30, labels);
@@ -2686,7 +2706,7 @@ BOOL CLDModDisabled(void);
         // background TikTok puts its root back on Home itself (no tap, none of the paths that re-sync us). Back in
         // the app the bar is read again from TikTok's real selection — once at once, once after TikTok's restore.
         void (^resync)(NSNotification *) = ^(__unused NSNotification *n) {
-            for (NSNumber *d in @[@0.15, @0.9]) {
+            for (NSNumber *d in @[@0.15, @0.9, @2.0]) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                     @try { [gCapsule sync:NO]; } @catch (__unused NSException *e) {}
                 });

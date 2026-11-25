@@ -192,7 +192,7 @@ static id CLDMyUpvoteFor(id aweme, NSString *aid) {
     id dc = [service respondsToSelector:get] ? ((id (*)(id, SEL, id))objc_msgSend)(service, get, aid) : nil;
     id mine = CLDKV(dc, @"myUpvote");
     if (mine) return mine;
-    // 2.1.12 (owner: «удаление репостов всех — ошибка»; MargyT takes each repost back with the ids the repost list gave):
+    // 2.1.12 (owner: «удаление репостов всех — ошибка»; the reference takes each repost back with the ids the repost list gave):
     // a repost model made up here had no upvoteID, and the server refused it. Without TikTok's own model there is
     // nothing to send.
     return nil;
@@ -210,7 +210,7 @@ static BOOL CLDDeleteOne(id deleter, id aweme, NSString *aid) {
     if (!up || !CLDHasRepostID(up)) { gSkipped++; return NO; }
     return CLDDeleteWith(deleter, aweme, aid, up);
 }
-// 2.1.16 (owner: «удаление репостов должно работать всегда, принцип работы из MargyT бери»). MargyT takes each repost's
+// 2.1.16 (owner: «удаление репостов должно работать всегда, принцип работы из эталон бери»). the reference takes each repost's
 // own id from the list (item, repost id, carrier) and takes them back one by one. Here a video whose repost model TikTok
 // had not loaded yet was skipped. Now its repost data is loaded first — TikTok's own data controller of the video
 // (+[TTKUpvoteDataController dataControllerWithAwemeId:], -refreshWithInsertId:completion:) — and your repost read from it.
@@ -380,7 +380,7 @@ static id CLDUpvoteFromManager(NSString *aid) {
 static void CLDRepostRun(NSMutableSet *done, int emptyRounds, BOOL more);
 static void CLDRepostDeleteBatch(NSArray *awemes, NSUInteger i, NSMutableSet *done, BOOL hasMore) {
     if (gCancel) { CLDRepostFinish(CLDL(@"Остановлено")); return; }
-    // 2.1.12 (MargyT's manners): one repost at a time, a pause between two, and a stop when TikTok stops answering.
+    // 2.1.12 (the reference's manners): one repost at a time, a pause between two, and a stop when TikTok stops answering.
     if (gRefusedInRow >= 3) {
         CLDRepostFinish([NSString stringWithFormat:CLDL(@"TikTok перестал отвечать. Удалено: %lu. Подожди немного и запусти ещё раз."), (unsigned long)gRepostOK]);
         return;

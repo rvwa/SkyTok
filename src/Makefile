@@ -85,9 +85,8 @@ SkyTok_FILES = Tweak.x \
                   Features/Fun/CLDMotionCues.x \
                   Features/Video/CLDFeedButtons.x \
                   Features/Fun/CLDKonata.x \
-                  Features/Fun/CLDMotionBlur.x \
+                  Features/Fun/CLDMotionBlur.x Features/Fun/CLDPranks.x \
                   Features/Inbox/CLDMessageTime.x \
-                  Features/Video/CLDVideoStats.x \
                   UI/Components/CLDInfoCard.m \
                   Features/Video/CLDVideoMeta.x \
                   Features/Video/CLDRoundCovers.x \
@@ -102,7 +101,7 @@ SkyTok_FILES = Tweak.x \
                   Features/Fun/CLDOwnRepost.x \
                   Features/Fonts/CLDEmojiFont.x \
                   Features/Fonts/CLDCBDT.m \
-                  Features/Badges/CLDSocial.m Features/Badges/CLDMargy.m                    Features/M3/CLDFeedTopTabs.x                   Features/Badges/CLDNoticeNames.x                   Features/Fun/CLDLinkOpen.x \
+                  Features/Badges/CLDSocial.m Features/Badges/CLDPeerBadges.m Features/Badges/CLDGrantNotice.m                    Features/M3/CLDFeedTopTabs.x                   Features/Badges/CLDNoticeNames.x                   Features/Fun/CLDLinkOpen.x \
                   Features/Badges/CLDRecPlaque.x \
                   Features/Debug/CLDSheetWatch.x \
                   Features/Debug/CLDFlex.x \
@@ -112,6 +111,6 @@ SkyTok_FILES = Tweak.x \
 
 SkyTok_CFLAGS = -fobjc-arc -I. -ICore -ITheme -IUI -IUI/Components -IFeatures/Download -IFeatures/OLED -IFeatures/Fonts -IFeatures/Avatar -IFeatures/Badges -IFeatures/Region -IFeatures/Streak -IFeatures/Auth -IFeatures/Loader -IFeatures/Fun -IFeatures/Guard -Wno-deprecated-declarations -fvisibility=hidden -Os
 SkyTok_LDFLAGS = -Wl,-dead_strip
-SkyTok_FRAMEWORKS = UIKit Foundation QuartzCore Photos CoreTelephony Security AVFoundation CoreText UniformTypeIdentifiers PhotosUI CoreMotion ImageIO CoreVideo CoreMedia AVKit Vision CoreImage AudioToolbox Accelerate Speech
+SkyTok_FRAMEWORKS = UIKit Foundation UserNotifications QuartzCore Photos CoreTelephony Security AVFoundation CoreText UniformTypeIdentifiers PhotosUI CoreMotion ImageIO CoreVideo CoreMedia AVKit Vision CoreImage AudioToolbox Accelerate Speech
 
 include $(THEOS_MAKE_PATH)/tweak.mk

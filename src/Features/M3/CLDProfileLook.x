@@ -150,7 +150,7 @@ static void CLDStyleButtons(UIView *container) {
     }
 }
 
-// 2.1.13 (owner: «новый вид профиля как у MargyT, прям такой же»; the owner's dump: the card started 12 pt above the bio and
+// 2.1.13 (owner: «новый вид профиля как у эталон, прям такой же»; the owner's dump: the card started 12 pt above the bio and
 // covered the counters). One card holds the bio and TikTok's chip row under it: from the bio's first line (after the
 // «Изменить» · «Поделиться» row on your own profile) to the chips' foot, 12 pt from the screen's edges, 14 pt of padding,
 // 24 pt corners, and never above the header's top block.

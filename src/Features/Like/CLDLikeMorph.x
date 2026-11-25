@@ -134,9 +134,12 @@ static CGPathRef CLDCookieAround(CGPoint c, CGFloat side) {
     return CLDSmoothPath(pt);
 }
 
+// 2.1.19 (owner: «если вырублен акцент к лайку — то и к этой анимации он должен быть вырублен»): «Лайк в цвет акцента»
+// (like.accent, on by default) switches the like's accent off everywhere: the button, the cookie morph, the fly.
 static BOOL CLDTintOn(void) {
     id on = [CLDSettings.shared objectForKey:@"feature.accentTint"];
-    return !on || [on boolValue];
+    id like = [CLDSettings.shared objectForKey:@"like.accent"];
+    return (!on || [on boolValue]) && (!like || [like boolValue]);
 }
 
 // Gradient stops: accent → accent + 40° (as the story ring), or TikTok's red pair.
@@ -797,6 +800,21 @@ static UIView *CLDLikeButtonNear(UIView *anim) {
     return best;
 }
 
+// 2.1.19 (owner: «на конец анимации акцентный цвет к нему не врубается»): when the morph hands over, TikTok has often
+// just put its red liked icon in without a layout pass of the button: it is recoloured right then, under the shape.
+static void CLDRefilterLike(UIView *button) {
+    if (!button || !CLDTintOn()) return;
+    @try {
+        CLDFilterLikeButton(button);
+        UIImageView *iv = [button respondsToSelector:NSSelectorFromString(@"aweImageView")] ? [(id)button valueForKey:@"aweImageView"] : nil;
+        if (![iv isKindOfClass:UIImageView.class]) return;
+        UIImage *img = CLDLikedImage(iv.image);
+        if (img != iv.image) iv.image = img;
+        UIColor *t = CLDLikeTint(iv.tintColor);
+        if (t != iv.tintColor) iv.tintColor = t;
+    } @catch (__unused NSException *e) {}
+}
+
 static void CLDPlayMorph(UIView *host) {
     UIWindow *win = host.window;
     if (!win) return;
@@ -925,6 +943,7 @@ static void CLDPlayMorph(UIView *host) {
     __weak UIView *wbtn0 = button;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((total - 0.14) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         @try { if (wbtn0 && CLDTintOn()) CLDLikeOverlayUpdate(wbtn0); } @catch (__unused NSException *e) {}
+        CLDRefilterLike(wbtn0);
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         whid.alpha = 1;   // under the shape: nothing changes on screen
@@ -958,6 +977,7 @@ static void CLDPlayMorph(UIView *host) {
         for (NSNumber *after in @[@0, @0.3, @1.0])
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(after.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 @try { if (wbtn) CLDLikeOverlayUpdate(wbtn); } @catch (__unused NSException *e) {}
+                CLDRefilterLike(wbtn);
             });
         if (CLDLikeFilterOn()) return;
         // TikTok may set the red liked heart after its own animation ends (no layout pass

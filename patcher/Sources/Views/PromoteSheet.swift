@@ -17,6 +17,19 @@ struct PromoteSheet: View {
     /// The composed changelog (all languages) for the chosen range; `notes` starts as its Russian text.
     @State private var composed: [String: String] = [:]
     @State private var confirm = false
+    /// 1.2.5: when the release goes public — now, at a date and time, or after a number of hours.
+    enum When: Int { case now, date, timer }
+    @State private var when: When = .now
+    @State private var date = Date().addingTimeInterval(3600)
+    @State private var hours = 3
+
+    private var releaseDate: Date? {
+        switch when {
+        case .now: return nil
+        case .date: return date
+        case .timer: return Date().addingTimeInterval(Double(hours) * 3600)
+        }
+    }
 
     /// Betas this release can start its changelog from: itself and the older ones.
     private var candidates: [GHRelease] {
@@ -88,8 +101,11 @@ struct PromoteSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
+                    whenPicker
+
                     Button { confirm = true } label: {
-                        Label(T("Выложить"), systemImage: "paperplane.fill")
+                        Label(when == .now ? T("Выложить") : T("Запланировать"),
+                              systemImage: when == .now ? "paperplane.fill" : "calendar.badge.clock")
                     }
                     .buttonStyle(PrimaryButtonStyle(enabled: versionOK && model.promotingTag == nil))
                     .disabled(!versionOK || model.promotingTag != nil)
@@ -107,18 +123,54 @@ struct PromoteSheet: View {
         .onChange(of: startTag) { _ in recompose() }
         .alert(T("Выложить в открытый патчер?"), isPresented: $confirm) {
             Button(T("Отмена"), role: .cancel) {}
-            Button(T("Выложить")) {
+            Button(when == .now ? T("Выложить") : T("Запланировать")) {
                 let edit = BetaAccess.PromoteEdit(
                     version: cleanVersion,
                     name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                     notes: notesToSend)
+                let at = releaseDate
                 Task {
-                    await model.promote(release, edit: edit)
+                    if let at { await model.scheduleRelease(release, at: at, edit: edit) } else { await model.promote(release, edit: edit) }
                     dismiss()
                 }
             }
         } message: {
-            Text(T("%@ со списком изменений станет доступна всем в Sky Patcher.", displayTitle))
+            if let at = releaseDate {
+                Text(T("%@ со списком изменений станет доступна всем %@. Сервер выложит её сам, патчер можно закрыть.",
+                       displayTitle, Format.dateTime(at)))
+            } else {
+                Text(T("%@ со списком изменений станет доступна всем в Sky Patcher.", displayTitle))
+            }
+        }
+    }
+
+    private var whenPicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(T("Когда выложить")).font(Font2.rounded(12, .semibold)).foregroundColor(Palette.muted)
+            Picker("", selection: $when) {
+                Text(T("Сейчас")).tag(When.now)
+                Text(T("В дату")).tag(When.date)
+                Text(T("Через время")).tag(When.timer)
+            }
+            .pickerStyle(.segmented)
+            switch when {
+            case .now:
+                EmptyView()
+            case .date:
+                DatePicker(T("Дата и время"), selection: $date, in: Date().addingTimeInterval(60)...,
+                           displayedComponents: [.date, .hourAndMinute])
+                    .font(Font2.rounded(15)).foregroundColor(Palette.text)
+                    .environment(\.locale, L10n.language.locale)
+            case .timer:
+                Stepper(value: $hours, in: 1...168) {
+                    Text(T("Через %@ ч", String(hours))).font(Font2.rounded(15)).foregroundColor(Palette.text)
+                }
+            }
+            if let at = releaseDate {
+                Text(T("Выйдет %@. Сервер выложит сам, даже если патчер закрыт.", Format.dateTime(at)))
+                    .font(Font2.rounded(12)).foregroundColor(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -145,7 +197,8 @@ struct PromoteSheet: View {
     }
 
     private func setUp() {
-        version = release.displayVersion ?? release.baseVersion
+        // 1.2.5: the public feed counts on its own (3.0 → 3.1 even after betas 3.1…3.4).
+        version = model.scheduled(release) == nil ? (model.nextPublicVersion ?? release.baseVersion) : release.baseVersion
         // «Skytok 2.1.3 · Glow Up Update» → «Glow Up Update»
         name = release.updateName ?? release.name.flatMap { n in n.range(of: " · ").map { String(n[$0.upperBound...]) } } ?? ""
         // Default start: the oldest beta not yet public — everything since the last public release.

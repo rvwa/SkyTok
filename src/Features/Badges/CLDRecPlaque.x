@@ -356,6 +356,9 @@ static const void *kBioBtnKey = &kBioBtnKey;   // 2.1.12: room for the «Изм�
 static const void *kBioUIDKey = &kBioUIDKey;   // 2.1.13: whose profile this bio is (TikTok's page context)
 UIImage *CLDAvatarFramePreview(NSInteger kind);
 static const CGFloat kCapRowH = 40, kBtnRowH = 56;
+// 2.1.19 (owner: «таббар вкладок в профиле съехал, слишком близко к описанию»): room under the bio card, above the tabs.
+static const CGFloat kBioGapH = 12;
+static const void *kBioGapKey = &kBioGapKey;
 // 2.1.15: a header can hold a bio block TikTok has put aside (an old one, a hidden copy): the one on screen with the
 // mod's rows wins, not merely the first one found.
 static UIView *CLDFindBioRow(UIView *header) {
@@ -729,7 +732,9 @@ static void CLDLayoutCapsules(UIView *header) {
         }
     }
     NSMutableArray<NSString *> *kinds = [NSMutableArray array];
-    if (uid && CLDSocialRec(uid)) [kinds addObject:CLDSocialRecIsBad(CLDSocialRec(uid)) ? @"bad" : @"rec"];
+    // 2.1.19: without the new profile look «рекомендовано» / «не рекомендовано» is a badge in the badge row (CLDBadgeHook).
+    BOOL newLook = [CLDSettings.shared boolForKey:@"feature.m3Profile"];
+    if (newLook && uid && CLDSocialRec(uid)) [kinds addObject:CLDSocialRecIsBad(CLDSocialRec(uid)) ? @"bad" : @"rec"];
     // 2.1.12 (owner: «не отображается капсула с названием твоей рамки»): every frame the account wears, not only «rays».
     if (uid && [CLDRegistry.shared frameIDForUID:uid].length) [kinds addObject:@"frame"];
     NSMutableArray<CLDProfileCapsule *> *caps = objc_getAssociatedObject(header, kCapsulesKey);
@@ -759,7 +764,7 @@ static void CLDLayoutCapsules(UIView *header) {
         // Material 3 tonal chips: one surface, a breath of the accent (red for «не рекомендовано»); the icon tells them apart
         c.backgroundColor = bad ? [UIColor.systemRedColor colorWithAlphaComponent:0.16] : [acc colorWithAlphaComponent:0.16];
     }
-    // 2.1.13 (owner: «новый вид профиля как у MargyT, прям такой же»): the mod's plates are chips at the START of TikTok's
+    // 2.1.13 (owner: «новый вид профиля как у эталон, прям такой же»): the mod's plates are chips at the START of TikTok's
     // own row of chips (TTKProfileAdvancedSectionView: «TikTok Studio» …), inside the bio card. TikTok's chips move right
     // by their room (the list's left inset), so nothing overlaps and no height is needed.
     if ([CLDSettings.shared boolForKey:@"feature.m3Profile"]) {
@@ -792,8 +797,9 @@ static void CLDLayoutCapsules(UIView *header) {
             return;
         }
     }
-    if (bioRow && [objc_getAssociatedObject(bioRow, kBioRowKey) doubleValue] > 0) {
-        CGFloat bh = 28, bx = 16, by = bioRow.bounds.size.height - kCapRowH + (kCapRowH - bh) / 2, bend = bioRow.bounds.size.width - 16;
+    CGFloat bioGap = [objc_getAssociatedObject(bioRow, kBioGapKey) doubleValue];
+    if (bioRow && [objc_getAssociatedObject(bioRow, kBioRowKey) doubleValue] > bioGap + 1) {
+        CGFloat bh = 28, bx = 16, by = bioRow.bounds.size.height - bioGap - kCapRowH + (kCapRowH - bh) / 2, bend = bioRow.bounds.size.width - 16;
         for (CLDProfileCapsule *c in caps) {
             c.label.font = [CLDTheme.shared bodyFontOfSize:13 weight:UIFontWeightMedium];
             c.bounds = CGRectMake(0, 0, 100, bh);
@@ -982,15 +988,17 @@ static BOOL gInBioMeasure;
         // row at the bio's foot.
         BOOL caps = look && !mine && CLDCapsuleCount(uid) > 0;
         objc_setAssociatedObject(v, kBioUIDKey, uid, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        objc_setAssociatedObject(v, kBioRowKey, caps ? @(kCapRowH) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CGFloat gap = look ? kBioGapH : 0, foot = (caps ? kCapRowH : 0) + gap;
+        objc_setAssociatedObject(v, kBioRowKey, foot > 0 ? @(foot) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(v, kBioGapKey, gap > 0 ? @(gap) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v, kBioBtnKey, mine ? @(kBtnRowH) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (caps) h += kCapRowH;
+        h += foot;
         if (mine) h += kBtnRowH;
         // 2.1.14: the room a scaled font needs on top of TikTok's measure (CLDFitBio)
-        CGFloat extra = caps || mine ? [objc_getAssociatedObject(v, kBioExtraKey) doubleValue] : 0;
-        if (!(caps || mine)) objc_setAssociatedObject(v, kBioExtraKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CGFloat extra = foot > 0 || mine ? [objc_getAssociatedObject(v, kBioExtraKey) doubleValue] : 0;
+        if (!(foot > 0 || mine)) objc_setAssociatedObject(v, kBioExtraKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         h += extra;
-        objc_setAssociatedObject(me, kCompRowsKey, @((caps ? kCapRowH : 0) + (mine ? kBtnRowH : 0) + extra), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(me, kCompRowsKey, @(foot + (mine ? kBtnRowH : 0) + extra), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v, kBioUsedKey, @(extra), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v, kBioMeasuredKey, @(h), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v, kBioMeasuredAtKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);

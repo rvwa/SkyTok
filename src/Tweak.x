@@ -75,8 +75,7 @@ BOOL CLDModDisabled(void);
             @"covers.radius"      : @12,
             @"feature.readAll"    : @YES,
             @"chat.exactTime"     : @YES,
-            @"video.stats"        : @YES,
-            @"badges.margyt"      : @YES,   // 0.98: MargyT's badges shown too
+            @"badges.peer"      : @YES,   // 0.98: the reference's badges shown too
             @"mood.feed"          : @YES,   // 0.98: the vibe also picks the feed's videos by hashtag
             @"fx.press"           : @YES,   // 0.93 «Анимации»: on by default (owner: «больше динамичности»)
             @"fx.follow"          : @YES,
@@ -87,7 +86,8 @@ BOOL CLDModDisabled(void);
             @"konata.count"       : @3,
             @"konata.offset"      : @0,
             @"konata.size"        : @1.0,
-            @"app.language"       : @"en",
+            @"app.language"       : @"auto",   // 2.1.19: as in TikTok
+            @"like.accent"        : @YES,
             @"pip.keep"           : @YES,
             @"emoji.font"         : @"",
             @"feature.feedTopTabs" : @NO,
@@ -167,7 +167,14 @@ BOOL CLDModDisabled(void);
         if ([CLDSettings.shared boolForKey:@"avatar.border"]) [CLDSettings.shared setBool:NO forKey:@"avatar.border"];
         // 2.1.1 (owner, ТЗ §13): always on, no switches any more — TikTok's colours / surfaces / text in the accent,
         // our seek bar, the feed tabs on a capsule, «мысли» hidden.
-        for (NSString *k in @[@"feature.accentTint", @"feature.accentSurfaces", @"feature.accentText", @"feature.seekWave",
+        // 2.1.19 (owner: «интерфейсы мода должны совпадать с языком в настройках тик ток»): once, every install follows
+        // TikTok's language; another one can be picked in the menu again.
+        if (![CLDSettings.shared boolForKey:@"app.languageFollows"]) {
+            [CLDSettings.shared setObject:@"auto" forKey:@"app.language"];
+            [CLDSettings.shared setBool:YES forKey:@"app.languageFollows"];
+        }
+        // 2.1.19: «Цвет акцента на все фоны» (feature.accentSurfaces) has its switch again, so it is no longer forced on.
+        for (NSString *k in @[@"feature.accentTint", @"feature.accentText", @"feature.seekWave",
                               @"feature.feedTopTabs", @"avatar.hideThoughts"])
             if (![CLDSettings.shared boolForKey:k]) [CLDSettings.shared setBool:YES forKey:k];
         CLDLog(@"skytok %@ (сборка %d) loaded (mode=%ld accent=%ld custom=%@)", CLDVersionString(), CLD_BUILD,

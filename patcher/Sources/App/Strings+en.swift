@@ -2,6 +2,17 @@
 // English. Keys are the Russian source strings (see Localization.swift); scripts/check-l10n.py checks coverage.
 extension Strings {
     static let en: [String: String] = [
+        "%@ со списком изменений станет доступна всем %@. Сервер выложит её сам, патчер можно закрыть.": "%@ with its changelog becomes available to everyone on %@. The server publishes it itself, the patcher can be closed.",
+        "В дату": "On a date",
+        "Выйдет %@. Сервер выложит сам, даже если патчер закрыт.": "Goes out %@. The server publishes it even if the patcher is closed.",
+        "Выйдет в открытый доступ %@": "Goes public %@",
+        "Дата и время": "Date and time",
+        "Запланировать": "Schedule",
+        "Когда выложить": "When to publish",
+        "Отложенный выпуск не прошёл: %@": "The scheduled release failed: %@",
+        "Сейчас": "Now",
+        "Через %@ ч": "In %@ h",
+        "Через время": "After a while",
         "Сервер установки %@ не ответил. Проверь интернет и нажми «Повторить».": "The install server %@ did not answer. Check the internet and tap “Retry”.",
         "Готовый файл для AltStore, SideStore, eSign, Feather или TrollStore: подпишет ваш способ установки. Потом нажми «Сохранить» и выбери место.": "A ready file for AltStore, SideStore, eSign, Feather or TrollStore: your install method signs it. Then tap “Save” and choose where.",
         "Откроется «Файлы»: выбери, куда сохранить IPA.": "Files opens: choose where to save the IPA.",

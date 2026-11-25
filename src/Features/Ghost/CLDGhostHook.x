@@ -321,7 +321,7 @@ static NSString *CLDRawUID(id selfObj, SEL sel, NSUInteger argIndex, void *raw) 
 }
 
 %hook TIMMessageUpdater
-// 2.1.12 (owner: «удалённые сообщения — механизм как у MargyT»): TikTok deletes nothing when a message is recalled — it
+// 2.1.12 (owner: «удалённые сообщения — механизм как у эталон»): TikTok deletes nothing when a message is recalled — it
 // only marks it, and every screen then shows «unsent a message». A recall by someone else is simply not marked any more:
 // the message stays what it was, everywhere, and its id is remembered to draw it see-through. Your own unsend goes the
 // usual way (so «Отменить отправку» and editing keep working).

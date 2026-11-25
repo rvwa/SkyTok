@@ -45,6 +45,8 @@ typedef struct {
     const char *displayVersion; // 1.2.0: NULL/"" = none; else Info.plist SkyTokDisplayVersion (the public version the
                                 // owner gave the release; the mod shows it and checks updates/deactivation by it)
     const char *updateName;     // 1.2.0: NULL/"" = none; else Info.plist SkyTokUpdateName («Epic Style Update»)
+    const char *betaTicket;     // 1.2.5: NULL/"" = none; else Info.plist SkyTokBetaTicket = hex SHA-256 of the tester's
+                                // beta token (never the token). The mod asks /beta/ticket/<hex> and stops if it is revoked.
 } CTPatchConfig;
 
 typedef struct {

@@ -1,13 +1,13 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 // skytok version shown in the menu and the log. Keep CLD_VERSION equal to `Version:` in
 // src/control (the release tag comes from there); CLD_BUILD counts published releases.
-#define CLD_VERSION @"2.1.18"
-#define CLD_BUILD 127
+#define CLD_VERSION @"2.1.19"
+#define CLD_BUILD 128
 
 // Update display name (shown in the patcher and the mod's menu footer), owner @nebeesny.
 #define CLD_UPDATE_NAME @"Glow Up Update"
 // Base TikTok version this build is adapted to.
-#define CLD_TIKTOK_VERSION @"47.8.0"
+#define CLD_TIKTOK_VERSION @"47.9.0"
 #define CLD_OWNER @"@nebeesny"
 
 // 2.1.1 (owner: «в новой версии патчера я сам перед выпуском в релиз выбираю версию и название»): the version and the

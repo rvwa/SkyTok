@@ -2139,7 +2139,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
     NSString *name = entry.nickname;
     NSString *windowKey = entry.streakWindowKey;
 
-    // 2.1.12 (owner: «механизм отправки авто-огонька возьми у MargyT»): TikTok counts days from the first message two
+    // 2.1.12 (owner: «механизм отправки авто-огонька возьми у эталон»): TikTok counts days from the first message two
     // people exchange and shows a flame from the third day. Before it there is no flame to keep, and writing to those
     // chats wrote to everybody one had talked to in the last two days. Only chats with a flame (3+ days) get a send.
     if (entry.days < 3) {

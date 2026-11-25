@@ -151,7 +151,7 @@ static UIViewController *CLDHostVC(UIView *v) {
 static void CLDFolderSheet(NSString *fid, UIView *from);
 static void CLDCompose(NSString *fid, UIView *from);
 
-// 2.1.17 (owner: «полностью скопируй папки у MargyT»): at most 12 folders, as there; a folder made from a chat's menu
+// 2.1.17 (owner: «полностью скопируй папки у эталон»): at most 12 folders, as there; a folder made from a chat's menu
 // starts with that chat.
 static void CLDNewFolderWith(UIView *from, UIViewController *host, NSString *firstKey, NSString *firstName) {
     UIViewController *vc = host ?: CLDHostVC(from);

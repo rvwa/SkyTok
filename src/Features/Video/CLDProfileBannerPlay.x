@@ -65,7 +65,7 @@ __attribute__((unused)) static void CLDBannerPlay(id comp) {
     self.url = u;
     // TikTok's CDN answers its own app: the same user agent as TikTok's player.
     NSString *ua = [NSString stringWithFormat:@"com.zhiliaoapp.musically/%@ (iPhone; iOS %@; Scale/3.00)",
-                    NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"47.8.0", UIDevice.currentDevice.systemVersion];
+                    NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"47.9.0", UIDevice.currentDevice.systemVersion];
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL URLWithString:u] options:@{ @"AVURLAssetHTTPHeaderFieldsKey": @{ @"User-Agent": ua } }];
     AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
     self.player = [AVQueuePlayer queuePlayerWithItems:@[]];

@@ -49,10 +49,18 @@
     [_rim removeFromSuperlayer]; _rim = nil; _rimMask = nil;
 }
 
+// 2.1.19: glass cards are rounder than the other styles' (as round as the card allows).
+- (CGFloat)shownRadius {
+    if (CLDTheme.shared.design != CLDDesignGlass) return _radius;
+    CGFloat r = _radius > 0 ? _radius + 10 : 0;
+    CGFloat h = self.bounds.size.height;
+    return h > 1 ? MIN(r, h / 2) : r;
+}
+
 - (void)applyTheme {
     CLDTheme *t = CLDTheme.shared;
     CLDDesign d = t.design;
-    self.layer.cornerRadius = _radius;
+    self.layer.cornerRadius = [self shownRadius];
     self.layer.cornerCurve = kCACornerCurveContinuous;
     if (d != CLDDesignGlass) [self dropGlass];
     if (d == CLDDesignGlass && _light) {
@@ -74,25 +82,14 @@
         [t.textPrimary getWhite:&ink alpha:NULL];
         BOOL lightUI = ink < 0.5;   // dark text: the light appearance
         _glassFill.colors = lightUI
-            ? @[ (id)[UIColor colorWithWhite:1 alpha:0.62].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.46].CGColor ]
-            : @[ (id)[UIColor colorWithWhite:1 alpha:0.13].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.06].CGColor ];
-        _glassFill.cornerRadius = _radius;
+            ? @[ (id)[UIColor colorWithWhite:1 alpha:0.55].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.55].CGColor ]
+            : @[ (id)[UIColor colorWithWhite:1 alpha:0.09].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.09].CGColor ];
+        _glassFill.cornerRadius = [self shownRadius];
         _glassFill.cornerCurve = kCACornerCurveContinuous;
-        if (!_rim) {
-            _rim = [CAGradientLayer layer];
-            _rim.name = @"cld.rim";
-            _rim.startPoint = CGPointMake(0, 0);
-            _rim.endPoint = CGPointMake(1, 1);
-            _rim.colors = @[ (id)[UIColor colorWithWhite:1 alpha:0.55].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.06].CGColor,
-                             (id)[UIColor colorWithWhite:1 alpha:0.04].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.28].CGColor ];
-            _rim.locations = @[ @0, @0.35, @0.7, @1 ];
-            _rimMask = [CAShapeLayer layer];
-            _rimMask.fillColor = UIColor.clearColor.CGColor;
-            _rimMask.strokeColor = UIColor.blackColor.CGColor;
-            _rimMask.lineWidth = 1.2;
-            _rim.mask = _rimMask;
-            [self.layer addSublayer:_rim];
-        }
+        // 2.1.19 (owner: «убери блики на разделах в меню мода ликвид глас, сделай их более скругленными»): no rim of light,
+        // an even veil, rounder corners.
+        [_rim removeFromSuperlayer]; _rim = nil; _rimMask = nil;
+
     } else if (d == CLDDesignGlass) {
         [_glassFill removeFromSuperlayer]; _glassFill = nil;
         self.backgroundColor = UIColor.clearColor;
@@ -103,21 +100,9 @@
             _glass.clipsToBounds = YES;
             _glass.layer.cornerCurve = kCACornerCurveContinuous;
             [self insertSubview:_glass atIndex:0];
-            _rim = [CAGradientLayer layer];
-            _rim.name = @"cld.rim";
-            _rim.startPoint = CGPointMake(0, 0);
-            _rim.endPoint = CGPointMake(1, 1);
-            _rim.colors = @[ (id)[UIColor colorWithWhite:1 alpha:0.55].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.06].CGColor,
-                             (id)[UIColor colorWithWhite:1 alpha:0.04].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.28].CGColor ];
-            _rim.locations = @[ @0, @0.35, @0.7, @1 ];
-            _rimMask = [CAShapeLayer layer];
-            _rimMask.fillColor = UIColor.clearColor.CGColor;
-            _rimMask.strokeColor = UIColor.blackColor.CGColor;
-            _rimMask.lineWidth = 1.2;
-            _rim.mask = _rimMask;
-            [self.layer addSublayer:_rim];
         }
-        _glass.layer.cornerRadius = _radius;
+        [_rim removeFromSuperlayer]; _rim = nil; _rimMask = nil;
+        _glass.layer.cornerRadius = [self shownRadius];
         self.layer.shadowOpacity = _elevated ? 0.22 : 0.0;
         if (_elevated) {
             self.layer.shadowColor = UIColor.blackColor.CGColor;
@@ -151,15 +136,17 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (_builtFor != CLDTheme.shared.design) [self applyTheme];   // the style changed while we were off screen
+    CGFloat R = [self shownRadius];
+    if (fabs(self.layer.cornerRadius - R) > 0.1) { self.layer.cornerRadius = R; _glass.layer.cornerRadius = R; _glassFill.cornerRadius = R; }
     if (self.layer.shadowOpacity > 0)   // 2.1.9: from the outline (no offscreen pass per frame)
-        self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:_radius].CGPath;
+        self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:R].CGPath;
     if (_glassFill) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         _glassFill.frame = self.bounds;
         _rim.frame = self.bounds;
         _rimMask.frame = self.bounds;
-        _rimMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 0.6, 0.6) cornerRadius:MAX(0, _radius - 0.6)].CGPath;
+        _rimMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 0.6, 0.6) cornerRadius:MAX(0, R - 0.6)].CGPath;
         [CATransaction commit];
     }
     if (_glass) {
@@ -168,7 +155,7 @@
         [CATransaction setDisableActions:YES];
         _rim.frame = self.bounds;
         _rimMask.frame = self.bounds;
-        _rimMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 0.6, 0.6) cornerRadius:MAX(0, _radius - 0.6)].CGPath;
+        _rimMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 0.6, 0.6) cornerRadius:MAX(0, R - 0.6)].CGPath;
         [CATransaction commit];
         [self sendSubviewToBack:_glass];
     }

@@ -3,10 +3,12 @@
 // 2.1.10 (owner: «очень плавный, медленный переливающийся градиент ников» and «частицы по бейджам, у кастомного бейджа
 // его картинка, с низкой нагрузкой»).
 //
-// Sheen (nick.shimmer): a soft light band passes slowly over a gradient nickname, inside its letters only (the band
-// is masked by a picture of the label's own text). The nickname layer is rasterized for its glow, and anything that
-// moves inside it re-renders that bitmap, so the band does not run all the time: one shared timer starts a single
-// 1.6 s pass every few seconds on the nicknames that are on screen; between passes nothing moves and the bitmap stays.
+// Colour flow (nick.shimmer). 2.1.19 (owner: «убери переливание ников, нужно только что сам цвет переливается, а не
+// вокруг ника белое сияние»): no light band any more. The nickname's own colours flow along its letters: a strip of
+// them (first, last, first …) slides by one period, so a pass ends where it began and nothing jumps. It is masked by a
+// picture of the label's own text, so it stays inside the letters. The nickname layer is rasterized for its glow and
+// anything moving inside re-renders that bitmap, so it does not run all the time: one shared timer starts a single
+// 2.6 s pass every few seconds on the nicknames on screen; between passes nothing moves and the bitmap stays.
 //
 // Particles (nick.particles): a few tiny copies of the badge glyphs (a custom badge: its picture) float up from the
 // badge row and fade. One emitter per badge row, about one particle a second, all of it in the render server.
@@ -79,14 +81,16 @@ static void CLDSheenPass(UIView *label) {
         objc_setAssociatedObject(label, kSheenTriesKey, @(tries + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     CAGradientLayer *band = (CAGradientLayer *)box.sublayers.firstObject;
-    CGFloat W = box.bounds.size.width, H = box.bounds.size.height, bw = MAX(26, W * 0.38);
-    band.bounds = CGRectMake(0, 0, bw, H * 2);
-    band.position = CGPointMake(-bw, H / 2);
+    CGFloat W = MAX(box.bounds.size.width, 8), H = box.bounds.size.height;
+    CGFloat period = MAX(40, W * 0.9);   // one colour cycle a little shorter than the nickname
+    band.bounds = CGRectMake(0, 0, period * 3, H);   // the strip holds the cycle three times: it covers the text at both ends of a pass
+    band.anchorPoint = CGPointMake(0, 0.5);
+    band.position = CGPointMake(-period, H / 2);
     [CATransaction commit];
     CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"position.x"];
-    a.fromValue = @(-bw / 2);
-    a.toValue = @(W + bw / 2);
-    a.duration = 1.6;
+    a.fromValue = @(-period);
+    a.toValue = @0;
+    a.duration = 2.6;
     a.beginTime = CACurrentMediaTime() + fmod(MAX(0, CGRectGetMinX(onScreen)), 320) / 320.0 * 0.35;   // a slow wave down a list
     a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
     a.removedOnCompletion = YES;
@@ -98,7 +102,7 @@ static void CLDSheenTick(void) {
     for (UIView *l in gSheenLabels.allObjects) CLDSheenPass(l);
 }
 
-void CLDNickSheen(UIView *label, BOOL want) {
+void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops) {
     if (![label isKindOfClass:UIView.class]) return;
     CALayer *box = objc_getAssociatedObject(label, kSheenBoxKey);
     want = want && CLDFXKey(@"nick.shimmer");
@@ -115,14 +119,26 @@ void CLDNickSheen(UIView *label, BOOL want) {
         CAGradientLayer *band = [CAGradientLayer layer];
         band.startPoint = CGPointMake(0, 0.5);
         band.endPoint = CGPointMake(1, 0.5);
-        band.colors = @[(id)[UIColor colorWithWhite:1 alpha:0].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.55].CGColor,
-                        (id)[UIColor colorWithWhite:1 alpha:0].CGColor];
-        band.locations = @[@0, @0.5, @1];
-        band.transform = CATransform3DMakeRotation(0.28, 0, 0, 1);   // a slight slant, like light on a ribbon
         [box addSublayer:band];
         [label.layer addSublayer:box];
         objc_setAssociatedObject(label, kSheenBoxKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else if (box.superlayer != label.layer) [label.layer addSublayer:box];
+    // The nickname's colours, then the first again: three periods of the cycle, so the strip can slide by one.
+    CAGradientLayer *band = (CAGradientLayer *)box.sublayers.firstObject;
+    NSMutableArray *cycle = [NSMutableArray array];
+    for (NSNumber *n in stops.count >= 2 ? stops : @[]) {
+        uint32_t c = n.unsignedIntValue;
+        CGFloat comp[4] = { ((c >> 16) & 0xFF) / 255.0, ((c >> 8) & 0xFF) / 255.0, (c & 0xFF) / 255.0, 1 };
+        CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+        CGColorRef cg = CGColorCreate(sp, comp);
+        CGColorSpaceRelease(sp);
+        if (cg) { [cycle addObject:(__bridge_transfer id)cg]; }
+    }
+    if (cycle.count < 2) { [box removeFromSuperlayer]; objc_setAssociatedObject(label, kSheenBoxKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); [gSheenLabels removeObject:label]; return; }
+    NSMutableArray *strip = [NSMutableArray array];
+    for (int k = 0; k < 3; k++) [strip addObjectsFromArray:cycle];
+    [strip addObject:cycle.firstObject];
+    if (![band.colors isEqualToArray:strip]) band.colors = strip;
     [gSheenLabels addObject:label];
     if (!gSheenTimer) {
         gSheenTimer = [NSTimer timerWithTimeInterval:4.2 repeats:YES block:^(__unused NSTimer *t) { CLDSheenTick(); }];

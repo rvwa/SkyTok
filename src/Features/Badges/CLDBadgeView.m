@@ -143,7 +143,7 @@ UIImage *CLDBadgeSymbol(CLDBadgeDef *def, CGFloat pointSize) {
     return [[UIImage systemImageNamed:name withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
 }
 
-// 0.98: a picture painted in one colour (MargyT's «colour»: its shape, filled), cached per picture + colour.
+// 0.98: a picture painted in one colour (the reference's «colour»: its shape, filled), cached per picture + colour.
 static UIImage *CLDTinted(UIImage *img, uint32_t hex) {
     static NSCache *cache;
     static dispatch_once_t once;
@@ -293,7 +293,7 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
             grad.cornerRadius = h / 2.0;
             glyph.frame = glyph.tag == 2 ? chip.bounds : CGRectMake((h - g) / 2.0, (h - g) / 2.0, g, g);
             glyph.layer.cornerRadius = glyph.tag == 2 ? h * 0.22 : 0;
-            // 0.101 (owner: «бейджи МаргиТ слишком мелкие по сравнению с обычными»): MargyT's pictures carry their own
+            // 0.101 (owner: «бейджи эталон слишком мелкие по сравнению с обычными»): the reference's pictures carry their own
             // transparent margin, so they are drawn ~30 % bigger than the chip (centred, nothing clips them).
             if (glyph.tag == 2 && i < _defs.count && _defs[i].external) {
                 CGFloat e = round(h * 0.15);
@@ -438,7 +438,7 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
         [meta addObject:[CLDL(@"Дата: ") stringByAppendingString:[f stringFromDate:d.grantedAt]]];
     }
     // 0.99 (owner): another mod's badge has no grant history here — it says whose it is instead of a date.
-    if (d.external) _meta.text = CLDL(@"Значок MargyT");
+    if (d.external) _meta.text = CLDL(@"Значок другого мода");
     else _meta.text = meta.count ? [meta componentsJoinedByString:@"\n"] : CLDL(@"Выдан до появления истории выдачи");
     _pager.text = nil;   // 2.1.4: one badge per card, no paging
     [self setNeedsLayout];

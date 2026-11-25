@@ -203,6 +203,10 @@ static NSData *CLDKonataSound(void) {
     return d ?: [NSData dataWithBytesNoCopy:(void *)konata_mp3 length:konata_mp3_len freeWhenDone:NO];
 }
 
+// 2.1.19: the built-in picture and sound, for the screamers (CLDPranks.x).
+UIImage *CLDKonataBuiltinImage(void) { return [UIImage imageWithData:[NSData dataWithBytesNoCopy:(void *)konata_png length:konata_png_len freeWhenDone:NO] scale:3]; }
+NSData *CLDKonataBuiltinSound(void) { return [NSData dataWithBytesNoCopy:(void *)konata_mp3 length:konata_mp3_len freeWhenDone:NO]; }
+
 static float CLDKonataVolume(void) {
     id v = [CLDSettings.shared objectForKey:@"konata.volume"];
     return [v respondsToSelector:@selector(floatValue)] ? MIN(1, MAX(0, [v floatValue])) : 0.8f;

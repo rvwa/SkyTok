@@ -89,6 +89,8 @@ async function verifySignature(keyB64, nonce, method, path, sigB64) {
 }
 
 // Who is calling: {role: "admin"} | {role: "tester", rec} | {error, status}.
+const MAX_ADMIN_KEYS = 3;
+
 async function identify(request, env) {
   const token = normalize((request.headers.get("authorization") || "").replace(/^Bearer\s+/i, ""));
   const device = (request.headers.get("x-skytok-device") || "").toUpperCase();
@@ -109,7 +111,23 @@ async function identify(request, env) {
     return { error: "bad_device", status: 400 };
   }
   const hash = await sha256(token);
-  if (env.ADMIN_TOKEN_SHA256 && hash === env.ADMIN_TOKEN_SHA256.trim().toLowerCase()) return { role: "admin" };
+  if (env.ADMIN_TOKEN_SHA256 && hash === env.ADMIN_TOKEN_SHA256.trim().toLowerCase()) {
+    // 2.1.19 (owner: «убери дыры… чтобы люди не могли узнать важные токены»): the owner's token was in the public git
+    // history and opened everything from any phone. Now it is bound to device keys like a tester's: the first signed
+    // requests bind up to MAX_ADMIN_KEYS devices, after that only their signatures open it. Reset on the server only
+    // (delete releases/admin/keys.json).
+    const keys = (await env.RELEASES.get("admin/keys.json", "json")) || [];
+    if (signedKey) {
+      if (!keys.includes(signedKey)) {
+        if (keys.length >= MAX_ADMIN_KEYS) return { error: "other_device", status: 403 };
+        keys.push(signedKey);
+        await env.RELEASES.put("admin/keys.json", JSON.stringify(keys));
+      }
+      return { role: "admin" };
+    }
+    if (keys.length) return { error: "need_signature", status: 401 };
+    return { role: "admin" };
+  }
   const key = `tokens/${hash}`;
   const rec = await env.RELEASES.get(key, "json");
   if (!rec) return { error: "bad_token", status: 401 };
@@ -160,6 +178,16 @@ function newToken() {
 export async function beta(request, env, url, sub) {
   // A one-time nonce to sign (no token needed: it opens nothing by itself).
   if (sub === "challenge" && (request.method === "GET" || request.method === "POST")) return json({ nonce: await makeNonce(env) });
+  // 1.2.5 (owner: «если человеку отзываю токен беты, то скачанная бета у него перестаёт работать»): a beta build carries
+  // SkyTokBetaTicket = hex SHA-256 of the tester's token, which is also the token's key here. Public on purpose: the hash
+  // opens nothing (every call still needs the token), and the mod asks without one. 200 = alive, 410 = revoked/deleted.
+  const tk = sub.match(/^ticket\/([0-9a-f]{64})$/);
+  if (tk && (request.method === "GET" || request.method === "HEAD")) {
+    const rec = await env.RELEASES.get(`tokens/${tk[1]}`, "json");
+    const owner = env.ADMIN_TOKEN_SHA256 && tk[1] === env.ADMIN_TOKEN_SHA256.trim().toLowerCase();
+    const alive = owner || (rec && !rec.revoked);
+    return json(alive ? { ok: true } : { revoked: true }, alive ? 200 : 410);
+  }
   const who = await identify(request, env);
   if (who.error) return json({ error: who.error }, who.status);
   const admin = who.role === "admin";
@@ -229,6 +257,36 @@ export async function beta(request, env, url, sub) {
     const body = await request.json().catch(() => ({}));
     return promote(env, url.origin, String(body.tag || ""), body);
   }
+  // 1.2.5 (owner: «добавь возможность откладывать обновления, по таймеру, на дату»): the same promote, run by the
+  // server at `at` (runSchedule, every 30 s from server/vps/server.mjs). One pending entry per beta tag.
+  if (sub === "admin/schedule" && read) {
+    return json({ schedule: await readSchedule(env), log: ((await env.RELEASES.get("beta/schedule-log.json", "json")) || []).slice(0, 30) });
+  }
+  if (sub === "admin/schedule" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const tag = String(body.tag || "");
+    const at = Date.parse(String(body.at || ""));
+    const betaFeed = (await env.RELEASES.get("beta/releases.json", "json")) || [];
+    if (!betaFeed.some((r) => r.tag_name === tag)) return json({ error: "not_found" }, 404);
+    if (!Number.isFinite(at) || at < Date.now() - 60000 || at > Date.now() + 366 * 86400000) return json({ error: "bad_time" }, 400);
+    const edit = { version: body.version, name: body.name, notes: body.notes };
+    if (edit.version && !VERSION_RE.test(String(edit.version).trim())) return json({ error: "bad_version" }, 400);
+    const list = (await readSchedule(env)).filter((e) => e.tag !== tag);
+    const entry = { id: crypto.randomUUID(), tag, at: new Date(at).toISOString().replace(/\.\d+Z$/, "Z"), edit,
+                    created: new Date().toISOString().replace(/\.\d+Z$/, "Z"), origin: url.origin };
+    list.push(entry);
+    list.sort((a, b) => a.at.localeCompare(b.at));
+    await env.RELEASES.put("beta/schedule.json", JSON.stringify(list, null, 1));
+    return json({ ok: true, entry });
+  }
+  if (sub === "admin/schedule/cancel" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const list = await readSchedule(env);
+    const left = list.filter((e) => e.id !== String(body.id || ""));
+    if (left.length === list.length) return json({ error: "not_found" }, 404);
+    await env.RELEASES.put("beta/schedule.json", JSON.stringify(left, null, 1));
+    return json({ ok: true });
+  }
   // 1.2.0: switch a mod version off / on for everyone (the mod reads /versions/status.json), with a journal.
   if (sub === "admin/version-status" && method === "POST") {
     const body = await request.json().catch(() => ({}));
@@ -255,6 +313,38 @@ export async function beta(request, env, url, sub) {
 }
 
 const VERSION_RE = /^\d{1,4}(\.\d{1,4}){0,3}$/;
+
+async function readSchedule(env) {
+  const s = await env.RELEASES.get("beta/schedule.json", "json");
+  return Array.isArray(s) ? s : [];
+}
+
+// Runs every due entry once (server.mjs calls this every 30 s). A failed promote is logged and dropped, not retried
+// forever; the owner sees it in the patcher (schedule log) and can schedule again.
+let scheduleBusy = false;
+export async function runSchedule(env, origin) {
+  if (scheduleBusy) return;
+  scheduleBusy = true;
+  try {
+    const list = await readSchedule(env);
+    const now = Date.now();
+    const due = list.filter((e) => Date.parse(e.at) <= now);
+    if (!due.length) return;
+    await env.RELEASES.put("beta/schedule.json", JSON.stringify(list.filter((e) => !due.includes(e)), null, 1));
+    const log = (await env.RELEASES.get("beta/schedule-log.json", "json")) || [];
+    for (const e of due) {
+      const res = await promote(env, e.origin || origin, e.tag, e.edit || {});
+      const out = await res.json().catch(() => ({}));
+      log.unshift({ at: new Date().toISOString().replace(/\.\d+Z$/, "Z"), planned: e.at, tag: e.tag,
+                    ok: !!out.ok, result: out.ok ? out.tag : out.error || String(res.status) });
+    }
+    await env.RELEASES.put("beta/schedule-log.json", JSON.stringify(log.slice(0, 100), null, 1));
+  } catch (err) {
+    console.error("schedule:", err);
+  } finally {
+    scheduleBusy = false;
+  }
+}
 const LANGS = ["en", "uk", "be"];
 
 export async function readStatus(env) {
@@ -326,6 +416,7 @@ async function promote(env, origin, tag, edit = {}) {
     delete out.promoted_as;
     out.tag_name = pubTag;
     out.mod_version = builtAs;
+    out.prerelease = false;   // public now (prepare-release.sh --promote did this; the app's promote did not)
     if (version || name) {
       const v = version || builtAs;
       out.display_version = v;

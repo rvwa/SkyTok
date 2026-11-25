@@ -4,10 +4,9 @@
 //   PUT  /badges.json   replaces it; needs "Authorization: Bearer <token>", token ∈ secret WRITE_TOKENS
 //   GET  /me.json       public: what each user set for themselves (0.45, owner's list 0.42)
 //                       {uid: {color:"#RRGGBB"|null, grad:bool, order:[bid…], custom:{cid:{title,desc,img}}}}
-//   PUT  /me/<uid>      the user's own entry. 2.1.8 (security report: «PUT /me вообще без авторизации»): signed
-//                       with the per-uid secret the mod keeps in the Keychain — the first write binds the uid to it
-//                       (sha256 in sec:<uid>), later writes must carry the same secret (another device takes it over
-//                       with the transfer code the mod shows) or an admin token. Plain colours for everyone;
+//   PUT  /me/<uid>      the user's own entry. 2.1.8 bound it to the first device's secret; 2.1.19 (owner) takes it
+//                       from any device again, with the write limits of the VPS front and a short history per entry
+//                       (mehist:<uid>, the last 5 versions) for an admin to undo vandalism. Plain colours for everyone;
 //                       gradients stay with badges. A custom badge can be edited only by its holder and never named
 //                       like a catalog badge (also not with look-alike letters or invisible characters).
 //   DELETE /sec/<uid>   admins only: drops the uid's device binding (the next write binds again)
@@ -140,21 +139,11 @@ async function putMe(request, env, uid) {
   let body;
   try { body = JSON.parse(text); } catch { return json({ error: "bad json" }, 400); }
   if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "bad json" }, 400);
-  // 2.1.8: who may write this uid. An admin token always; otherwise the uid's secret (the first write binds it).
-  // Several devices of one account share the secret through the mod's transfer code; an admin can drop a binding
-  // (DELETE /sec/<uid>) when a device is lost.
-  const secret = typeof body.secret === "string" ? body.secret : "";
-  if (!tokenOK(request, env)) {
-    if (secret.length < 16 || secret.length > 200) return json({ error: "no secret" }, 401);
-    const given = await sha256(secret);
-    const bound = await env.BADGES.get("sec:" + uid);
-    if (!bound) await env.BADGES.put("sec:" + uid, given);
-    else if (bound.trim() !== given) return json({ error: "other_device" }, 403);
-  } else if (secret.length >= 16 && secret.length <= 200) {
-    // 2.1.9: an admin's own write moves the binding to the device it comes from (the owner on a new phone).
-    await env.BADGES.put("sec:" + uid, await sha256(secret));
-  }
-
+  // 2.1.19 (owner: «убери задумку, что на каждом устройстве свой код для значков и т. д., сделай просто: если ты на
+  // аккаунте в TikTok, ты с ним что угодно делать можешь»): no device binding any more, the account's entry is taken from
+  // any device (the mod writes only the uid it is logged in with). What is left against vandalism: the VPS front limits
+  // writes per address and logs each one (server/vps/server.mjs), and the last versions of every entry are kept
+  // (mehist:<uid>), so an admin can put a spoiled one back. Granting badges stays with the admin tokens only.
   const me = await readDoc(env, "me");
   if (!me[uid] && text.length + JSON.stringify(me).length > ME_DOC_MAX) return json({ error: "storage full" }, 507);
   const entry = { ...(me[uid] || {}) };
@@ -217,6 +206,13 @@ async function putMe(request, env, uid) {
       custom[cid] = out;
     }
     entry.custom = custom;
+  }
+  if (me[uid] && JSON.stringify(me[uid]) !== JSON.stringify(entry)) {
+    let hist = [];
+    try { hist = JSON.parse((await env.BADGES.get("mehist:" + uid)) || "[]"); } catch { hist = []; }
+    if (!Array.isArray(hist)) hist = [];
+    hist.unshift({ at: Date.now(), entry: me[uid] });
+    await env.BADGES.put("mehist:" + uid, JSON.stringify(hist.slice(0, 5)));
   }
   me[uid] = entry;
   await env.BADGES.put("me", JSON.stringify(me));

@@ -1434,7 +1434,19 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             if (!uid && file && [CLDMyAvatarFiles() containsObject:file]) uid = CLDRegistry.shared.currentUID;
             NSInteger kind = CLDFrameKindForUID(uid);
             BOOL ok = kind == kRaysKind && !CLDInBanner(target) && (!byURL || CLDURLIsAvatar(iv) == 1);
-            CLDAngelSet(target, ok);
+            // 2.1.19 (owner: «рамка в профиле всё так же не стабильна, после перезагрузки профиля или почти каждого
+            // действия она пропадает»): a layout pass that cannot tell whose picture this is (the picture still loading,
+            // a placeholder) no longer takes the glow off. It goes only when the user is known and has none, or when
+            // the picture is a different one than the glow was put on.
+            static const void *kAngelFileKey = &kAngelFileKey;
+            if (uid) {
+                CLDAngelSet(target, ok);
+                objc_setAssociatedObject(target, kAngelFileKey, ok ? file : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            } else if (objc_getAssociatedObject(target, kAngelKey)) {
+                NSString *had = objc_getAssociatedObject(target, kAngelFileKey);
+                if (file && had && ![file isEqualToString:had]) CLDAngelSet(target, NO);
+                else CLDAngelFollow(target);
+            }
             // The overlays and badge rings of older versions come off.
             if (objc_getAssociatedObject(target, kDecoKey)) CLDPlaceDecoKind(target, 0);
             if (objc_getAssociatedObject(target, kBRingKey)) CLDSetBadgeRing(target, 0);

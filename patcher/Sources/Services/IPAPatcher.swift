@@ -74,7 +74,7 @@ enum IPAPatcher {
     /// `onProgress` gets 0…1 of the packing stage.
     static func patch(tiktok: URL, modDir: URL, output: URL, workDir: URL, options: PatchOptions, iconFile: URL?,
                       credentials: CertificateStore.Materialized?, zipLevel: Int32, preSigned: Bool = false,
-                      displayVersion: String? = nil, updateName: String? = nil,
+                      displayVersion: String? = nil, updateName: String? = nil, betaTicket: String? = nil,
                       onStage: @escaping (PatchStage) -> Void,
                       onProgress: @escaping (Double) -> Void) async throws -> PatchReport {
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
@@ -91,7 +91,7 @@ enum IPAPatcher {
                     tiktok.path, modDir.path, output.path, workDir.path,
                     options.bundleID, options.displayName, iconFile?.path ?? "",
                     credentials?.p12.path ?? "", credentials?.password ?? "", credentials?.provision.path ?? "",
-                    displayVersion ?? "", updateName ?? "",
+                    displayVersion ?? "", updateName ?? "", betaTicket ?? "",
                 ]) { s in
                     var cfg = CTPatchConfig()
                     cfg.tiktokIPA = s[0]
@@ -111,6 +111,7 @@ enum IPAPatcher {
                     cfg.preSigned = preSigned ? 1 : 0
                     cfg.displayVersion = s[10]
                     cfg.updateName = s[11]
+                    cfg.betaTicket = s[12]
                     cfg.onProgress = { stage, done, total, ctx in
                         // 1.2.1: the markers after packing go to the build log only.
                         if stage.rawValue > CTStageZip.rawValue {

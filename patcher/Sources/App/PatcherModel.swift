@@ -1,4 +1,5 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+import CryptoKit
 import Foundation
 import SwiftUI
 import UIKit
@@ -8,6 +9,8 @@ struct InstallRecord: Codable, Equatable {
     let teamID: String
     let bundleID: String?
     let date: Date
+    /// 1.2.5: CLD_BUILD of the installed mod (nil for records of 1.2.4 and older).
+    var build: Int? = nil
 }
 
 struct TikTokFile: Codable, Equatable {
@@ -293,6 +296,10 @@ final class PatcherModel: ObservableObject {
             if role == .admin {
                 betaTokens = try await BetaAccess.tokens(t)
                 versionLog = (try? await BetaAccess.versionLog(t)) ?? versionLog
+                if let s = try? await BetaAccess.schedule(t) {
+                    betaSchedule = s.schedule
+                    scheduleLog = s.log ?? []
+                }
             }
             betaError = nil
             if let p = betaPick { betaPick = betaReleases.first { $0.tagName == p.tagName } }
@@ -317,6 +324,49 @@ final class PatcherModel: ObservableObject {
 
     /// The beta release being moved into the public feed right now (its row shows a spinner).
     @Published var promotingTag: String?
+
+    // MARK: Scheduled release + public numbering (1.2.5)
+
+    @Published var betaSchedule: [BetaAccess.ScheduleEntry] = []
+    @Published var scheduleLog: [BetaAccess.ScheduleLogEntry] = []
+
+    func scheduled(_ r: GHRelease) -> BetaAccess.ScheduleEntry? { betaSchedule.first { $0.tag == r.tagName } }
+
+    /// The public feed has its own numbers (owner: «релиз 3.0, бета дошла до 3.4, а в релиз выходит 3.1»): the next
+    /// public version is the newest public one with the minor part raised (3.0 → 3.1, 2.0.1 → 2.1), whatever the betas say.
+    var nextPublicVersion: String? {
+        let shown = releases.map { $0.displayVersion.flatMap { $0.isEmpty ? nil : $0 } ?? $0.baseVersion }
+        guard let top = shown.max(by: { VersionOrder.isNewer($1, than: $0) }) else { return nil }
+        let parts = top.split(separator: ".").compactMap { Int($0) }
+        guard let major = parts.first else { return nil }
+        return "\(major).\(parts.count > 1 ? parts[1] + 1 : 1)"
+    }
+
+    func scheduleRelease(_ r: GHRelease, at date: Date, edit: BetaAccess.PromoteEdit?) async {
+        guard let t = BetaAccess.token, promotingTag == nil else { return }
+        promotingTag = r.tagName
+        defer { promotingTag = nil }
+        do {
+            try await BetaAccess.schedule(tag: r.tagName, at: date, edit: edit, t)
+            Haptics.success()
+            await refreshBeta()
+        } catch {
+            Haptics.error()
+            handleBeta(error)
+        }
+    }
+
+    func cancelSchedule(_ e: BetaAccess.ScheduleEntry) async {
+        guard let t = BetaAccess.token else { return }
+        do {
+            try await BetaAccess.cancelSchedule(id: e.id, t)
+            Haptics.warning()
+            await refreshBeta()
+        } catch {
+            Haptics.error()
+            handleBeta(error)
+        }
+    }
 
     func promote(_ r: GHRelease, edit: BetaAccess.PromoteEdit? = nil) async {
         guard let t = BetaAccess.token, promotingTag == nil else { return }
@@ -434,9 +484,13 @@ final class PatcherModel: ObservableObject {
         }
     }
 
+    /// 1.2.5 (owner: «выпустил релиз 3.0, на бете прошёл до 3.4, а в релиз обнова выходит как 3.1»): the public number
+    /// is the owner's own and may be lower than a beta's, so «newer» is decided by the build (CLD_BUILD, "mod_build")
+    /// when both sides have it. A tester on beta 3.4 (build 127) is not offered public 3.1 made from that same build.
     var updateAvailable: Bool {
-        guard let latest, let last = lastInstall else { return false }
-        return latest.tagName != last.tag && VersionOrder.isNewer(latest.version, than: versionOf(tag: last.tag))
+        guard let latest, let last = lastInstall, latest.tagName != last.tag else { return false }
+        if let new = latest.modBuild, let have = last.build { return new > have }
+        return VersionOrder.isNewer(latest.version, than: versionOf(tag: last.tag))
     }
 
     /// A newer Skytok Patcher in the releases than this running build.
@@ -785,6 +839,15 @@ final class PatcherModel: ObservableObject {
         return true
     }
 
+    /// 1.2.5 (owner: «если человеку отзываю токен беты, то скачанная бета у него перестаёт работать»): a build from the
+    /// beta feed carries the SHA-256 of the tester's token (Info.plist SkyTokBetaTicket); the mod asks the server about
+    /// it and switches itself off once the token is revoked. The owner's own builds carry none.
+    private func betaTicket(for release: GHRelease) -> String? {
+        guard betaRole == .tester, let pkg = release.modPackage, BetaAccess.isBetaURL(pkg.browserDownloadUrl),
+              let token = BetaAccess.token else { return nil }
+        return SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Moves a (big) folder aside at once and deletes it on a background queue, so nothing waits for it.
     nonisolated static func discardInBackground(_ dir: URL) {
         let fm = FileManager.default
@@ -901,6 +964,7 @@ final class PatcherModel: ObservableObject {
                 options: opts, iconFile: iconFile, credentials: creds, zipLevel: mode == .install ? 0 : 1,
                 preSigned: mode == .jailbreak,
                 displayVersion: release.displayVersion, updateName: release.updateName,
+                betaTicket: betaTicket(for: release),
                 onStage: { stage in
                     BuildLog.add("stage \(stage)")
                     Task { @MainActor [weak self] in
@@ -1081,7 +1145,8 @@ final class PatcherModel: ObservableObject {
                     self.interruptedGrace?.cancel()
                     withAnimation(.spring()) { self.phase = .installing }
                     Haptics.success()
-                    self.record(InstallRecord(tag: release.tagName, teamID: teamID, bundleID: bundleID, date: Date()))
+                    self.record(InstallRecord(tag: release.tagName, teamID: teamID, bundleID: bundleID, date: Date(),
+                                              build: release.modBuild))
                     self.scheduleServerStop(after: 90)
                 case .interrupted(let sent, let total, let why):
                     self.installerHungUp(sent: sent, total: total, why: why, bundleID: bundleID)

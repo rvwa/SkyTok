@@ -195,6 +195,15 @@ enum Format {
         f.timeStyle = .none
         return f.string(from: d)
     }
+
+    /// 1.2.5: date and time of a scheduled release, in the patcher's language.
+    static func dateTime(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = L10n.language.locale
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        return f.string(from: d)
+    }
 }
 
 enum Brand {

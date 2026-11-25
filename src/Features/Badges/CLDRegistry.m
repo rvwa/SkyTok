@@ -672,7 +672,7 @@ static NSString *CLDNameKey(NSString *s) {
 - (BOOL)mayBeStyledUID:(NSString *)uid {
     NSSet *s;
     @synchronized (self) { s = _styledUIDs; }
-    return uid && ([s containsObject:uid] || CLDSocialKnows(uid) || CLDMargyHas(uid));
+    return uid && ([s containsObject:uid] || CLDSocialKnows(uid) || CLDPeerHas(uid));
 }
 
 // 0.98: visible names are checked again whenever the index learns someone (owner: «бейджи показываются когда
@@ -726,14 +726,14 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
     // the nickname — the handle is remembered too.
     id h = CLDKVC(user, @"uniqueID") ?: CLDKVC(user, @"uniqueId");
     NSString *hk = CLDNameKey([h isKindOfClass:NSString.class] ? [@"@" stringByAppendingString:h] : nil);
-    if (uid && hk && ![_names[hk] isEqualToString:uid] && ([self badgesForUID:uid].count || CLDMargyHas(uid))) {
+    if (uid && hk && ![_names[hk] isEqualToString:uid] && ([self badgesForUID:uid].count || CLDPeerHas(uid))) {
         [_names removeObjectsForKeys:[[_names allKeysForObject:uid] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH '@'"]]];
         _names[hk] = uid;
         [_db setObject:_names forKey:kNames];
         CLDAnnounceNames();
     }
     if (!uid || !k || [_names[k] isEqualToString:uid]) return;
-    if (![self badgesForUID:uid].count && !CLDMargyHas(uid)) return;   // only styled users are worth remembering
+    if (![self badgesForUID:uid].count && !CLDPeerHas(uid)) return;   // only styled users are worth remembering
     // A renamed user: the old nickname would now decorate whoever else carries it (the handle stays).
     [_names removeObjectsForKeys:[[_names allKeysForObject:uid] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"NOT (SELF BEGINSWITH '@')"]]];
     _names[k] = uid;
@@ -873,9 +873,9 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
     uid = [CLDRegistry normalizeUID:uid];
     NSDictionary *e = [self entryForUID:uid handle:handle];
     NSDictionary *me = CLDSocialMe(uid), *rec = CLDSocialRec(uid);
-    NSArray<CLDBadgeDef *> *margy = CLDMargyDefs(uid);   // 0.98: another mod's badges, after SkyTok's
-    NSArray<NSNumber *> *mgGrad = CLDMargyGradient(uid);  // 2.1.7: MargyT's nick colours
-    if (!e && !me && !rec && !margy.count && !mgGrad.count) return nil;
+    NSArray<CLDBadgeDef *> *peer = CLDPeerDefs(uid);   // 0.98: another mod's badges, after SkyTok's
+    NSArray<NSNumber *> *mgGrad = CLDPeerGradient(uid);  // 2.1.7: the reference's nick colours
+    if (!e && !me && !rec && !peer.count && !mgGrad.count) return nil;
     NSMutableArray<CLDBadgeDef *> *all = [NSMutableArray array];
     for (NSString *bid in e ? [self validIDsIn:e uid:uid] : @[]) [all addObject:[self defFor:bid entry:e]];
     // 0.45: the holder's own words for their custom badge (server-checked to be theirs).
@@ -902,7 +902,7 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
             return ia == ib ? NSOrderedSame : ia < ib ? NSOrderedAscending : NSOrderedDescending;
         }];
     }
-    [all addObjectsFromArray:margy];
+    [all addObjectsFromArray:peer];
     NSString *colorHex = [me[@"color"] isKindOfClass:NSString.class] ? me[@"color"] : nil;
     if (!all.count && !colorHex && !rec && !mgGrad.count) return nil;
 
@@ -944,7 +944,7 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
         [[NSScanner scannerWithString:[colorHex substringFromIndex:1]] scanHexInt:&hex];
         s.hasNickColor = YES; s.nickHex = hex; s.nickHex2 = hex; s.nickGradient = NO;
     }
-    // 2.1.7: no colour of their own in SkyTok → MargyT's (one stop: a plain colour; two: our «paint»; more: all stops).
+    // 2.1.7: no colour of their own in SkyTok → the reference's (one stop: a plain colour; two: our «paint»; more: all stops).
     if (!s.hasNickColor && mgGrad.count && !(mine && ![self nickGradientOn] && mgGrad.count > 1)) {
         uint32_t first = mgGrad.firstObject.unsignedIntValue, last = mgGrad.lastObject.unsignedIntValue;
         s.hasNickColor = YES;

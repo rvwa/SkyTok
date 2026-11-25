@@ -55,6 +55,7 @@ int main(int argc, char **argv) {
     cfg.onProgress = progress;
     // 1.2.0: DISPLAY_VERSION / UPDATE_NAME → Info.plist SkyTokDisplayVersion / SkyTokUpdateName.
     cfg.displayVersion = getenv("DISPLAY_VERSION");
+    cfg.betaTicket = getenv("BETA_TICKET");   // 1.2.5
     cfg.updateName = getenv("UPDATE_NAME");
     CTPatchReport rep;
     char err[4096];

@@ -22,6 +22,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODE="${1:-push}"
+# 2.1.19: the git history was rebuilt on the server (no old nickname, no leaked files). The old push-from-this-PC mode
+# would push the stale local history back, so only --stash is left; the server commits and pushes (git-publish.py).
+if [ "$MODE" != "--stash" ]; then echo "use: bash tools/git-sync.sh --stash vX.Y.Z (the server publishes it)"; exit 1; fi
 E="$ROOT/github-export"                      # keeps the existing git history + tags
 if [ "$MODE" = "--stash" ]; then
   E="$(mktemp -d)"; trap 'rm -rf "$E"' EXIT
@@ -57,6 +60,7 @@ rsync -a --exclude '.theos' --exclude '*.o' --exclude '*.dylib' --exclude '*.ipa
       --exclude 'release/repo/' --exclude 'node_modules' --exclude '*.p12' --exclude '*.mobileprovision' --exclude '*.a2s' \
       --exclude '.write-token*' --exclude '*token*' --exclude '.wrangler' --exclude '.env' --exclude '.env.*' --exclude '*.pem' \
       --exclude '*.key' --exclude '.dev.vars' --exclude 'wrangler-account.json' --exclude '.last-release' \
+      --exclude '__pycache__' --exclude '*.pyc' \
       "$ROOT/src" "$ROOT/patcher" "$ROOT/server" "$ROOT/tools" "$E/"
 # 2.1.8 (security report: two badge write tokens and Cloudflare / Apple data were in the public repo): no dot-files of
 # the server folders at all, whatever their name.
@@ -65,6 +69,30 @@ mkdir -p "$E/build" && cp "$ROOT"/build/{build.sh,repack.sh,info-additions.plist
      && cp -r "$ROOT/build/icons" "$E/build/" 2>/dev/null || true
 # Full project: the mod's own assets stay in. The private signing key is never in the tree anyway.
 rm -f "$E/tools/github-sync.sh"
+# 2.1.19 (owner: «в гите поменяй @nebeesny на @nebeesny»): the old nickname never goes out. The COPYRIGHT passage about
+# the change becomes one line; every other mention (comments, the old GitHub helper's default) is the new name.
+rm -f "$E/patcher/release/setup-repos.sh"
+python3 -I - "$E" <<'PY'
+import os, re, sys
+root = sys.argv[1]
+cp = os.path.join(root, "COPYRIGHT")
+if os.path.exists(cp):
+    s = open(cp, encoding="utf-8").read()
+    s = re.sub(r"Авторство и доп\. условия: ранее проект вёлся под юзернеймом @nebeesny;.*?переданы @nebeesny\.",
+               "Автор и владелец проекта: @nebeesny («небесный»).", s, flags=re.S)
+    open(cp, "w", encoding="utf-8").write(s)
+for d, _, fs in os.walk(root):
+    if "/.git" in d: continue
+    for f in fs:
+        p = os.path.join(d, f)
+        try: s = open(p, encoding="utf-8").read()
+        except (UnicodeDecodeError, OSError): continue
+        if "nebeesny" not in s: continue
+        s = re.sub(r";?\s*", "", s)
+        s = s.replace("@nebeesny", "@nebeesny").replace("@nebeesny", "@nebeesny").replace("nebeesny", "nebeesny").replace("nebeesny", "nebeesny")
+        open(p, "w", encoding="utf-8").write(s)
+PY
+if grep -rIl 'nebeesny' "$E" --exclude-dir=.git | grep -q .; then echo "ABORT: the old nickname is still in the export"; exit 1; fi
 # Server IP -> placeholder, everywhere.
 grep -rIl "$SERVER_IP" "$E" --exclude-dir=.git | xargs -r sed -i "s/${SERVER_IP//./\\.}/YOUR_SERVER_IP/g"
 

@@ -10,6 +10,7 @@
     UIImageView *_icon;
     UILabel *_title, *_body, *_details;
     UIButton *_ok;
+    BOOL _closing;
 }
 - (instancetype)initWithFrame:(CGRect)f icon:(UIImage *)icon tint:(UIColor *)tint title:(NSString *)title body:(NSString *)body details:(NSArray<NSString *> *)details {
     if ((self = [super initWithFrame:f])) {
@@ -88,22 +89,37 @@
     _ok.frame = CGRectMake(pad, y, inner, 44);
     _ok.layer.cornerRadius = 22;
     y += 44 + pad;
-    CGFloat bottom = self.safeAreaInsets.bottom;
-    _card.frame = CGRectMake((self.bounds.size.width - W) / 2, self.bounds.size.height - bottom - 16 - y, W, y);
+    // 2.1.19 (owner: «меню при нажатии бейджей сделай как раньше посередине»; «оно дергано закрывается»): in the middle of
+    // the screen. Placed by bounds and centre, never by frame: the card is scaled while it opens and closes, and a layout
+    // pass in the middle of that set a frame on a transformed view, so the card jumped.
+    UIEdgeInsets sa = self.safeAreaInsets;
+    CGFloat H = self.bounds.size.height - sa.top - sa.bottom;
+    _card.bounds = CGRectMake(0, 0, W, MIN(y, H - 24));
+    _card.center = CGPointMake(self.bounds.size.width / 2, sa.top + H / 2);
 }
 - (void)present {
     [self layoutIfNeeded];
     _dim.alpha = 0;
-    _card.transform = CGAffineTransformMakeTranslation(0, _card.bounds.size.height + 40);
+    _card.alpha = 0;
+    _card.transform = CGAffineTransformMakeScale(0.9, 0.9);
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-    [UIView animateWithDuration:0.22 animations:^{ self->_dim.alpha = 1; }];
-    [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0.3 options:0
-                     animations:^{ self->_card.transform = CGAffineTransformIdentity; } completion:nil];
+    [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        self->_dim.alpha = 1;
+        self->_card.alpha = 1;
+    } completion:nil];
+    [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.4
+                        options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        self->_card.transform = CGAffineTransformIdentity;
+    } completion:nil];
 }
 - (void)dismiss {
-    [UIView animateWithDuration:0.22 animations:^{
+    if (_closing) return;   // the dim and the button may both be tapped
+    _closing = YES;
+    self.userInteractionEnabled = NO;
+    [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState animations:^{
         self->_dim.alpha = 0;
-        self->_card.transform = CGAffineTransformMakeTranslation(0, self->_card.bounds.size.height + 40);
+        self->_card.alpha = 0;
+        self->_card.transform = CGAffineTransformMakeScale(0.94, 0.94);
     } completion:^(__unused BOOL f) { [self removeFromSuperview]; }];
 }
 @end

@@ -10,6 +10,10 @@
 static NSString * const kFeed = @"https://skytok.site/releases.json";   // 0.91: own server (Cloudflare KV hit its daily limit)
 static NSString * const kLatestKey = @"update.latest";       // newest version seen on the feed
 static NSString * const kNotifiedKey = @"update.notified";   // version already announced
+// 2.1.19: the release's build number (releases.json «mod_build», Sky Patcher 1.2.5+). The owner numbers the public
+// releases on their own (after 3.0 and betas up to 3.4 the release may be 3.1), so the names cannot be compared: the
+// builds can. Without the field the names are compared as before.
+static NSString * const kLatestBuildKey = @"update.latestBuild";
 
 // "v0.8.0-202611010105" → "0.8.0".
 static NSString *CLDCleanVersion(NSString *tag) {
@@ -21,6 +25,8 @@ static NSString *CLDCleanVersion(NSString *tag) {
 NSString *CLDUpdateAvailable(void) {
     NSString *latest = [CLDSettings.shared objectForKey:kLatestKey];
     if (![latest isKindOfClass:NSString.class] || !latest.length) return nil;
+    id build = [CLDSettings.shared objectForKey:kLatestBuildKey];
+    if ([build respondsToSelector:@selector(integerValue)] && [build integerValue] > 0) return [build integerValue] > CLD_BUILD ? latest : nil;
     return [latest compare:CLDVersionString() options:NSNumericSearch] == NSOrderedDescending ? latest : nil;
 }
 
@@ -46,8 +52,11 @@ static void CLDUpdateCheck(void) {
         NSDictionary *first = [json isKindOfClass:NSArray.class] ? [(NSArray *)json firstObject] : nil;
         NSString *v = [first isKindOfClass:NSDictionary.class] ? CLDCleanVersion(first[@"tag_name"]) : nil;
         if (!v.length) { CLDLog(@"update: feed not read (%@)", e); return; }
+        id mb = first[@"mod_build"];
+        NSNumber *build = [mb respondsToSelector:@selector(integerValue)] && [mb integerValue] > 0 ? @([mb integerValue]) : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (![[CLDSettings.shared objectForKey:kLatestKey] isEqual:v]) [CLDSettings.shared setObject:v forKey:kLatestKey];
+            [CLDSettings.shared setObject:build forKey:kLatestBuildKey];
             CLDLog(@"update: feed %@, this build %@%@", v, CLDVersionString(), CLDUpdateAvailable() ? @" → update available" : @"");
             CLDAnnounce();
         });

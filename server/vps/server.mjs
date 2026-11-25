@@ -77,6 +77,9 @@ const releasesEnv = { RELEASES, ADMIN_TOKEN_SHA256: process.env.ADMIN_TOKEN_SHA2
 const badgesEnv = { BADGES, WRITE_TOKENS: process.env.WRITE_TOKENS || "" };
 
 const releasesWorker = (await import(process.env.RELEASES_WORKER || "../releases-worker/worker.js")).default;
+// 1.2.5: scheduled promotes (beta → public at a date the owner picked in the patcher).
+const { runSchedule } = await import(process.env.RELEASES_BETA || "../releases-worker/beta.js");
+setInterval(() => runSchedule(releasesEnv, process.env.PUBLIC_BASE || "https://skytok.site"), 30 * 1000).unref();
 const badgesWorker = (await import(process.env.BADGES_WORKER || "../badges-worker/worker.js")).default;
 
 const isBadgesPath = (p) =>
@@ -228,6 +231,28 @@ async function sendResponse(res, response, method) {
   Readable.fromWeb(body).pipe(res);
 }
 
+const SITE_DIR = path.join(path.dirname(new URL(import.meta.url).pathname), "site");
+const SITE_FILES = new Map([
+  ["/site/index.html", "text/html; charset=utf-8"],
+  ["/site/style.css", "text/css; charset=utf-8"],
+  ["/site/app.js", "text/javascript; charset=utf-8"],
+  ["/site/logo.png", "image/png"],
+]);
+const SITE_HEADERS = {
+  "content-security-policy": "default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "cache-control": "public, max-age=300",
+};
+async function sendSite(req, res, p) {
+  const type = SITE_FILES.get(p);
+  let body;
+  try { body = await fsp.readFile(path.join(SITE_DIR, path.basename(p))); } catch { body = null; }
+  if (!type || !body) { res.writeHead(404, { "content-type": "text/plain" }); res.end("not found"); return; }
+  res.writeHead(200, { ...SITE_HEADERS, "content-type": type, "content-length": String(body.length) });
+  res.end(req.method === "HEAD" ? undefined : body);
+}
+
 const server = http.createServer(async (req, res) => {
   const ip = clientIP(req);
   const write = req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS";
@@ -235,10 +260,10 @@ const server = http.createServer(async (req, res) => {
   let p = "/";
   try {
     p = new URL(req.url, "http://x").pathname;
-    // 2.1.8: the domain itself shows only a placeholder (no list of what lives here).
-    if ((req.method === "GET" || req.method === "HEAD") && p === "/") {
-      res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=3600" });
-      res.end(req.method === "HEAD" ? undefined : "SkyTok\n");
+    // 2.1.19 (owner: «сделай сайт инфо на skytok.site: кнопка скачать новейший патчер, тгк, гит»): the domain root is a
+    // small static page (server/vps/site). Only these four files are served from there; every API path stays as it was.
+    if ((req.method === "GET" || req.method === "HEAD") && (p === "/" || SITE_FILES.has(p))) {
+      await sendSite(req, res, p === "/" ? "/site/index.html" : p);
       return;
     }
     const big = (req.method === "GET" || req.method === "HEAD") && (p.startsWith("/files/") || p.startsWith("/tiktok/"));

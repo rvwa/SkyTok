@@ -32,7 +32,7 @@ PRUNE() {
   local i
   for i in 1 2 3; do
     scp -q "${SSHK[@]}" "$ROOT/server/vps/prune.py" "$SRV:/opt/skytok/server/vps/prune.py" &&
-      ssh "${SSHK[@]}" "$SRV" "python3 /opt/skytok/server/vps/prune.py --apply 10 | grep -v '^  '; chown -R skytok:skytok /var/lib/skytok" && return 0
+      ssh "${SSHK[@]}" "$SRV" "python3 /opt/skytok/server/vps/prune.py --apply 10 | grep -v '^  '; chown -R skytok:skytok /var/lib/skytok/releases" && return 0
     sleep 6
   done
   echo "WARNING: pruning old releases failed (the release itself is published)"
@@ -159,7 +159,12 @@ if tk is None:
 # Owner 2026-11-22: clean changelogs — no «Skytok X для TikTok Y. Не проверено на устройстве.» header, no bug-fix
 # lines. The body holds only the machine lines until set-notes.py puts the «- …» list in front of them.
 body = f"tiktok: {tiktok}\npatcher: {pver}"
+# 1.2.5: CLD_BUILD goes with the release ("mod_build"): the public number is the owner's own and may be lower than a
+# beta's (3.0 → betas 3.1–3.4 → public 3.1), so the patcher and the mod compare updates by the build.
+import os, re as _re
+_m = _re.search(r'#define\s+CLD_BUILD\s+(\d+)', open(os.path.join(os.path.dirname(out), "..", "..", "src", "Core", "CLDVersion.h")).read())
 beta.insert(0, {"id": int(time.time()), "tag_name": tag, "name": f"Skytok {ver}", "body": body,
+                **({"mod_build": int(_m.group(1))} if _m else {}),
                 "draft": False, "prerelease": True,
                 "published_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "html_url": base, "assets": [asset(mod), asset(f"SkytokPatcher-{pver}.ipa")] + ([tk] if tk else [])})

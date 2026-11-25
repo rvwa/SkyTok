@@ -578,10 +578,11 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
 
     // 1.2.0: the version and name the owner gave the release when he made it public. The strings compiled into the
     // dylib can't change after it is signed (__TEXT), so the mod reads these from Info.plist (outside __TEXT).
-    if (Has(cfg->displayVersion) || Has(cfg->updateName)) {
+    if (Has(cfg->displayVersion) || Has(cfg->updateName) || Has(cfg->betaTicket)) {
         info.read_plist_from_file("%s/Info.plist", app.c_str());
         if (Has(cfg->displayVersion)) info["SkyTokDisplayVersion"] = cfg->displayVersion;
         if (Has(cfg->updateName)) info["SkyTokUpdateName"] = cfg->updateName;
+        if (Has(cfg->betaTicket)) info["SkyTokBetaTicket"] = cfg->betaTicket;
         info.style_write_plist_to_file("%s/Info.plist", app.c_str());
     }
 

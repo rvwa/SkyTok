@@ -3,20 +3,20 @@
 // the chosen country in its common parameters: the *_region fields, mcc_mnc,
 // content_language, tz_name and tz_offset. The account-level keys
 // (account_region/user_region/home_region/device_region) are deliberately NOT rewritten —
-// MargyT's source warns that overwriting those breaks profile loading/auth. Beyond the
+// the reference's source warns that overwriting those breaks profile loading/auth. Beyond the
 // request params, the region also goes into the two channels TikTok uses outside
 // pickCommonParams: PNS ttNet headers (rpc-persist-pns-region-*) and TikTok's own
 // BDRegion cache/getters. Nothing system-wide (SIM carrier, app time zone, locale) is
 // overridden, and request dicts are patched on a copy, never in TikTok's cache.
 //
-// Ported independently from the GPL-3.0 MargyT source (its mechanism, not its code).
+// Ported independently from the GPL-3.0 the reference source (its mechanism, not its code).
 //
 // Geo-display gates (0.31): content served outside the ACCOUNT region arrives flagged —
 // the video status model isProhibited, the user model isGeoBlockedProfile and
 // +[AWEUserDetailHelper isGeoBlocked:] — and TikTok's own UI then refuses to show it
 // («Это видео недоступно», пустые вкладки профиля). Пока подмена включена, эти
 // display-гейты читаются как NO, чтобы выбранная страна реально была видна; с выключенной
-// подменой хуки возвращают оригинал. MargyT решает ту же проблему тем же способом. Это
+// подменой хуки возвращают оригинал. the reference решает ту же проблему тем же способом. Это
 // гейты показа контента, не проверки целостности/безопасности.
 //
 // HONEST LIMITS / RISK:
@@ -38,7 +38,7 @@
 #import "CLDRegionHook.h"
 
 // code, mcc_mnc (first 3 = MCC, rest = MNC), carrier name, IANA time zone.
-// Ported from MargyT's 58-country table. No "ru" entry (the source has none).
+// Ported from the reference's 58-country table. No "ru" entry (the source has none).
 typedef struct { const char *iso; const char *mccMnc; const char *carrier; const char *tz; } CLDCountry;
 static const CLDCountry kCountries[] = {
     {"us","310410","AT&T","America/New_York"},
@@ -222,10 +222,10 @@ static void CLDRewriteParams(NSMutableDictionary *params) {
 
     // Carrier/network region fields — injected even when absent. The account-level keys
     // (account_region/user_region/home_region/device_region) are NEVER rewritten:
-    // MargyT's source excludes them with an explicit warning that overwriting those
+    // the reference's source excludes them with an explicit warning that overwriting those
     // breaks profile loading / authentication (mgtRewriteParams, "NEVER overwrite").
     // 0.32 tried rewriting them for session consistency — profile tabs stayed broken,
-    // matching MargyT's note. Auth/security/device endpoints never get here anyway
+    // matching the reference's note. Auth/security/device endpoints never get here anyway
     // (CLDSpoofRequest never-list).
     static NSArray *mandatory;
     static dispatch_once_t once;
@@ -238,7 +238,7 @@ static void CLDRewriteParams(NSMutableDictionary *params) {
     for (NSString *k in mandatory) params[k] = cc;
 
     if (gMccMnc.length) params[@"mcc_mnc"] = gMccMnc;
-    // Only the CONTENT language (MargyT does not send one; ours is a soft ranking
+    // Only the CONTENT language (the reference does not send one; ours is a soft ranking
     // signal). `language` / `locale` also pick the server-side UI string pack:
     // overriding them switched TikTok's UI language and left untranslated keys on
     // screen ("accessibilityLabels_tux_icon_…" under comments).
@@ -278,7 +278,7 @@ static NSMutableDictionary *CLDPatchedParams(NSDictionary *params) {
 //    such a session, and profile videos/reposts/favourites plus IM streaks came back
 //    empty (owner, 0.31). Those endpoints never carried the patch — the contradiction
 //    itself was the problem.
-// So: patch consistently everywhere, never on auth/security/device. (MargyT ships the
+// So: patch consistently everywhere, never on auth/security/device. (the reference ships the
 // same shape: patch everything, clear the display flags.)
 static BOOL CLDSpoofRequest(id urlish) {
     NSString *u = [urlish isKindOfClass:NSURL.class] ? [(NSURL *)urlish absoluteString]
@@ -373,11 +373,11 @@ static void CLDInstallGeoGates(void) {
     }
 }
 
-// MARK: - PNS region headers + BDRegion (MargyT parity, 0.33)
+// MARK: - PNS region headers + BDRegion (the reference parity, 0.33)
 // Two region channels that do NOT flow through pickCommonParams:
 //  - PNSRegionSDK attaches rpc-persist-pns-region-* headers to outgoing ttNet requests;
 //  - BDRegion keeps TikTok's own cached "device region" dict and country getters.
-// MargyT hooks both (mgtHookModernRegion). The pyxis-policy headers MargyT also zeroes
+// the reference hooks both (mgtHookModernRegion). The pyxis-policy headers the reference also zeroes
 // are risk-control plumbing — deliberately NOT touched here (project red line: security
 // checks stay honest). Everything below is inert unless the spoof is active.
 static IMP gOrigPNSHeaders = NULL, gOrigPNSHeaderForKey = NULL, gOrigPNSHeadersForKeys = NULL;
@@ -457,7 +457,7 @@ static void CLDInstallChannelHooks(void) {
     CLDLog(@"region: PNS/BDRegion каналы установлены");
 }
 
-// MARK: - CTCarrier (SIM) — restored in 0.34, MargyT parity (mgtHookCarrier)
+// MARK: - CTCarrier (SIM) — restored in 0.34, the reference parity (mgtHookCarrier)
 // TikTok reads the SIM carrier into its cached common params at launch; spoofing the
 // getters makes TikTok's OWN built values carry the chosen country (consistent with the
 // request-level patch). Without a SIM installed CTCarrier objects don't exist and the
@@ -490,10 +490,10 @@ static void CLDInstallCarrierHook(void) {
     CLDLog(@"region: CTCarrier установлен (без SIM просто не сработает)");
 }
 
-// MARK: - NSTimeZone + NSLocale — restored in 0.35, MargyT parity (mgtHookTimeZone / mgtHookNSLocale)
+// MARK: - NSTimeZone + NSLocale — restored in 0.35, the reference parity (mgtHookTimeZone / mgtHookNSLocale)
 // TikTok builds its own region config at launch by reading the app time zone and locale —
 // those reads never reach pickCommonParams, so the request-level patch alone left them real.
-// MargyT spoofs both inside the app; the owner directed full MargyT parity (the earlier
+// the reference spoofs both inside the app; the owner directed full the reference parity (the earlier
 // "no tz/locale spoofing" stance is superseded). Known side effect: watch-history/chat
 // timestamps render in the chosen country's zone.
 static IMP gOrigSysTZ = NULL, gOrigLocalTZ = NULL, gOrigTZName = NULL;
@@ -678,15 +678,15 @@ static void CLDInstallModelRegionHooks(void) {
     CLDLog(@"region: поля региона моделей подменены (cross-border фикс)");
 }
 
-// MARK: - MargyT parity completion (0.39): common-params providers, install/upload
+// MARK: - the reference parity completion (0.39): common-params providers, install/upload
 // params, reachability, pyxis headers.
 // The decisive missing channel: AWENetworkCommonParamUtilites/NonSensitive  +commonParams
 // / -commonParams serve TikTok's CACHED common params to its own logic OUTSIDE the request
 // pipeline (pickCommonParams) — the cross-border policy could read the real region there.
-// MargyT rewrites all of them; we do now too. Reachability: ByteDance probes
+// the reference rewrites all of them; we do now too. Reachability: ByteDance probes
 // mon/frontier.tiktokv.com, which are throttled in RU, so TikTok cancels requests as
-// "No internet" — MargyT forces reachable; ported per the owner's full-parity direction.
-// pyxis-policy headers are zeroed like MargyT does (content-availability policy ack, not a
+// "No internet" — the reference forces reachable; ported per the owner's full-parity direction.
+// pyxis-policy headers are zeroed like the reference does (content-availability policy ack, not a
 // security check — same family as the geo-gates).
 static NSDictionary *cld_rewriteCopy(NSDictionary *res) {
     if (!CLDRegionActive() || ![res isKindOfClass:NSDictionary.class]) return res;
@@ -721,9 +721,9 @@ static BOOL cld_isReachable(id self, SEL _cmd) { return YES; }
 static BOOL cld_isNetConnected(id self, SEL _cmd) { return YES; }
 static NSInteger cld_reachStatus(id self, SEL _cmd) {
     NSInteger orig = gOrigReachStatus ? ((NSInteger (*)(id, SEL))gOrigReachStatus)(self, _cmd) : 2;
-    return orig == 0 ? 2 : orig;   // 0 = NotReachable → report WiFi (MargyT)
+    return orig == 0 ? 2 : orig;   // 0 = NotReachable → report WiFi (the reference)
 }
-static void CLDInstallMargyTParityHooks(void) {
+static void CLDInstallParityHooks(void) {
     // commonParams on both cached-params providers, class + instance
     NSArray *providers = @[ @"AWENetworkCommonParamUtilites", @"AWENetworkCommonParamNonSensitive" ];
     SEL sCommon = NSSelectorFromString(@"commonParams");
@@ -757,7 +757,7 @@ static void CLDInstallMargyTParityHooks(void) {
         if ([cls instancesRespondToSelector:sS]) CLDSwizzle(cls, sS, (IMP)cld_reachStatus, &gOrigReachStatus);
         if ([cls respondsToSelector:sS]) CLDSwizzleClassMethod(cls, sS, (IMP)cld_reachStatus, &gOrigReachStatus);
     }
-    CLDLog(@"region: commonParams/reachability каналы установлены (MargyT parity)");
+    CLDLog(@"region: commonParams/reachability каналы установлены (parity)");
 }
 
 // MARK: - Profile posts filter pipeline (0.36.2 diagnostics)
@@ -978,7 +978,7 @@ void CLDRegionInit(void) {
         CLDInstallCarrierHook();
         CLDInstallTZLocaleHooks();
         CLDInstallModelRegionHooks();
-        CLDInstallMargyTParityHooks();
+        CLDInstallParityHooks();
         // CLDInstallListDiagnostics intentionally omitted: diagnostic private selectors have unverified signatures.
         // CLDInstallPostsFilterDiagnostics intentionally omitted: diagnostic private selectors have unverified signatures.
     });
@@ -987,11 +987,11 @@ void CLDRegionInit(void) {
 // MARK: - CoreTelephony
 // The CTCarrier override was removed in 0.19 (TikTok read it into its cached common params,
 // so every request went out with the chosen country while profiles/DMs were meant to stay
-// real) and RESTORED in 0.34: the 0.32+ shape patches all requests anyway, and MargyT keeps
+// real) and RESTORED in 0.34: the 0.32+ shape patches all requests anyway, and the reference keeps
 // the carrier hook for exactly that consistency. Auth endpoints are protected by the
 // request-level never-list, not by leaving the carrier real.
 
 // The app-wide NSTimeZone override was removed in 0.19 (watch history "1–3 h ago" ordering
 // and chat dates moved into the spoofed zone) and RESTORED in 0.35 with NSLocale per the
-// owner's direction to match MargyT: TikTok reads both while building its own region config,
+// owner's direction to match the reference: TikTok reads both while building its own region config,
 // and those reads bypass pickCommonParams. The timestamps side effect is accepted (owner).

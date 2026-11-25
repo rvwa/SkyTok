@@ -115,6 +115,16 @@ static BOOL CLDInterceptShare(id ch, id completion) {
 }
 %end
 
+// 2.1.19 (owner: «видео скачиваются все равно с водяным знаком»): TikTok's second download tile («Скачать сейчас»,
+// TTKDownloadNowShareChannel, there since 47.8) went past the mod and saved TikTok's watermarked file.
+%hook TTKDownloadNowShareChannel
+- (void)shareWithCompletion:(id)completion {
+    BOOL mine = NO;
+    @try { mine = CLDInterceptShare(self, completion); } @catch (__unused NSException *e) {}
+    if (!mine) %orig;
+}
+%end
+
 #pragma mark - Story share panel: «Скачать»
 
 // A story's share panel has no download tile (report 0.19: rows «Отправить» / apps / «Жалоба»,

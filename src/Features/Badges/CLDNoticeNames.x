@@ -361,7 +361,7 @@ static id CLDFlagOverride(NSString *key) {
             os_unfair_lock_unlock(&gFlagsLock);
             id o = CLDFlagOverride(key);
             if (o) return o;
-            // 2.1.12 (MargyT's way): two of the mod's functions are TikTok's own, switched on through its experiments.
+            // 2.1.12 (the reference's way): two of the mod's functions are TikTok's own, switched on through its experiments.
             //  enable_self_repost — «Репост своих видео»: TikTok itself offers and makes the repost of your own video;
             //  profile_left_align — «Новый вид профиля»: TikTok's own left-aligned profile header (avatar on the left).
             if ([key isEqualToString:@"enable_self_repost"]) {

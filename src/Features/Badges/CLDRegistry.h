@@ -39,16 +39,16 @@ extern NSString * const CLDRegistryNamesChangedNotification;
 @property (nonatomic, copy) NSString *grantedBy;   // @handle of the granter, when known
 @property (nonatomic, strong) NSDate *grantedAt;   // nil for legacy grants
 @property (nonatomic, copy) NSString *imageURL;    // custom badge picture (https), nil → the symbol
-@property (nonatomic) BOOL hasTint;                // 0.98: the picture is painted with tintHex (MargyT «colour»)
+@property (nonatomic) BOOL hasTint;                // 0.98: the picture is painted with tintHex (the reference «colour»)
 @property (nonatomic) uint32_t tintHex;
-@property (nonatomic) BOOL external;               // 0.98: another mod's badge (MargyT) — never colours the nick
+@property (nonatomic) BOOL external;               // 0.98: another mod's badge (the reference) — never colours the nick
 @end
 
-// 0.98: badges another TikTok mod (MargyT, margy.narez.xyz) gives an account — read from its public list at
-// runtime, shown beside SkyTok's (CLDMargy.m). Nothing of MargyT is bundled.
-NSArray<CLDBadgeDef *> *CLDMargyDefs(NSString *uid);
-BOOL CLDMargyHas(NSString *uid);
-NSArray<NSNumber *> *CLDMargyGradient(NSString *uid);   // 2.1.7: MargyT's nick colours (RRGGBB numbers), nil if none
+// 0.98: badges another TikTok mod (the reference, margy.narez.xyz) gives an account — read from its public list at
+// runtime, shown beside SkyTok's (CLDPeerBadges.m). Nothing of the reference is bundled.
+NSArray<CLDBadgeDef *> *CLDPeerDefs(NSString *uid);
+BOOL CLDPeerHas(NSString *uid);
+NSArray<NSNumber *> *CLDPeerGradient(NSString *uid);   // 2.1.7: the reference's nick colours (RRGGBB numbers), nil if none
 
 @interface CLDUserStyle : NSObject
 @property (nonatomic, copy) NSArray<CLDBadgeDef *> *badges;   // the ones to draw, catalog order
@@ -57,7 +57,7 @@ NSArray<NSNumber *> *CLDMargyGradient(NSString *uid);   // 2.1.7: MargyT's nick 
 @property (nonatomic) uint32_t nickHex;
 @property (nonatomic) uint32_t nickHex2;      // second gradient stop
 @property (nonatomic) BOOL nickGradient;      // YES → horizontal nickHex→nickHex2 gradient
-@property (nonatomic, copy) NSArray<NSNumber *> *nickStops;   // 2.1.7: 3+ stops (MargyT), nickHex/nickHex2 = first/last
+@property (nonatomic, copy) NSArray<NSNumber *> *nickStops;   // 2.1.7: 3+ stops (the reference), nickHex/nickHex2 = first/last
 @property (nonatomic, copy) NSString *uid;
 @end
 

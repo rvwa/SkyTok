@@ -69,7 +69,7 @@ static void CLDGroupMask(UIView *v, CGFloat tl, CGFloat tr, CGFloat br, CGFloat 
     [CATransaction commit];
 }
 
-// 2.1.14 (owner: «новый вид чатов не работает, кнопки интерфейса должны быть как на фото»; the photo is MargyT's chat).
+// 2.1.14 (owner: «новый вид чатов не работает, кнопки интерфейса должны быть как на фото»; the photo is the reference's chat).
 // TikTok 47.8 draws its own round plate inside each header button (a view of the button's size, black at 50 %), over
 // the button's own background: the mod's colour was under it. Such plates are cleared (and given back when the look
 // goes) and the button wears the colour itself.
@@ -93,7 +93,7 @@ static void CLDChatLookApply(UIViewController *vc) {
     [t.accentBright getRed:&ar green:&ag blue:&ab alpha:&aa];
     CGFloat sv = dark ? 0.15 : 0.92, mixA = dark ? 0.32 : 0.24;
     UIColor *tonal = [UIColor colorWithRed:sv + (ar - sv) * mixA green:sv + (ag - sv) * mixA blue:sv + (ab - sv) * mixA alpha:0.97];
-    // MargyT's chat: the back button, the input and the round buttons by it on a neutral surface, call · menu in the accent
+    // the reference's chat: the back button, the input and the round buttons by it on a neutral surface, call · menu in the accent
     UIColor *plain = dark ? [UIColor colorWithWhite:0.16 alpha:0.96] : [UIColor colorWithWhite:0.93 alpha:0.97];
     // 2.1.6 (owner: «новый вид чатов делает обои в чатах чёрными, хотя должен менять только интерфейс»): the page itself
     // (and with it the chat's wallpaper) is left alone; only the input, the header's buttons and the bubbles change.
@@ -176,6 +176,36 @@ static void CLDChatLookApply(UIViewController *vc) {
         UIView *cv = ((UICollectionViewCell *)c).contentView;
         CLDRestyle(cv, plain, MIN(14, cv.bounds.size.height / 2));
         cv.layer.masksToBounds = YES;
+    }
+    // 2.1.19 (owner's photo 5: «когда в чате нет обоев, то всё норм, а когда есть, появляется такая полоса»): with a
+    // wallpaper TikTok leaves the strip under the input see-through, and the accent tint of TikTok's surfaces turned that
+    // strip into a full-width band of the accent. On a chat with a wallpaper the full-width plates the input sits in
+    // stay clear (their own colour comes back without a wallpaper).
+    {
+        BOOL wall = NO;
+        NSMutableArray<UIView *> *wq = [NSMutableArray arrayWithObject:root];
+        for (int k = 0; wq.count && k < 400 && !wall; k++) {
+            UIView *v = wq.firstObject; [wq removeObjectAtIndex:0];
+            if (v.hidden || v.alpha < 0.01) continue;
+            NSString *cn = NSStringFromClass(v.class);
+            if (([cn containsString:@"Wallpaper"] || [cn containsString:@"ChatBackground"]) && v.bounds.size.width >= W * 0.9) { wall = YES; break; }
+            if (!listCls || ![v isKindOfClass:listCls]) [wq addObjectsFromArray:v.subviews];
+        }
+        static const void *kStripKey = &kStripKey;
+        for (UIView *b = inputBox.superview; b && b != root; b = b.superview) {
+            CGRect bf = [b convertRect:b.bounds toView:root];
+            if (bf.size.width < W * 0.95 || CGRectGetMinY(bf) < H * 0.55) continue;
+            id saved = objc_getAssociatedObject(b, kStripKey);
+            if (wall) {
+                if (!saved) objc_setAssociatedObject(b, kStripKey, b.backgroundColor ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (b.backgroundColor && CGColorGetAlpha(b.backgroundColor.CGColor) > 0.01) b.backgroundColor = UIColor.clearColor;
+            } else if (saved) {
+                b.backgroundColor = saved == NSNull.null ? nil : saved;
+                objc_setAssociatedObject(b, kStripKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+        static int toldWall;
+        if (wall && toldWall++ < 2) CLDLog(@"chat look: wallpaper chat, strip under the input kept clear");
     }
     {   // once a minute at most: what the look found on this chat screen (the developer report)
         static CFTimeInterval said;

@@ -100,7 +100,7 @@ static BOOL CLDSameName(NSString *a, NSString *b) {
     return [y hasPrefix:x] && y.length - x.length <= 2;
 }
 
-// 2.1.7: MargyT's nicks with three to five colours — every stop evenly across the text, the last one held to the end,
+// 2.1.7: the reference's nicks with three to five colours — every stop evenly across the text, the last one held to the end,
 // with the same soft sheen as our two-colour paint (a lighter band where neighbouring colours meet is left out: with
 // many colours it would wash them out).
 static UIColor *CLDGradientStopsColor(CGSize size, NSArray<NSNumber *> *stops) {
@@ -268,11 +268,14 @@ static void CLDNickGlow(UIView *label, CLDUserStyle *style) {
     l.rasterizationScale = UIScreen.mainScreen.scale;
 }
 
-void CLDNickSheen(UIView *label, BOOL want);
+void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops);
 static void CLDApplyNickTo(UIView *label, CLDUserStyle *style) {
     if (![label isKindOfClass:UIView.class] || ![label respondsToSelector:@selector(setTextColor:)]) return;
     @try { CLDNickGlow(label, style); } @catch (__unused NSException *e) {}
-    @try { CLDNickSheen(label, style.hasNickColor && style.nickGradient); } @catch (__unused NSException *e) {}
+    // 2.1.19: the nickname's own colours flow (no white band); a two-colour nick flows between its two colours.
+    NSArray<NSNumber *> *flow = style.nickStops.count > 2 ? style.nickStops
+                              : @[@(style.nickHex), @(style.nickHex2 ?: style.nickHex)];
+    @try { CLDNickSheen(label, style.hasNickColor && style.nickGradient, flow); } @catch (__unused NSException *e) {}
     UIColor *orig = objc_getAssociatedObject(label, kOrigColorKey);
     objc_setAssociatedObject(label, kNickStyleKey, style.hasNickColor ? style : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(label, kNickSizeKey, [NSValue valueWithCGSize:label.bounds.size], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -921,26 +924,35 @@ static void CLDBadgeLayoutAuthorButton(UIView *button) {
 // more chip at the end of the profile's badge row — the row already makes room (or «+N») and a tap
 // opens the card: why, and who recommended. Only in the profile header.
 NSDictionary *CLDSocialRec(NSString *uid);
+BOOL CLDSocialRecIsBad(NSDictionary *rec);
 static CLDUserStyle *CLDStyleWithRec(CLDUserStyle *style, NSString *uid) {
-    // 2.1.4 (owner: «рекомендованный аккаунт — не бейджем, а только в профиле, капсулой»): CLDProfileCapsules.x.
-    if ((YES)) return style;
+    // 2.1.4 (owner: «рекомендованный аккаунт — не бейджем, а только в профиле, капсулой»): CLDRecPlaque.x.
+    // 2.1.19 (owner: «если у человека нету нового вида профиля, то плашка рекомендовано и не рекомендовано должна
+    // отображаться как бейдж»): without the new profile look it is a badge in the profile's badge row again.
+    if ([CLDSettings.shared boolForKey:@"feature.m3Profile"]) return style;
     NSDictionary *rec = uid ? CLDSocialRec(uid) : nil;
     if (!rec) return style;
+    BOOL bad = CLDSocialRecIsBad(rec);
     CLDBadgeDef *d = [CLDBadgeDef new];
-    d.bid = @"_rec";
-    d.title = CLDL(@"Рекомендуемый");
+    d.bid = bad ? @"_notrec" : @"_rec";
+    d.title = bad ? CLDL(@"Не рекомендуемый") : CLDL(@"Рекомендуемый");
     NSString *reason = [rec[@"reason"] isKindOfClass:NSString.class] ? [rec[@"reason"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
-    d.desc = reason.length ? [NSString stringWithFormat:CLDL(@"Администрация SkyTok отметила этот аккаунт как хороший. Причина: «%@»."), reason]
-                           : CLDL(@"Администрация SkyTok отметила этот аккаунт как хороший.");
-    d.symbol = @"checkmark.seal.fill";
-    d.c1 = 0x6F9FF4; d.c2 = 0x34D399;
+    if (bad)
+        d.desc = reason.length ? [NSString stringWithFormat:CLDL(@"Администрация SkyTok отметила этот аккаунт как плохой. Причина: «%@»."), reason]
+                               : CLDL(@"Администрация SkyTok отметила этот аккаунт как плохой.");
+    else
+        d.desc = reason.length ? [NSString stringWithFormat:CLDL(@"Администрация SkyTok отметила этот аккаунт как хороший. Причина: «%@»."), reason]
+                               : CLDL(@"Администрация SkyTok отметила этот аккаунт как хороший.");
+    d.symbol = bad ? @"minus.circle.fill" : @"checkmark.seal.fill";
+    if (bad) { d.c1 = 0xFF453A; d.c2 = 0xC81E1E; }
+    else { d.c1 = 0x6F9FF4; d.c2 = 0x34D399; }
     d.grantedBy = [rec[@"byName"] isKindOfClass:NSString.class] && [rec[@"byName"] length] ? rec[@"byName"] : nil;
     double at = [rec[@"at"] respondsToSelector:@selector(doubleValue)] ? [rec[@"at"] doubleValue] : 0;
     if (at > 1e9) d.grantedAt = [NSDate dateWithTimeIntervalSince1970:at];
     CLDUserStyle *s = [CLDUserStyle new];
     s.uid = uid;
     s.badges = [(style.badges ?: @[]) arrayByAddingObject:d];
-    s.badgeIDs = [(style.badgeIDs ?: @[]) arrayByAddingObject:@"_rec"];
+    s.badgeIDs = [(style.badgeIDs ?: @[]) arrayByAddingObject:d.bid];
     s.hasNickColor = style.hasNickColor;
     s.nickHex = style.nickHex;
     s.nickHex2 = style.nickHex2;
@@ -1411,7 +1423,7 @@ static void CLDSweepVisibleNames(void) {
             seen++;
             if (v.hidden || v.alpha < 0.01) continue;
             // 0.99: rows decorated by their own hooks (comments, the feed's author, chats) place badges on layout —
-            // a list that arrived later (MargyT, badges.json) shows once they lay out again.
+            // a list that arrived later (the reference, badges.json) shows once they lay out again.
             NSString *cn = NSStringFromClass(v.class);
             if ([cn containsString:@"CommentItemView"] || [cn containsString:@"CommentUsernameView"] || [cn containsString:@"AuthorUserNameButton"] ||
                 [cn isEqualToString:@"AWEPlayInteractionAuthorElement"] || [cn containsString:@"AWEIMMessageTitleView"] || [cn containsString:@"CommentPanelCell"])

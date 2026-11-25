@@ -68,6 +68,13 @@ NSString *CLDMoodName(NSInteger v);                 // CLDFeedButtons.x (0.98)
 void CLDMoodPick(UIViewController *from);
 void CLDMoodSearch(UIViewController *from);
 UIView *CLDMotionFXPreview(NSInteger kind);
+void CLDScreamerShowNow(void);
+BOOL CLDScreamerHasImage(void);
+BOOL CLDScreamerHasSound(void);
+void CLDScreamerSaveImage(UIImage *img);
+void CLDScreamerReset(void);
+void CLDScreamerPickSound(UIViewController *host, void (^done)(NSString *));
+UIImage *CLDScreamerPreviewImage(void);
 UIImage *CLDEmojiSystemPreview(void);
 BOOL CLDFontIsCBDT(NSData *font);
 NSData *CLDConvertCBDTToSbix(NSData *font);
@@ -308,6 +315,7 @@ static CGFloat CLDScreenCornerRadius(void) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    if (!self.page) [CLDTileGrid resetEditing];
     self.title = self.page ? @"" : CLDL(@"Настройки мода");   // a page has its own big title
     self.navigationController.view.backgroundColor = CLDTheme.shared.bg;   // no white strip under the list
     // 0.84: the user's own server entry changed (nick colour, frame…): the rows that show it redraw.
@@ -418,6 +426,14 @@ static CGFloat CLDScreenCornerRadius(void) {
     }
 }
 
+// 2.1.19 (owner: «когда зажимаешь в меню мода для изменения порядка разделов, и потом выходишь из меню, этот режим
+// остается включенным»): leaving the menu ends the tiles' editing; a menu opened anew starts without it.
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    if (_grid.editing) [_grid setEditing:NO animated:NO];
+    else if (!self.page && [CLDTileGrid editingNow]) [CLDTileGrid resetEditing];
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     if (_didAnimateEntrance) return;
@@ -431,6 +447,17 @@ static CGFloat CLDScreenCornerRadius(void) {
         } completion:nil];
     }];
     _animateRebuilds = YES;   // from here, value changes crossfade instead of snapping
+}
+
+// 2.1.19: the download quality choices (CLDDownloader reads the same keys).
+static NSArray<NSString *> *CLDDownloadChoices(NSString *key) {
+    if ([key isEqualToString:@"download.res"]) return @[CLDL(@"Максимальное"), @"1080p", @"720p", @"540p"];
+    if ([key isEqualToString:@"download.fps"]) return @[CLDL(@"Как в видео"), CLDL(@"60 кадров, если есть"), CLDL(@"30 кадров")];
+    return @[CLDL(@"Максимальный"), CLDL(@"Средний"), CLDL(@"Экономный")];
+}
+static NSString *CLDDownloadChoiceName(NSString *key, NSInteger i) {
+    NSArray *c = CLDDownloadChoices(key);
+    return c[(NSUInteger)MAX(0, MIN((NSInteger)c.count - 1, i))];
 }
 
 #pragma mark - Naming
@@ -1016,7 +1043,7 @@ static AVAudioPlayer *gMeow;
         @"feature.hideLive": CLDL(@"Прямые эфиры не попадают в ленту рекомендаций."),
         @"feature.hideAI": CLDL(@"Убирает из ленты видео, которые TikTok пометил как созданные ИИ."),
         @"comments.copyNoAt": CLDL(@"При копировании комментария берётся только его текст, без «@автор:» в начале."),
-        @"badges.margyt": CLDL(@"MargyT — другой мод TikTok (автор narezany). У кого есть его значки, тот увидит их и в SkyTok: в профиле и рядом с ником, после наших значков. Список и картинки мод берёт с сервера MargyT (margy.narez.xyz) раз в 10 минут; ник они не перекрашивают."),
+        @"badges.peer": CLDL(@"Значки другого мода TikTok. У кого они есть, тот увидит их и в SkyTok: в профиле и рядом с ником, после наших значков. Список и картинки мод берёт с сервера того мода раз в 10 минут; ник они не перекрашивают."),
         @"mood.feed": CLDL(@"Пока выбрано настроение (не «Обычный»), мод смотрит хэштеги и описание видео в ленте «Для вас» и пролистывает ролики, где нет слов этого настроения — в любых формах и на русском, украинском и английском (например, для «Грустного»: #грусть, #грустное, #sad, #тоска, #одиночество…). Если подходящих долго нет, мод предложит открыть страницу хэштега. Профили, поиск и страницы хэштегов не трогаются."),
         @"comments.repost": CLDL(@"TikTok включает репост комментариев не всем. Мод отвечает экспериментам TikTok «включено», и в меню долгого нажатия на комментарий появляется «Репост». Если окно репостов начнёт вылетать — выключи. Применяется после перезапуска."),
         @"feature.profileBanner": CLDL(@"Включает функцию TikTok «фон профиля»: «Изменить профиль» → фон. Баннер видят все. После перезапуска."),
@@ -1082,7 +1109,7 @@ static AVAudioPlayer *gMeow;
         CLDL(@"Аватар"):            @[@"person.crop.circle.fill", CLDL(@"форма, обводка, кольца")],
         CLDL(@"Иконка приложения"): @[@"app.badge.fill", CLDL(@"иконка на экране «Домой»")],
         CLDL(@"Шрифт"):             @[@"textformat", CLDL(@"семейство и размер")],
-        CLDL(@"Развлечения"):       @[@"sparkles", CLDL(@"конаты, невесомость, блюр")],
+        CLDL(@"смехуятинка🤝🤣🥶"): @[@"sparkles", CLDL(@"конаты, лаги, скримеры, аварийка")],
         CLDL(@"Скрытие интерфейса"): @[@"eye.slash.circle.fill", CLDL(@"Tako, вкладки сверху")],
         CLDL(@"Пожертвования"):      @[@"heart.fill", CLDL(@"поддержать создателя и разработчика")],
         CLDL(@"Мои бейджи"):        @[@"star.circle.fill", CLDL(@"бейджи и градиент ника")],
@@ -1199,7 +1226,7 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void);
 static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     // 2.1.5 (owner: «самое главное — сверху, менее востребованное — снизу»). The merged small sections (Мой ник, Анимация
     // печати, Иконка приложения, Регион, Скрытие интерфейса) are no longer tiles of their own.
-    return @[@"Функции", @"Оформление", @"Приватность", @"Огонёк", @"Мои бейджи", @"Аватар", @"Шрифт", @"Развлечения",
+    return @[@"Функции", @"Оформление", @"Приватность", @"Огонёк", @"Мои бейджи", @"Аватар", @"Шрифт", @"смехуятинка🤝🤣🥶",
              @"Пожертвования", @"Настройки мода"];
 }
 - (NSString *)tileKeyFor:(NSString *)section {
@@ -1264,6 +1291,15 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     self.search.enabled = !on;
 }
 - (void)endGridEditing { [_grid setEditing:NO animated:YES]; }
+
+- (void)pickDownloadChoice:(NSString *)key title:(NSString *)title {
+    __weak typeof(self) ws = self;
+    [CLDSheet showOptionsFrom:self title:title options:CLDDownloadChoices(key) swatches:nil
+                     selected:[CLDSettings.shared integerForKey:key] onPick:^(NSInteger i) {
+        [CLDSettings.shared setInteger:i forKey:key];
+        [ws rebuild];
+    }];
+}
 
 - (void)boardUp:(UIView *)tile {
     CLDPlankHost *host = [CLDPlankHost new];
@@ -1823,11 +1859,9 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                       tap:^{ [ws pickMyOrder]; }],
             [self linkRow:@"seal" title:CLDL(@"Мой кастомный бейдж") subtitle:CLDL(@"название, описание и картинка — видят все")
                       tap:^{ [ws editMyCustom]; }],
-            // 2.1.8: the server binds the account to one device; these move the binding to another one.
-            [self linkRow:@"key.horizontal" title:CLDL(@"Код для другого устройства") subtitle:CLDL(@"чтобы менять бейджи и с него")
-                      tap:^{ [ws showTransferCode]; }],
-            [self linkRow:@"arrow.down.to.line" title:CLDL(@"Ввести код с другого устройства") subtitle:CLDL(@"если аккаунт уже настроен на другом телефоне")
-                      tap:^{ [ws enterTransferCode]; }],
+            // 2.1.19 (owner: «убери задумку, что на каждом устройстве свой код для значков и т. д., сделай просто: если ты на
+            // аккаунте в TikTok, ты с ним что угодно делать можешь»): no device codes any more, the server takes the
+            // account's own writes from any device.
         ]]];
     }
     // 2.1.17 (owner: «раздел «Мои бейджи» раздели на две части: Мои, Получить. Мои — настраивать бейджи, которые у тебя уже
@@ -1867,9 +1901,11 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     [self addSection:CLDL(@"Оформление") rows:@[
         [self groupRow:CLDL(@"Язык")],
         [self valueRow:@"globe" title:CLDL(@"Язык") value:[self languageName] tap:^{
-            NSArray *codes = @[@"en", @"ru", @"uk", @"be"];
-            [CLDSheet showOptionsFrom:ws title:CLDL(@"Язык") options:@[@"English", @"Русский", @"Українська", @"Беларуская"] swatches:nil
-                             selected:(NSInteger)[codes indexOfObject:CLDLang()] onPick:^(NSInteger i) {
+            NSArray *codes = @[@"auto", @"en", @"ru", @"uk", @"be"];
+            NSString *cur = [CLDSettings.shared objectForKey:@"app.language"];
+            NSUInteger at = [cur isKindOfClass:NSString.class] ? [codes indexOfObject:cur] : NSNotFound;
+            [CLDSheet showOptionsFrom:ws title:CLDL(@"Язык") options:@[CLDL(@"Как в TikTok"), @"English", @"Русский", @"Українська", @"Беларуская"] swatches:nil
+                             selected:at == NSNotFound ? 0 : (NSInteger)at onPick:^(NSInteger i) {
                 [CLDSettings.shared setObject:codes[(NSUInteger)i] forKey:@"app.language"];
                 ws.title = ws.page ? [ws tileNameFor:ws.page] : CLDL(@"Настройки мода");
                 ws.search.placeholder = CLDL(@"Поиск функций");
@@ -1925,6 +1961,11 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                 [ws rebuild]; [ws applyChrome];
             }];
         }],
+        // 2.1.19 (owner: «если вырублен акцент к лайку — то и к этой анимации он должен быть вырублен»)
+        [self toggleRow:@"heart" title:CLDL(@"Лайк в цвет акцента") subtitle:CLDL(@"кнопка лайка и его анимации в тонах акцента") key:@"like.accent"],
+        // 2.1.19 (owner: «верни переключатель «цвет акцента на все фоны»»)
+        [self toggleRow:@"square.on.square" title:CLDL(@"Цвет акцента на все фоны")
+               subtitle:CLDL(@"фоны, плашки, кнопки и чипы TikTok в тонах акцента") key:@"feature.accentSurfaces"],
         [self groupRow:CLDL(@"Вид")],
         [self toggleRow:@"dock.rectangle" title:CLDL(@"Новый таббар")
                subtitle:CLDL(@"капсула Material 3, вкладка раскрывается с подписью · после перезапуска") key:@"feature.m3TabBar"],
@@ -1956,7 +1997,14 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     // Функции
     [self addSection:CLDL(@"Функции") rows:@[
         [self groupRow:CLDL(@"Видео")],
-        [self toggleRow:@"arrow.down.circle" title:CLDL(@"Загрузки") subtitle:CLDL(@"Поделиться → Скачать: видео или аудио") key:kFlagDownloads],
+        // 2.1.19 (owner: «в настройках скачивания видео без водяного знака можно выбрать битрейт, фпс, разрешение»).
+        [self fn:[self toggleRow:@"arrow.down.circle" title:CLDL(@"Загрузки") subtitle:CLDL(@"Поделиться → Скачать: видео или аудио") key:kFlagDownloads]
+             key:kFlagDownloads options:@[
+            [self groupRow:CLDL(@"Качество видео")],
+            [self valueRow:@"rectangle.expand.vertical" title:CLDL(@"Разрешение") value:CLDDownloadChoiceName(@"download.res", [CLDSettings.shared integerForKey:@"download.res"]) tap:^{ [ws pickDownloadChoice:@"download.res" title:CLDL(@"Разрешение")]; }],
+            [self valueRow:@"speedometer" title:CLDL(@"Частота кадров") value:CLDDownloadChoiceName(@"download.fps", [CLDSettings.shared integerForKey:@"download.fps"]) tap:^{ [ws pickDownloadChoice:@"download.fps" title:CLDL(@"Частота кадров")]; }],
+            [self valueRow:@"gauge.with.dots.needle.50percent" title:CLDL(@"Битрейт") value:CLDDownloadChoiceName(@"download.bitrate", [CLDSettings.shared integerForKey:@"download.bitrate"]) tap:^{ [ws pickDownloadChoice:@"download.bitrate" title:CLDL(@"Битрейт")]; }],
+        ]],
         [self toggleRow:@"rays" title:CLDL(@"Ambient-режим") subtitle:CLDL(@"чёрные поля вокруг видео светятся его цветами, как в YouTube") key:@"video.ambient"],
         // 2.1.6 (owner: «анти-HDR: HDR-видео показывается как обычное, без бешеной яркости»).
         [self toggleRow:@"sun.max.trianglebadge.exclamationmark" title:CLDL(@"Анти-HDR") subtitle:CLDL(@"HDR-видео как обычные, без слепящей яркости") key:@"video.antiHDR"],
@@ -2037,7 +2085,6 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self toggleRow:@"at" title:CLDL(@"Без упоминаний") subtitle:CLDL(@"в «Активности» не видно упоминаний") key:@"notices.hideMentions"],
         [self toggleRow:@"person.3" title:CLDL(@"Без групп") subtitle:CLDL(@"групповые чаты не показываются во «Входящих»") key:@"inbox.hideGroups"],
         [self toggleRow:@"clock" title:CLDL(@"Точное время сообщений") subtitle:CLDL(@"под каждым сообщением в чате время до секунды") key:@"chat.exactTime"],
-        [self toggleRow:@"chart.bar" title:CLDL(@"Статистика видео") subtitle:CLDL(@"кнопка рядом с «Поделиться»: просмотры, лайки, вовлечённость") key:@"video.stats"],
         // 0.104 (owner): «Автопролистывание» removed for now (CLDFeedButtons.x, kAutoScrollRemoved).
         [self groupRow:CLDL(@"Обложки")],
         [self fn:[self toggleRow:@"rectangle.roundedtop" title:CLDL(@"Обложки") subtitle:CLDL(@"обложки видео в профилях и списках") key:@"feature.roundCovers"]
@@ -2259,7 +2306,37 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     CLDRowView *fxPress = [self toggleRow:@"hand.tap" title:CLDL(@"Желейные кнопки") subtitle:CLDL(@"любая кнопка мягко пружинит, как желе") key:@"fx.press"];
     fxPress.preview = CLDMotionFXPreview(0);
 
-    [self addSection:CLDL(@"Развлечения") rows:@[
+    NSArray *screamOften = @[CLDL(@"Редко, раз в 15–40 мин"), CLDL(@"Иногда, раз в 4–12 мин"), CLDL(@"Часто, раз в 1–2 мин")];
+    NSInteger screamAt = MAX(0, MIN(2, [CLDSettings.shared integerForKey:@"screamer.often"]));
+    CLDRowView *screamToggle = [self toggleRow:@"exclamationmark.triangle.fill" title:CLDL(@"Скримеры")
+                                      subtitle:CLDL(@"в случайный момент на весь экран выскакивает коната с громким звуком") key:@"fun.screamer"];
+    screamToggle.preview = [CLDMiniPreview previewWithDraw:^(CGContextRef ctx, CGRect rect) {
+        UIImage *k = CLDScreamerPreviewImage();
+        CGContextSetFillColorWithColor(ctx, UIColor.blackColor.CGColor);
+        CGContextFillRect(ctx, rect);
+        if (!k.size.width) return;
+        CGFloat sc = MIN(rect.size.width / k.size.width, rect.size.height / k.size.height) * 0.9;
+        CGSize z = CGSizeMake(k.size.width * sc, k.size.height * sc);
+        [k drawInRect:CGRectMake(CGRectGetMidX(rect) - z.width / 2, CGRectGetMidY(rect) - z.height / 2, z.width, z.height)];
+    }];
+    CLDRowView *screamRow = [self fn:screamToggle key:@"fun.screamer" options:@[
+        [self groupRow:CLDL(@"Скримеры")],
+        [self valueRow:@"clock" title:CLDL(@"Как часто") value:screamOften[(NSUInteger)screamAt] tap:^{
+            [CLDSheet showOptionsFrom:ws title:CLDL(@"Как часто") options:screamOften swatches:nil selected:screamAt onPick:^(NSInteger i) {
+                [CLDSettings.shared setInteger:i forKey:@"screamer.often"];
+                [ws rebuild];
+            }];
+        }],
+        [self linkRow:@"play.circle" title:CLDL(@"Показать сейчас") subtitle:CLDL(@"предпросмотр: так он и выскочит") tap:^{ CLDScreamerShowNow(); }],
+        [self linkRow:@"photo" title:CLDL(@"Своя картинка") subtitle:CLDScreamerHasImage() ? CLDL(@"своя") : CLDL(@"коната")
+                  tap:^{ CLDPickPhoto(ws, ^(UIImage *img) { if (img) CLDScreamerSaveImage(img); [ws rebuild]; }); }],
+        [self linkRow:@"speaker.wave.3" title:CLDL(@"Свой звук") subtitle:CLDScreamerHasSound() ? CLDL(@"свой") : CLDL(@"звук конаты")
+                  tap:^{ CLDScreamerPickSound(ws, ^(__unused NSString *st) { [ws rebuild]; }); }],
+        [self linkRow:@"arrow.counterclockwise" title:CLDL(@"Вернуть конату") subtitle:CLDL(@"картинка и звук по умолчанию")
+                  tap:^{ CLDScreamerReset(); [ws rebuild]; }],
+    ]];
+
+    [self addSection:CLDL(@"смехуятинка🤝🤣🥶") rows:@[
         [self toggleRow:@"sparkles" title:CLDL(@"Невесомость") subtitle:CLDL(@"встряхни — интерфейс поплывёт, ещё раз — вернётся") key:@"fun.zeroG"],
         fxPress, pro, dots,
         [self valueRow:@"heart.fill" title:CLDL(@"Анимация лайка") value:[self nameIn:@[CLDL(@"Печенье"), CLDL(@"Летит в кнопку")] at:[CLDSettings.shared integerForKey:@"like.anim"]] tap:^{
@@ -2275,6 +2352,11 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self linkRow:@"slider.horizontal.3" title:CLDL(@"Настройки конат") subtitle:CLDL(@"сколько, где ходят, касания, размер, звук, картинка")
                   tap:^{ CLDKonataShowSettings(ws); }],
         [self toggleRow:@"wind" title:CLDL(@"Моушен блюр") subtitle:CLDL(@"размытие в движении при быстрой прокрутке") key:@"fun.motionBlur"],
+        // 2.1.19 (owner: «добавь такие функции как: Лаги … которые работают только в разделе рекомендации; «скримеры» — в
+        // рандомное время на весь экран резко вылазит коната с громким звуком … можно настроить, как часто … предпросмотр,
+        // можно поставить свою фотку / звук»).
+        [self toggleRow:@"tortoise" title:CLDL(@"Лаги") subtitle:CLDL(@"бешеные лаги, только в «Рекомендациях»") key:@"fun.lags"],
+        screamRow,
     ]];
 
     CLDRowView *donNote = [[CLDRowView alloc] initWithSymbol:@"seal.fill"
@@ -2291,9 +2373,6 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                   tap:^{ [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://yoomoney.ru/to/4100118196133693"] options:@{} completionHandler:nil]; }],
         [self linkRow:@"hammer.fill" title:CLDL(@"scrt — разработчик") subtitle:CLDL(@"нажми, чтобы поддержать")
                   tap:^{ [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://pay.cloudtips.ru/p/1f4e54c0"] options:@{} completionHandler:nil]; }],
-        // 0.90 (owner): the project's manager.
-        [self linkRow:@"person.crop.circle.badge.checkmark" title:CLDL(@"vitya — менеджер") subtitle:CLDL(@"нажми, чтобы поддержать")
-                  tap:^{ [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://pay.cloudtips.ru/p/450b8509"] options:@{} completionHandler:nil]; }],
         [self groupRow:CLDL(@"Бейдж саппорта")],
         donNote,
     ]];
@@ -2516,32 +2595,15 @@ static NSString *CLDFold(NSString *s) {
     self.search.layer.borderWidth = t.design == CLDDesignMaterial ? 0 : 1;
     self.search.layer.borderColor = t.hairline.CGColor;
     self.search.font = [t bodyFontOfSize:16 weight:UIFontWeightRegular];
-    // 2.1.4 (photo 6): a full pill «Поиск по настройкам» with a «Найти» pill inside on the right.
+    // 2.1.19 (owner: «в настройках мода в поиске убери кнопку «найти»»): a plain pill, the search runs as you type.
     self.search.layer.cornerRadius = 24;
     self.search.layer.cornerCurve = kCACornerCurveContinuous;
     self.search.clipsToBounds = YES;
     self.search.attributedPlaceholder = [[NSAttributedString alloc] initWithString:CLDL(@"Поиск по настройкам")
         attributes:@{NSForegroundColorAttributeName: t.textMuted}];
-    if (![self.search.rightView isKindOfClass:UIView.class] || self.search.rightView.tag != 4242) {
-        UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 84, 48)];
-        wrap.tag = 4242;
-        UIButton *find = [UIButton buttonWithType:UIButtonTypeSystem];
-        find.frame = CGRectMake(4, 6, 74, 36);
-        [find setTitle:CLDL(@"Найти") forState:UIControlStateNormal];
-        find.titleLabel.font = [t bodyFontOfSize:15 weight:UIFontWeightSemibold];
-        find.layer.cornerRadius = 18;
-        find.layer.cornerCurve = kCACornerCurveContinuous;
-        [find addTarget:self action:@selector(searchDone) forControlEvents:UIControlEventTouchUpInside];
-        [wrap addSubview:find];
-        self.search.rightView = wrap;
-        self.search.rightViewMode = UITextFieldViewModeAlways;
-        self.search.clearButtonMode = UITextFieldViewModeNever;
-    }
-    UIButton *findBtn = self.search.rightView.subviews.firstObject;
-    if ([findBtn isKindOfClass:UIButton.class]) {
-        findBtn.backgroundColor = [t.accentBright colorWithAlphaComponent:0.22];
-        [findBtn setTitleColor:t.textPrimary forState:UIControlStateNormal];
-    }
+    if (self.search.rightView.tag == 4242) self.search.rightView = nil;
+    self.search.rightViewMode = UITextFieldViewModeNever;
+    self.search.clearButtonMode = UITextFieldViewModeWhileEditing;
     self.search.leftView.tintColor = t.textMuted;
 }
 
@@ -3291,7 +3353,10 @@ NSString *CLDUIDump(void) {
 
 - (NSString *)languageName {
     NSDictionary *n = @{@"en": @"English", @"ru": @"Русский", @"uk": @"Українська", @"be": @"Беларуская"};
-    return n[CLDLang()] ?: @"English";
+    NSString *set = [CLDSettings.shared objectForKey:@"app.language"];
+    NSString *name = n[CLDLang()] ?: @"English";
+    if (![set isKindOfClass:NSString.class] || !n[set]) return [NSString stringWithFormat:@"%@ · %@", CLDL(@"как в TikTok"), name];
+    return name;
 }
 
 // «Офлайн-видео» убрано из меню (0.54) — выбор теперь в самом экране TikTok «Видео офлайн»

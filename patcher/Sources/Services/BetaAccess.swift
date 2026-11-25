@@ -124,11 +124,44 @@ enum BetaAccess {
     }
 
     static func promote(tag: String, edit: PromoteEdit? = nil, _ token: String) async throws {
+        _ = try await raw("admin/promote", method: "POST", body: body(tag: tag, edit: edit), token: token)
+    }
+
+    private static func body(tag: String, edit: PromoteEdit?) -> [String: Any] {
         var body: [String: Any] = ["tag": tag]
         if let v = edit?.version, !v.isEmpty { body["version"] = v }
         if let n = edit?.name, !n.isEmpty { body["name"] = n }
         if let notes = edit?.notes, !notes.isEmpty { body["notes"] = notes }
-        _ = try await raw("admin/promote", method: "POST", body: body, token: token)
+        return body
+    }
+
+    /// 1.2.5 (owner: «откладывать обновления, по таймеру, на дату»): the server promotes the beta itself at `at`.
+    struct ScheduleEntry: Decodable, Identifiable, Equatable {
+        let id: String
+        let tag: String
+        let at: String
+        var date: Date? { ISO8601DateFormatter().date(from: at) }
+    }
+    struct ScheduleLogEntry: Decodable, Equatable {
+        let at: String
+        let tag: String
+        let ok: Bool
+        let result: String?
+    }
+    struct Schedule: Decodable { let schedule: [ScheduleEntry]; let log: [ScheduleLogEntry]? }
+
+    static func schedule(tag: String, at: Date, edit: PromoteEdit?, _ token: String) async throws {
+        var b = body(tag: tag, edit: edit)
+        b["at"] = ISO8601DateFormatter().string(from: at)
+        _ = try await raw("admin/schedule", method: "POST", body: b, token: token)
+    }
+
+    static func schedule(_ token: String) async throws -> Schedule {
+        try await call("admin/schedule", token: token)
+    }
+
+    static func cancelSchedule(id: String, _ token: String) async throws {
+        _ = try await raw("admin/schedule/cancel", method: "POST", body: ["id": id], token: token)
     }
 
     /// One line of the deactivation journal (who, when, which version, what).

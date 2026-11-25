@@ -4,6 +4,7 @@
 #import "CLDLoc.h"
 #import "Claudetok.h"
 #import "CLDLogger.h"
+#import "CLDSettings.h"
 #import "CLDDownloadHUD.h"
 #import "CLDPickerHost.h"
 #import <Photos/Photos.h>
@@ -73,24 +74,66 @@
 // Every clean URL of the post, best first: the stream qualities by bitrate, then TikTok's download / h264 / play
 // files. 2.1.1 (owner: «видео иногда скачивается без аудиодорожки»): some stream qualities are picture-only —
 // the download that turns out to have no sound is replaced by the next URL.
+// 2.1.19 (owner: «можно выбрать битрейт, фпс, разрешение»): the stream qualities are ranked by the choices in the menu
+// (download.res: 0 max · 1 1080p · 2 720p · 3 540p; download.fps: 0 as is · 1 60 if there · 2 30; download.bitrate:
+// 0 max · 1 middle · 2 economy). A quality above the chosen height goes to the end, never away: a post that has only
+// a bigger one still downloads. The height comes from TikTok's gear name («normal_1080_0», «adapt_540_1»).
+static NSInteger CLDGearHeight(NSString *gear) {
+    if (![gear isKindOfClass:NSString.class]) return 0;
+    NSInteger best = 0;
+    for (NSString *part in [gear componentsSeparatedByCharactersInSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet]) {
+        NSInteger v = part.integerValue;
+        if (v >= 240 && v <= 4320) best = MAX(best, v);
+    }
+    return best;
+}
 + (NSArray<NSString *> *)videoURLCandidatesForAweme:(AWEAwemeModel *)aweme {
     NSMutableOrderedSet<NSString *> *out = [NSMutableOrderedSet orderedSet];
+    NSInteger res = [CLDSettings.shared integerForKey:@"download.res"], fpsPick = [CLDSettings.shared integerForKey:@"download.fps"];
+    NSInteger rate = [CLDSettings.shared integerForKey:@"download.bitrate"];
+    NSInteger cap = res == 1 ? 1080 : res == 2 ? 720 : res == 3 ? 540 : 0;
     @try {
         AWEVideoModel *v = aweme.video;
-        NSMutableArray *rated = [NSMutableArray array];
+        NSMutableArray<NSDictionary *> *rated = [NSMutableArray array];
         @try {
-            NSArray *models = [(id)v valueForKey:@"bitrateModels"];
+            NSArray *models = [v respondsToSelector:NSSelectorFromString(@"bitrateModels")] ? [(id)v valueForKey:@"bitrateModels"] : nil;
             for (id m in [models isKindOfClass:NSArray.class] ? models : @[]) {
                 NSArray *list = [[m valueForKey:@"playAddr"] valueForKey:@"URLList"];
                 if (![list isKindOfClass:NSArray.class]) continue;
+                NSString *gear = [m respondsToSelector:NSSelectorFromString(@"gearName")] ? [m valueForKey:@"gearName"] : nil;
+                NSInteger fps = [m respondsToSelector:NSSelectorFromString(@"fps")] ? [[m valueForKey:@"fps"] integerValue] : 0;
                 for (id u in list) if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"]) {
-                    [rated addObject:@[@([[m valueForKey:@"bitrate"] doubleValue]), u]];
+                    [rated addObject:@{ @"r": @([[m valueForKey:@"bitrate"] doubleValue]), @"u": u, @"h": @(CLDGearHeight(gear)), @"f": @(fps) }];
                     break;
                 }
             }
         } @catch (__unused NSException *e) {}
-        [rated sortUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) { return [b[0] compare:a[0]]; }];
-        for (NSArray *r in rated) [out addObject:r[1]];
+        // the middle bitrate: the one closest to the median of the qualities that pass the height
+        NSMutableArray<NSNumber *> *rates = [NSMutableArray array];
+        for (NSDictionary *q in rated) if (!cap || ![q[@"h"] integerValue] || [q[@"h"] integerValue] <= cap) [rates addObject:q[@"r"]];
+        [rates sortUsingSelector:@selector(compare:)];
+        double median = rates.count ? rates[rates.count / 2].doubleValue : 0;
+        [rated sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            NSInteger ha = [a[@"h"] integerValue], hb = [b[@"h"] integerValue];
+            BOOL fitA = !cap || !ha || ha <= cap, fitB = !cap || !hb || hb <= cap;
+            if (fitA != fitB) return fitA ? NSOrderedAscending : NSOrderedDescending;
+            if (fpsPick) {
+                NSInteger fa = [a[@"f"] integerValue], fb = [b[@"f"] integerValue];
+                BOOL okA = fpsPick == 1 ? fa >= 50 : (fa > 0 && fa <= 31), okB = fpsPick == 1 ? fb >= 50 : (fb > 0 && fb <= 31);
+                if (okA != okB) return okA ? NSOrderedAscending : NSOrderedDescending;
+            }
+            if (cap && ha != hb && fitA && fitB) return ha > hb ? NSOrderedAscending : NSOrderedDescending;   // the largest that fits
+            double ra = [a[@"r"] doubleValue], rb = [b[@"r"] doubleValue];
+            if (rate == 2) return [@(ra) compare:@(rb)];
+            if (rate == 1) return [@(fabs(ra - median)) compare:@(fabs(rb - median))];
+            return [@(rb) compare:@(ra)];
+        }];
+        for (NSDictionary *r in rated) [out addObject:r[@"u"]];
+        if (rated.count) {
+            NSDictionary *f = rated.firstObject;
+            CLDLog(@"download: picked %ldp %ld fps %.0f kbps (res %ld fps %ld rate %ld)", (long)[f[@"h"] integerValue], (long)[f[@"f"] integerValue],
+                   [f[@"r"] doubleValue] / 1000, (long)res, (long)fpsPick, (long)rate);
+        }
         for (AWEURLModel *m in @[ v.downloadNoWatermarkURL ?: (id)NSNull.null, v.h264URL ?: (id)NSNull.null, v.playURL ?: (id)NSNull.null ]) {
             if ([m isKindOfClass:NSNull.class]) continue;
             for (NSString *u in m.URLList) if ([u hasPrefix:@"http"]) { [out addObject:u]; break; }
@@ -164,11 +207,22 @@
         if (![photos isKindOfClass:NSArray.class]) return nil;
         for (id p in photos) {
             NSMutableArray *urls = [NSMutableArray array];
-            for (NSString *key in @[@"originPhotoURL", @"thumbnailPhotoURL"]) {
+            // 2.1.19 (owner: «иногда у людей не скачиваются фотки»): when the original picture's links fail, TikTok's own
+            // ranked copies of the same clean picture (photoRankedURLModels, 47.x) come next, the thumbnail last.
+            NSMutableArray *models = [NSMutableArray array];
+            for (NSString *key in @[@"originPhotoURL", @"photoRankedURLModels", @"thumbnailPhotoURL"]) {
                 id m = nil;
+                if (![p respondsToSelector:NSSelectorFromString(key)]) continue;
                 @try { m = [p valueForKey:key]; } @catch (__unused NSException *e) {}
+                if ([m isKindOfClass:NSArray.class]) [models addObjectsFromArray:[(NSArray *)m subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)4, [(NSArray *)m count]))]];
+                else if (m) [models addObject:m];
+            }
+            for (id m in models) {
                 id list = nil;
-                @try { list = [m valueForKey:@"originURLList"] ?: [m valueForKey:@"URLList"]; } @catch (__unused NSException *e) {}
+                @try {
+                    if ([m respondsToSelector:NSSelectorFromString(@"originURLList")]) list = [m valueForKey:@"originURLList"];
+                    if (![list isKindOfClass:NSArray.class] || ![(NSArray *)list count]) list = [m respondsToSelector:NSSelectorFromString(@"URLList")] ? [m valueForKey:@"URLList"] : nil;
+                } @catch (__unused NSException *e) {}
                 for (id u in [list isKindOfClass:NSArray.class] ? list : @[])
                     if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"] && ![urls containsObject:u]) [urls addObject:u];
             }

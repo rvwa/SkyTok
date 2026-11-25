@@ -161,6 +161,21 @@ struct BetaView: View {
                     }
                 }
             }
+            if isAdmin, let e = model.scheduled(r) {
+                HStack(spacing: 8) {
+                    Label(T("Выйдет в открытый доступ %@", e.date.map(Format.dateTime) ?? e.at), systemImage: "calendar.badge.clock")
+                        .font(Font2.rounded(12, .medium)).foregroundColor(Palette.sky)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button(T("Отменить")) { Task { await model.cancelSchedule(e) } }
+                        .buttonStyle(SecondaryButtonStyle(tint: Palette.muted))
+                }
+            }
+            if isAdmin, let last = model.scheduleLog.first(where: { $0.tag == r.tagName }), !last.ok {
+                Label(T("Отложенный выпуск не прошёл: %@", last.result ?? "?"), systemImage: "exclamationmark.triangle")
+                    .font(Font2.rounded(12)).foregroundColor(Palette.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if isAdmin { switchButton(r.statusVersion) }
         }
         .padding(12)

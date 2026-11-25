@@ -12,8 +12,8 @@ static BOOL gEditing = NO;
 // tile gets its own large corners (it is lifted out of the block) and the size button is back: small / medium / wide.
 static const CGFloat kGap = 3;
 // 2.1.8 (owner: «если режим Liquid Glass, разделы должны быть более скруглёнными»): glass gets rounder blocks.
-#define kOuterR (CLDTheme.shared.design == CLDDesignGlass ? 34.0 : 26.0)
-#define kInnerR (CLDTheme.shared.design == CLDDesignGlass ? 16.0 : 7.0)
+#define kOuterR (CLDTheme.shared.design == CLDDesignGlass ? 40.0 : 26.0)   // 2.1.19: rounder on glass
+#define kInnerR (CLDTheme.shared.design == CLDDesignGlass ? 24.0 : 7.0)
 
 static NSInteger CLDUnits(NSInteger size) { return size == 0 ? 2 : size == 2 ? 6 : 3; }
 static CGFloat CLDTileH(NSInteger size) { return size == 0 ? 100 : size == 2 ? 78 : 124; }
@@ -48,6 +48,7 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
 }
 
 + (BOOL)editingNow { return gEditing; }
++ (void)resetEditing { gEditing = NO; }
 
 + (NSArray<NSString *> *)orderedKeys:(NSArray<NSString *> *)keys {
     NSArray *saved = [CLDSettings.shared objectForKey:kOrderKey];

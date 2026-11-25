@@ -54,6 +54,8 @@ struct GHRelease: Decodable, Identifiable, Hashable {
     let displayVersion: String?
     let updateName: String?
     let modVersion: String?
+    /// 1.2.5: CLD_BUILD of the mod package ("mod_build"): updates are compared by it, not by the shown number.
+    let modBuild: Int?
     /// 1.2.0: the changelog in other languages {"en": …, "uk": …, "be": …}; `body` stays Russian.
     let notesI18n: [String: String]?
 

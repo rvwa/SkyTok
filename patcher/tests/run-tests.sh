@@ -102,13 +102,18 @@ check "patched IPA: own bundle id" 'grep -q "^info rc=0 bundle=com.example.skyto
 check "not a zip -> rc=-1" '! "$W/patch-test" --info "$W/log2b" | grep -q "rc=0"'
 
 echo "== case 2c: export with widgets and share extension kept (ad-hoc)"
-KEEP_EXT=1 ZIP_LEVEL=0 DISPLAY_VERSION=2.3.0 UPDATE_NAME="Epic Style Update" "$W/patch-test" "$IPA" "$W/mod" "$W/out3.ipa" "$W/work" - Skytok - | tee "$W/log2d" | grep -v '^\[stage\]'
+TICKET=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+KEEP_EXT=1 ZIP_LEVEL=0 DISPLAY_VERSION=2.3.0 UPDATE_NAME="Epic Style Update" BETA_TICKET=$TICKET "$W/patch-test" "$IPA" "$W/mod" "$W/out3.ipa" "$W/work" - Skytok - | tee "$W/log2d" | grep -v '^\[stage\]'
 check "patch succeeded" 'grep -q "^OK" "$W/log2d"'
 check "unpacked app only renamed, deleted in background (no wait at 100%)" 'grep -q "^\[cleanup\] renamed" "$W/log2d"'
 check "after 100%: entries, zip closed, app moved aside reported in order" '[ "$(grep -o "^\[progress\] [456] " "$W/log2d" | tr -d "\n")" = "[progress] 4 [progress] 5 [progress] 6 " ]'
 inspect "$W/out3.ipa"
 check "Info.plist SkyTokDisplayVersion = 2.3.0 (release version set by the owner)" '[ "$(INFO SkyTokDisplayVersion)" = 2.3.0 ]'
 check "Info.plist SkyTokUpdateName = Epic Style Update" '[ "$(INFO SkyTokUpdateName)" = "Epic Style Update" ]'
+check "Info.plist SkyTokBetaTicket = token hash (beta build)" '[ "$(INFO SkyTokBetaTicket)" = "$TICKET" ]'
+inspect "$W/out1.ipa"
+check "no SkyTokBetaTicket in a build without one" '[ -z "$(INFO SkyTokBetaTicket)" ]'
+inspect "$W/out3.ipa"
 # 1.2.0 (owner's Dopamine crash: MusicallyCore «code signature invalid»): like ldid -e/-S, a binary without its own
 # entitlements gets none in the ad-hoc signature (and no ALLOW_UNSIGNED); the app keeps its own.
 ENTS() { python3 -I "$HERE/cs_ents.py" "$1"; }
