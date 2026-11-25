@@ -1,4 +1,5 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+#import "CLDInfoCard.h"
 #import "CLDBadgeView.h"
 #import "CLDLoc.h"
 #import "CLDRegistry.h"
@@ -540,9 +541,42 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
         for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) win = w;
     }
     if (!win) return;
-    CLDBadgeCardView *v = [[CLDBadgeCardView alloc] initWithDefs:defs index:MIN(index, defs.count - 1) frame:win.bounds];
-    [win addSubview:v];
-    [v present];
+    // 2.1.17 (owner: «переделай плашки при нажатии на бейджи, сделай более MD3 и не слопно»): the badge in the shared
+    // Material 3 info card — its own picture (a glyph in its gradient), its name, what it is for, when it was given.
+    CLDBadgeDef *d = defs.firstObject;
+    UIImageView *probe = [UIImageView new];
+    CLDSetGlyph(probe, d);
+    UIImage *pic = probe.image;
+    if (pic && probe.tag != 2) {   // a glyph: drawn in the badge's own gradient
+        UIColor *c1 = [CLDTheme colorFromHex:d.c1], *c2 = [CLDTheme colorFromHex:d.c2];
+        CGSize sz = CGSizeMake(48, 48);
+        pic = [[[UIGraphicsImageRenderer alloc] initWithSize:sz] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            CGContextRef c = ctx.CGContext;
+            UIImage *m = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            CGRect r = CGRectMake(0, 0, sz.width, sz.height);
+            CGContextSaveGState(c);
+            CGContextTranslateCTM(c, 0, sz.height); CGContextScaleCTM(c, 1, -1);
+            CGContextClipToMask(c, r, m.CGImage);
+            CGContextScaleCTM(c, 1, -1); CGContextTranslateCTM(c, 0, -sz.height);
+            CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+            CGGradientRef g = CGGradientCreateWithColors(cs, (__bridge CFArrayRef)@[(id)c1.CGColor, (id)c2.CGColor], NULL);
+            CGContextDrawLinearGradient(c, g, CGPointZero, CGPointMake(sz.width, sz.height), 0);
+            CGGradientRelease(g); CGColorSpaceRelease(cs);
+            CGContextRestoreGState(c);
+        }];
+        pic = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    } else pic = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    NSMutableArray *meta = [NSMutableArray array];
+    if (d.grantedAt) {
+        NSDateFormatter *f = [NSDateFormatter new];
+        f.locale = [NSLocale localeWithLocaleIdentifier:@"ru_RU"];
+        f.dateFormat = @"d MMMM yyyy";
+        [meta addObject:[CLDL(@"Выдан: ") stringByAppendingString:[f stringFromDate:d.grantedAt]]];
+    } else if (d.external) [meta addObject:CLDL(@"Значок другого мода")];
+    if ([d.bid isEqualToString:@"supporter"]) [meta addObject:CLDL(@"Вместе с ним — рамка «Ангельское свечение».")];
+    [CLDInfoCard showWithIcon:pic tint:[CLDTheme colorFromHex:d.c1] title:d.title
+                         body:d.desc.length ? d.desc : CLDL(@"Кастомный бейдж SkyTok.") details:meta];
+    (void)win;
 }
 
 @end

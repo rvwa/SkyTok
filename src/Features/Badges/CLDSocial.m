@@ -251,11 +251,18 @@ void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *ms
 }
 
 // Admin: recommend `uid` (reason may be empty) or take it back.
+// 2.1.17 (owner: «помимо «рекомендовано» добавь «не рекомендовано», тоже через админку, противоположность»): the same
+// record with kind «bad» — an account is recommended or not recommended, never both.
+void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, void (^done)(BOOL ok, NSString *msg));
 void CLDSocialSetRec(NSString *uid, BOOL on, NSString *reason, void (^done)(BOOL ok, NSString *msg)) {
+    CLDSocialSetRecKind(uid, on, reason, NO, done);
+}
+BOOL CLDSocialRecIsBad(NSDictionary *rec) { return [rec isKindOfClass:NSDictionary.class] && [rec[@"kind"] isEqual:@"bad"]; }
+void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, void (^done)(BOOL ok, NSString *msg)) {
     NSString *token = [CLDSettings.shared objectForKey:@"badges.ghToken"];
     if (![token isKindOfClass:NSString.class] || !token.length) { if (done) done(NO, @"no token"); return; }
     NSDictionary *body = on ? @{@"reason": reason ?: @"", @"byName": [CLDRegistry.shared currentUsername] ?: @"",
-                                @"by": [CLDRegistry.shared currentUID] ?: @""} : nil;
+                                @"by": [CLDRegistry.shared currentUID] ?: @"", @"kind": bad ? @"bad" : @"good"} : nil;
     CLDSend(on ? @"PUT" : @"DELETE", [@"/rec/" stringByAppendingString:uid], body, token, ^(BOOL ok, NSString *msg) {
         if (ok) {
             NSMutableDictionary *e = [body mutableCopy];

@@ -235,6 +235,8 @@ async function rec(request, env, uid) {
       byName: String(body.byName || "").slice(0, 40),
       by: String(body.by || "").replace(/\D/g, "").slice(0, 30),
       reason: String(body.reason || "").slice(0, 140),
+      // 2.1.17 (owner: «помимо «рекомендовано» добавь «не рекомендовано», противоположность»): the record's kind
+      kind: body.kind === "bad" ? "bad" : "good",
       at: Math.floor(Date.now() / 1000),
     };
   }

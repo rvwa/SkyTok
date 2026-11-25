@@ -319,20 +319,24 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
 
 // 2.1.4 (owner: «рамки выдаются только через Telegram-бота и админ-панель»): the frame an account was given —
 // the entry's "frame" in badges.json ("rays" for now); nil = none. "frameAt" / "frameBy" say when / who.
+// 2.1.17 (owner: «убери возможность отдельно выдавать рамку «Ангельское свечение», она идёт в комплект бейджу
+// Саппортера»): the frame is the Supporter badge's — an account wears it exactly when it has that badge.
 - (NSString *)frameIDForUID:(NSString *)uid {
-    NSDictionary *e = [self entryForUID:uid handle:nil];
-    id f = e[@"frame"];
-    return [f isKindOfClass:NSString.class] && [f length] ? f : nil;
+    if (!uid.length) return nil;
+    return [[self badgesForUID:uid] containsObject:@"supporter"] ? @"rays" : nil;
 }
 - (BOOL)anyFrames {
     for (NSDictionary *m in @[self.sharedMap ?: @{}, self.localMap ?: @{}])
-        for (id e in m.allValues) if ([e isKindOfClass:NSDictionary.class] && [e[@"frame"] isKindOfClass:NSString.class]) return YES;
+        for (id e in m.allValues) {
+            id b = [e isKindOfClass:NSDictionary.class] ? e[@"badges"] : nil;
+            if ([b isKindOfClass:NSArray.class] && [b containsObject:@"supporter"]) return YES;
+        }
     return NO;
 }
 - (NSDictionary *)frameInfoForUID:(NSString *)uid {
     NSDictionary *e = [self entryForUID:uid handle:nil];
-    if (![e[@"frame"] isKindOfClass:NSString.class]) return nil;
-    NSMutableDictionary *o = [NSMutableDictionary dictionaryWithObject:e[@"frame"] forKey:@"frame"];
+    if (![self frameIDForUID:uid]) return nil;
+    NSMutableDictionary *o = [NSMutableDictionary dictionaryWithObject:@"rays" forKey:@"frame"];
     if ([e[@"frameAt"] respondsToSelector:@selector(doubleValue)]) o[@"at"] = e[@"frameAt"];
     if ([e[@"frameBy"] isKindOfClass:NSString.class]) o[@"by"] = e[@"frameBy"];
     return o;

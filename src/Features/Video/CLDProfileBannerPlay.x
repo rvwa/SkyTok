@@ -5,6 +5,7 @@
 // in the component's `mediaPlayerVC`. Whenever the component updates or its player's load state changes, TikTok's
 // own «play when ready» flag is raised and the player is started — muted, as a banner should be. Leaving the
 // profile / the app pauses it through TikTok's own handlers (handleAppWillResignActive, componentUnmount).
+#import "CLDSafeKV.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -120,6 +121,40 @@ static const void *kBannerCompKey = &kBannerCompKey;   // on TikTok's banner vie
 + (instancetype)boxWith:(id)comp { CLDBannerCompBox *b = [self new]; b.comp = comp; return b; }
 @end
 
+// 2.1.17 (owner: «видео-баннеры анимируются в профиле без нажатия на них, сразу после захода в профиль»): in TikTok 47.8
+// the banner's video info often carries only the post's id (awemeId) and no post (awemeInfo) — TikTok loads the post
+// when the banner is tapped, and so did nothing play before that. The post is now loaded by its id right away
+// (+[AWEAwemeManager requestAwemeItemWithID:completion:]) and kept, and the muted preview starts as soon as it is here.
+static NSMutableDictionary<NSString *, id> *gBannerPosts;
+static NSMutableSet<NSString *> *gBannerAsked;
+static void CLDBannerInline(id comp);
+static id CLDBannerPostFor(NSString *aid, id comp) {
+    if (!aid.length) return nil;
+    id have = gBannerPosts[aid];
+    if (have) return have;
+    if (!gBannerAsked) gBannerAsked = [NSMutableSet set];
+    if ([gBannerAsked containsObject:aid]) return nil;
+    [gBannerAsked addObject:aid];
+    Class mgr = NSClassFromString(@"AWEAwemeManager");
+    SEL req = NSSelectorFromString(@"requestAwemeItemWithID:completion:");
+    if (![mgr respondsToSelector:req]) return nil;
+    __weak id wc = comp;
+    void (^done)(id, id) = ^(id a, __unused id b) {
+        // only an object pointer is looked at (the first argument is the post in this build)
+        if (!a || ((uintptr_t)(__bridge void *)a >> 32) == 0) return;
+        Class am = NSClassFromString(@"AWEAwemeModel");
+        if (![a isKindOfClass:am]) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!gBannerPosts) gBannerPosts = [NSMutableDictionary dictionary];
+            gBannerPosts[aid] = a;
+            id c = wc;
+            if (c) CLDBannerInline(c);
+        });
+    };
+    @try { ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, req, aid, done); } @catch (__unused NSException *e) {}
+    return nil;
+}
+
 static void CLDBannerInline(id comp) {
     @try {
         UIView *bg = CLDIvarObject(comp, "backgroundView");
@@ -128,6 +163,11 @@ static void CLDBannerInline(id comp) {
         id info = CLDIvarObject(comp, "backgroundInfo");
         id vinfo = info ? CLDIvarObject(info, "videoInfo") : nil;
         id aweme = vinfo ? CLDIvarObject(vinfo, "awemeInfo") : nil;
+        if (!aweme && vinfo) {
+            id aid = CLDSafeKV(vinfo, @"awemeId");   // a Swift String: only through a real getter, never as an ivar
+            if ([aid isKindOfClass:NSString.class]) aweme = CLDBannerPostFor(aid, comp);
+            if (!aweme) return;   // a video banner whose post is on its way: it plays once it is here
+        }
         Class awemeCls = NSClassFromString(@"AWEAwemeModel");
         if (!aweme || !awemeCls || ![aweme isKindOfClass:awemeCls]) {   // a photo banner, or none: nothing of ours
             if (mine) { [mine stop]; objc_setAssociatedObject(comp, kBannerPlayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }

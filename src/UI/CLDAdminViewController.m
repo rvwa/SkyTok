@@ -59,6 +59,8 @@ void CLDSocialResetBinding(NSString *uid, void (^done)(BOOL ok, NSString *msg));
 @property (nonatomic, copy) void (^changed)(void);
 @end
 
+BOOL CLDSocialRecIsBad(NSDictionary *rec);
+void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, void (^done)(BOOL ok, NSString *msg));
 @implementation CLDAdminUserViewController {
     NSArray<NSString *> *_grantable;   // catalog badges this account may toggle
     NSArray<CLDBadgeDef *> *_customs;
@@ -108,7 +110,7 @@ void CLDSocialResetBinding(NSString *uid, void (^done)(BOOL ok, NSString *msg));
         case 0: return 3;
         case 1: return (NSInteger)_grantable.count;
         case 2: return owner ? (NSInteger)_customs.count + 1 : (NSInteger)_customs.count;
-        default: return owner ? 5 : 2;   // 2.1.4: + the «Ангельское свечение» frame for the owner / developers who create badges
+        default: return owner ? 5 : 2;   // 2.1.17: row 4 «не рекомендовано» (the frame comes with the Supporter badge now)
     }
 }
 
@@ -183,13 +185,13 @@ void CLDSocialResetBinding(NSString *uid, void (^done)(BOOL ok, NSString *msg));
     }
     UITableViewCell *c = [self cell:tv style:UITableViewCellStyleDefault];
     if (ip.row == 4) {
-        BOOL has = [[CLDRegistry.shared frameIDForUID:self.uid] isEqualToString:@"rays"];
-        c.textLabel.text = has ? CLDL(@"Забрать «Ангельское свечение»") : CLDL(@"Выдать «Ангельское свечение»");
-        c.imageView.image = [UIImage systemImageNamed:has ? @"sparkles" : @"sparkle"];
-        c.imageView.tintColor = [UIColor colorWithRed:1 green:0.8 blue:0.35 alpha:1];
+        BOOL bad = CLDSocialRecIsBad(CLDSocialRec(self.uid));
+        c.textLabel.text = bad ? CLDL(@"Снять «Не рекомендовано»") : CLDL(@"Не рекомендовать");
+        c.imageView.image = [UIImage systemImageNamed:bad ? @"minus.circle.fill" : @"minus.circle"];
+        c.imageView.tintColor = UIColor.systemRedColor;
         return c;
     }
-    BOOL rec = CLDSocialRec(self.uid) != nil;
+    BOOL rec = CLDSocialRec(self.uid) != nil && !CLDSocialRecIsBad(CLDSocialRec(self.uid));
     NSArray *titles = @[rec ? CLDL(@"Убрать рекомендацию") : CLDL(@"Рекомендовать"), CLDL(@"Скопировать UID"), CLDL(@"Сбросить привязку устройства"), CLDL(@"Удалить всё")];
     NSArray *syms = @[rec ? @"checkmark.seal.fill" : @"checkmark.seal", @"doc.on.doc", @"iphone.slash", @"trash"];
     c.textLabel.text = titles[(NSUInteger)ip.row];
@@ -249,11 +251,7 @@ void CLDSocialResetBinding(NSString *uid, void (^done)(BOOL ok, NSString *msg));
         return;
     }
     if (ip.section == 3) {
-        if (ip.row == 4) {
-            BOOL has = [[CLDRegistry.shared frameIDForUID:self.uid] isEqualToString:@"rays"];
-            [self report:[CLDRegistry.shared setFrame:has ? nil : @"rays" forUID:self.uid name:self.name] msg:CLDL(@"Нужен токен сервера")];
-            return;
-        }
+        if (ip.row == 4) { [self toggleRecBad:YES]; return; }
         if (ip.row == 0) [self toggleRec];
         else if (ip.row == 1) { UIPasteboard.generalPasteboard.string = self.uid; [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess]; }
         else if (ip.row == 2) {
@@ -272,16 +270,19 @@ void CLDSocialResetBinding(NSString *uid, void (^done)(BOOL ok, NSString *msg));
     }
 }
 
-- (void)toggleRec {
+- (void)toggleRec { [self toggleRecBad:NO]; }
+- (void)toggleRecBad:(BOOL)bad {
     __weak typeof(self) ws = self;
     void (^done)(BOOL, NSString *) = ^(BOOL ok, NSString *msg) {
         [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
         if (!ok) [CLDSheet showActionsFrom:ws title:CLDL(@"Не получилось") subtitle:msg actions:@[CLDL(@"Ок")] symbols:@[@"xmark"] destructive:-1 onPick:^(__unused NSInteger i) {}];
         [ws notify];
     };
-    if (CLDSocialRec(self.uid)) { CLDSocialSetRec(self.uid, NO, nil, done); return; }
-    [CLDSheet showTextFieldFrom:self title:CLDL(@"Причина рекомендации") placeholder:CLDL(@"например: делает классные видео") text:nil onDone:^(NSString *reason) {
-        CLDSocialSetRec(ws.uid, YES, reason, done);
+    NSDictionary *cur = CLDSocialRec(self.uid);
+    if (cur && CLDSocialRecIsBad(cur) == bad) { CLDSocialSetRec(self.uid, NO, nil, done); return; }   // the same mark: taken off
+    [CLDSheet showTextFieldFrom:self title:bad ? CLDL(@"Причина «не рекомендовано»") : CLDL(@"Причина рекомендации")
+                    placeholder:bad ? CLDL(@"например: спамит, обманывает") : CLDL(@"например: делает классные видео") text:nil onDone:^(NSString *reason) {
+        CLDSocialSetRecKind(ws.uid, YES, reason, bad, done);
     }];
 }
 

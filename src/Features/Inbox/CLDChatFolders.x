@@ -17,6 +17,7 @@
 #import "CLDLoc.h"
 #import "CLDSheet.h"
 #import "CLDLogger.h"
+#import "CLDDownloadHUD.h"
 
 BOOL CLDModDisabled(void);
 void CLDBadgeImage(NSString *url, void (^cb)(UIImage *img));
@@ -150,21 +151,108 @@ static UIViewController *CLDHostVC(UIView *v) {
 static void CLDFolderSheet(NSString *fid, UIView *from);
 static void CLDCompose(NSString *fid, UIView *from);
 
-static void CLDNewFolder(UIView *from) {
-    UIViewController *vc = CLDHostVC(from);
+// 2.1.17 (owner: «полностью скопируй папки у MargyT»): at most 12 folders, as there; a folder made from a chat's menu
+// starts with that chat.
+static void CLDNewFolderWith(UIView *from, UIViewController *host, NSString *firstKey, NSString *firstName) {
+    UIViewController *vc = host ?: CLDHostVC(from);
     if (!vc) return;
+    if (CLDFolders().count >= 12) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Папок может быть не больше 12")]; return; }
     [CLDSheet showTextFieldFrom:vc title:CLDL(@"Новая папка") placeholder:CLDL(@"Название папки") text:nil onDone:^(NSString *text) {
         NSString *name = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (!name.length) return;
         NSString *fid = NSUUID.UUID.UUIDString;
         NSMutableArray *all = [CLDFolders() mutableCopy];
-        [all addObject:@{ @"id": fid, @"name": name, @"members": @[], @"names": @{} }];
+        [all addObject:@{ @"id": fid, @"name": name, @"members": firstKey ? @[firstKey] : @[], @"names": firstKey ? @{ firstKey: firstName ?: @"" } : @{} }];
         CLDSaveFolders(all);
+        if (firstKey) {
+            [[CLDDownloadHUD showInKeyWindow] finishWithTitle:[CLDL(@"Папка создана: ") stringByAppendingString:name] subtitle:nil];
+            CLDRefreshInbox();
+            return;
+        }
         gOpenFolder = fid;
         CLDRefreshInbox();
         // A new, empty folder: «add people» right away.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDCompose(fid, gBar ?: from); });
     }];
+}
+static void CLDNewFolder(UIView *from) { CLDNewFolderWith(from, nil, nil, nil); }
+
+// «Добавить в папку» from a chat's long-press menu: the folders, each ticked when the chat is in it, and «Новая папка».
+static UIViewController *CLDTopVC(void) {
+    UIViewController *top = nil;
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+        if (![sc isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *w in ((UIWindowScene *)sc).windows) if (w.isKeyWindow) top = w.rootViewController;
+    }
+    while (top.presentedViewController) top = top.presentedViewController;
+    return top;
+}
+static void CLDFolderPick(NSString *key, NSString *name) {
+    UIViewController *vc = CLDTopVC();
+    if (!vc || !key) return;
+    NSArray<NSDictionary *> *all = CLDFolders();
+    if (!all.count) { CLDNewFolderWith(nil, vc, key, name); return; }
+    NSMutableArray *titles = [NSMutableArray array], *syms = [NSMutableArray array];
+    for (NSDictionary *f in all) {
+        BOOL in = [CLDMembers(f[@"id"]) containsObject:key];
+        [titles addObject:f[@"name"] ?: CLDL(@"Папка")];
+        [syms addObject:in ? @"checkmark.circle.fill" : @"circle"];
+    }
+    [titles addObject:CLDL(@"Новая папка")];
+    [syms addObject:@"folder.badge.plus"];
+    [CLDSheet showActionsFrom:vc title:CLDL(@"Добавить в папку") subtitle:name actions:titles symbols:syms destructive:-1 onPick:^(NSInteger i) {
+        if (i < 0) return;
+        if (i >= (NSInteger)all.count) { CLDNewFolderWith(nil, vc, key, name); return; }
+        NSDictionary *f = all[(NSUInteger)i];
+        __block BOOL added = NO;
+        CLDUpdateFolder(f[@"id"], ^NSDictionary *(NSDictionary *o) {
+            NSMutableDictionary *m = [o mutableCopy];
+            NSMutableArray *mem = [([o[@"members"] isKindOfClass:NSArray.class] ? o[@"members"] : @[]) mutableCopy];
+            NSMutableDictionary *nn = [([o[@"names"] isKindOfClass:NSDictionary.class] ? o[@"names"] : @{}) mutableCopy];
+            if ([mem containsObject:key]) { [mem removeObject:key]; [nn removeObjectForKey:key]; }
+            else { [mem addObject:key]; nn[key] = name ?: @""; added = YES; }
+            m[@"members"] = mem; m[@"names"] = nn;
+            return m;
+        });
+        NSString *t = [NSString stringWithFormat:@"%@%@»", added ? CLDL(@"Добавлено в папку «") : CLDL(@"Убрано из папки «"), f[@"name"] ?: @""];
+        [[CLDDownloadHUD showInKeyWindow] finishWithTitle:t subtitle:nil];
+        CLDRefreshInbox();
+    }];
+}
+
+// One more entry in TikTok's own long-press menu of a chat, made of the same kind as TikTok's entries: a UIAction, or
+// TikTok's own entry class with its words and its handler block set by key. Unknown kinds: nothing added (logged once).
+static id CLDFolderMenuEntry(id sample, NSString *key, NSString *name) {
+    void (^run)(void) = ^{ dispatch_async(dispatch_get_main_queue(), ^{ CLDFolderPick(key, name); }); };
+    if ([sample isKindOfClass:UIAction.class])
+        return [UIAction actionWithTitle:CLDL(@"Добавить в папку") image:[UIImage systemImageNamed:@"folder.badge.plus"] identifier:nil
+                                 handler:^(__unused UIAction *a) { run(); }];
+    Class cls = [sample class];
+    if (!cls || ![cls isSubclassOfClass:NSObject.class]) return nil;
+    NSString *titleKey = nil, *blockKey = nil, *imageKey = nil;
+    for (Class c = cls; c && c != NSObject.class; c = class_getSuperclass(c)) {
+        unsigned n = 0;
+        objc_property_t *pl = class_copyPropertyList(c, &n);
+        for (unsigned i = 0; i < n; i++) {
+            NSString *pn = @(property_getName(pl[i])), *lo = pn.lowercaseString;
+            const char *at = property_getAttributes(pl[i]);
+            if (!at || strstr(at, ",R")) continue;   // read-only: cannot be set
+            if (!titleKey && strncmp(at, "T@\"NSString\"", 12) == 0 && ([lo containsString:@"title"] || [lo isEqualToString:@"text"])) titleKey = pn;
+            else if (!blockKey && strncmp(at, "T@?", 3) == 0 && ([lo containsString:@"action"] || [lo containsString:@"handler"] || [lo containsString:@"block"] || [lo containsString:@"click"] || [lo containsString:@"tap"])) blockKey = pn;
+            else if (!imageKey && strncmp(at, "T@\"UIImage\"", 11) == 0) imageKey = pn;
+        }
+        free(pl);
+    }
+    static BOOL said;
+    if (!titleKey || !blockKey) { if (!said) { said = YES; CLDLog(@"chat folders: menu entry %@ not understood", NSStringFromClass(cls)); } return nil; }
+    id e = nil;
+    @try {
+        e = [cls new];
+        [e setValue:CLDL(@"Добавить в папку") forKey:titleKey];
+        [e setValue:[^(void) { run(); } copy] forKey:blockKey];
+        if (imageKey) [e setValue:[UIImage systemImageNamed:@"folder.badge.plus"] forKey:imageKey];
+    } @catch (__unused NSException *x) { e = nil; }
+    return e;
 }
 
 @interface CLDChipTarget : NSObject
@@ -364,6 +452,23 @@ static void CLDCompose(NSString *fid, UIView *from) {
     }];
 }
 
+%group FolderMenu
+%hook AWEIMInboxDMSectionController
+- (id)menuActionsFor:(id)chat {
+    id orig = %orig;
+    @try {
+        NSString *key = CLDChatKey(chat);
+        if (![orig isKindOfClass:NSArray.class] || ![(NSArray *)orig count] || !key) return orig;
+        id u = CLDSafeKV(chat, @"peerUser");
+        NSString *name = [CLDSafeKV(u, @"nickname") description] ?: gChats[key][@"name"];
+        id mine = CLDFolderMenuEntry([(NSArray *)orig firstObject], key, name);
+        if (mine) return [(NSArray *)orig arrayByAddingObject:mine];
+    } @catch (__unused NSException *e) {}
+    return orig;
+}
+%end
+%end
+
 %ctor {
     if (CLDModDisabled()) return;
     Class dm = NSClassFromString(@"AWEIMInboxDMSectionController");
@@ -374,6 +479,10 @@ static void CLDCompose(NSString *fid, UIView *from) {
     BOOL sizeOK = enc && strncmp(enc, "{CGSize", 7) == 0;
     if (!sizeOK || !cell || !bar) { CLDLog(@"chat folders: off (TikTok's inbox differs: size %d cell %d bar %d)", sizeOK, cell != nil, bar != nil); return; }
     %init(Folders);
+    Method mm = class_getInstanceMethod(dm, NSSelectorFromString(@"menuActionsFor:"));
+    char mrt[4] = {0};
+    if (mm) method_getReturnType(mm, mrt, sizeof mrt);
+    if (mm && mrt[0] == '@' && method_getNumberOfArguments(mm) == 3) %init(FolderMenu);
     %init(Bar, DMInboxFilterBarCell = bar);
     if (class_getInstanceMethod(bar, @selector(collectionView:didSelectItemAtIndexPath:))) %init(BarSelect, DMInboxFilterBarCell = bar);
     CLDLog(@"chat folders: on");

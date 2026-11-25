@@ -4,6 +4,7 @@
 // The profile header measures itself through -[TTKProfileHeaderView viewHeight]; the plate's
 // height is added there, so TikTok makes the room itself (header, tabs, the grid below all
 // move), and the header's blocks after the counters are shifted down by the same amount.
+#import "CLDInfoCard.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -16,6 +17,7 @@
 #import "CLDSheet.h"
 
 NSDictionary *CLDSocialRec(NSString *uid);
+BOOL CLDSocialRecIsBad(NSDictionary *rec);   // CLDSocial.m
 static const void *kPlateKey = &kPlateKey;
 static const void *kPlateHKey = &kPlateHKey;
 
@@ -299,10 +301,11 @@ static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
     f.dateFormat = @"d MMMM yyyy";
     NSMutableArray *lines = [NSMutableArray array];
     NSString *title;
-    if ([self.kind isEqualToString:@"rec"]) {
+    if ([self.kind isEqualToString:@"rec"] || [self.kind isEqualToString:@"bad"]) {
         NSDictionary *rec = CLDSocialRec(self.uid);
-        title = CLDL(@"Рекомендовано ✅");
-        [lines addObject:CLDL(@"Администрация SkyTok отметила этот аккаунт как хороший.")];
+        BOOL isBad = [self.kind isEqualToString:@"bad"];
+        title = isBad ? CLDL(@"Не рекомендуемый") : CLDL(@"Рекомендовано ✅");
+        [lines addObject:isBad ? CLDL(@"Администрация SkyTok отметила этот аккаунт как плохой.") : CLDL(@"Администрация SkyTok отметила этот аккаунт как хороший.")];
         double at = [rec[@"at"] respondsToSelector:@selector(doubleValue)] ? [rec[@"at"] doubleValue] : 0;
         if (at > 1e9) [lines addObject:[CLDL(@"Когда: ") stringByAppendingString:[f stringFromDate:[NSDate dateWithTimeIntervalSince1970:at]]]];
         NSString *reason = CLDRecReason(rec);
@@ -312,13 +315,21 @@ static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
     } else {
         NSDictionary *fi = [CLDRegistry.shared frameInfoForUID:self.uid];
         title = CLDL(@"Рамка «Ангельское свечение»");
-        [lines addObject:CLDL(@"Тёплое сияние и золотые лучи вокруг аватарки. Повторяют её форму и вращаются вместе с ней. Рамки SkyTok выдаёт только администрация.")];
+        [lines addObject:CLDL(@"Тёплое сияние и золотые лучи вокруг аватарки. Повторяют её форму и вращаются вместе с ней.")];
+        [lines addObject:CLDL(@"Идёт вместе с бейджем Саппортера.")];
         double at = [fi[@"at"] respondsToSelector:@selector(doubleValue)] ? [fi[@"at"] doubleValue] : 0;
         if (at > 1e9) [lines addObject:[CLDL(@"Выдана: ") stringByAppendingString:[f stringFromDate:[NSDate dateWithTimeIntervalSince1970:at]]]];
     }
     [[UISelectionFeedbackGenerator new] selectionChanged];
-    [CLDSheet showActionsFrom:top title:title subtitle:[lines componentsJoinedByString:@"\n"] actions:@[CLDL(@"Понятно")]
-                      symbols:@[[self.kind isEqualToString:@"rec"] ? @"checkmark.seal.fill" : @"sparkles"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+    // 2.1.17 (owner's photo 1: «⛔ Не рекомендуемый — Администрация … отметила этот аккаунт как плохой. Причина: …»): the
+    // shared Material 3 card, its colour by meaning (accent · red · gold), the first line its words, the rest details.
+    BOOL bad = [self.kind isEqualToString:@"bad"], rec = [self.kind isEqualToString:@"rec"];
+    UIColor *tone = bad ? UIColor.systemRedColor : rec ? CLDTheme.shared.accentBright : [UIColor colorWithRed:1 green:0.78 blue:0.3 alpha:1];
+    UIImage *icon = rec || bad ? [UIImage systemImageNamed:bad ? @"minus.circle.fill" : @"checkmark.seal.fill"] : (self.icon.image ?: [UIImage systemImageNamed:@"sparkles"]);
+    NSString *body = lines.firstObject;
+    NSArray *rest = lines.count > 1 ? [lines subarrayWithRange:NSMakeRange(1, lines.count - 1)] : @[];
+    [CLDInfoCard showWithIcon:icon tint:tone title:[title stringByReplacingOccurrencesOfString:@" ✅" withString:@""] body:body details:rest];
+    (void)top;
 }
 @end
 
@@ -718,7 +729,7 @@ static void CLDLayoutCapsules(UIView *header) {
         }
     }
     NSMutableArray<NSString *> *kinds = [NSMutableArray array];
-    if (uid && CLDSocialRec(uid)) [kinds addObject:@"rec"];
+    if (uid && CLDSocialRec(uid)) [kinds addObject:CLDSocialRecIsBad(CLDSocialRec(uid)) ? @"bad" : @"rec"];
     // 2.1.12 (owner: «не отображается капсула с названием твоей рамки»): every frame the account wears, not only «rays».
     if (uid && [CLDRegistry.shared frameIDForUID:uid].length) [kinds addObject:@"frame"];
     NSMutableArray<CLDProfileCapsule *> *caps = objc_getAssociatedObject(header, kCapsulesKey);
@@ -736,15 +747,17 @@ static void CLDLayoutCapsules(UIView *header) {
         NSString *fid = [CLDRegistry.shared frameIDForUID:uid];
         BOOL frame = [kinds[i] isEqualToString:@"frame"];
         // 2.1.13 (owner: «рамка должна показываться не смайликом, а её картинкой»): the frame's own picture, then its name.
-        UIImage *pic = frame ? CLDAvatarFramePreview(200) : [UIImage systemImageNamed:@"checkmark.seal.fill"];
+        BOOL bad = [kinds[i] isEqualToString:@"bad"];
+        UIImage *pic = frame ? CLDAvatarFramePreview(200) : [UIImage systemImageNamed:bad ? @"minus.circle.fill" : @"checkmark.seal.fill"];
         c.icon.image = pic;
         c.icon.hidden = pic == nil;
-        c.icon.tintColor = acc;
+        c.icon.tintColor = bad ? UIColor.systemRedColor : acc;
         NSString *frameName = [fid isEqualToString:@"rays"] || !fid.length ? CLDL(@"Ангельское свечение") : fid;
-        c.label.text = frame ? (pic ? frameName : [@"🖼 " stringByAppendingString:frameName]) : (pic ? CLDL(@"Рекомендовано") : CLDL(@"✅ Рекомендовано"));
+        c.label.text = frame ? (pic ? frameName : [@"🖼 " stringByAppendingString:frameName])
+                     : bad ? CLDL(@"Не рекомендовано") : (pic ? CLDL(@"Рекомендовано") : CLDL(@"✅ Рекомендовано"));
         c.label.textColor = UIColor.labelColor;
-        // Material 3 tonal chips: one surface for both, a breath of the accent; the icon tells them apart
-        c.backgroundColor = [acc colorWithAlphaComponent:0.16];
+        // Material 3 tonal chips: one surface, a breath of the accent (red for «не рекомендовано»); the icon tells them apart
+        c.backgroundColor = bad ? [UIColor.systemRedColor colorWithAlphaComponent:0.16] : [acc colorWithAlphaComponent:0.16];
     }
     // 2.1.13 (owner: «новый вид профиля как у MargyT, прям такой же»): the mod's plates are chips at the START of TikTok's
     // own row of chips (TTKProfileAdvancedSectionView: «TikTok Studio» …), inside the bio card. TikTok's chips move right

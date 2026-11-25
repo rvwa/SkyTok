@@ -1811,6 +1811,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         NSMutableArray *badgeRows = [NSMutableArray array];
         if (nickRow) [badgeRows addObject:nickRow];
         nickRow = nil;   // placed
+        // 2.1.17: on the page itself the two parts carry headings, «Мои» and «Получить»
+        if ([self.page isEqualToString:CLDL(@"Мои бейджи")]) [self.stack addArrangedSubview:[self sectionLabel:CLDL(@"Мои")]];
         [self addSection:CLDL(@"Мои бейджи") rows:[badgeRows arrayByAddingObjectsFromArray:@[
             [self valueRow:@"star.circle" title:CLDL(@"Значки")
                      value:[NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)shown, (unsigned long)myDefs.count]
@@ -1827,6 +1829,38 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             [self linkRow:@"arrow.down.to.line" title:CLDL(@"Ввести код с другого устройства") subtitle:CLDL(@"если аккаунт уже настроен на другом телефоне")
                       tap:^{ [ws enterTransferCode]; }],
         ]]];
+    }
+    // 2.1.17 (owner: «раздел «Мои бейджи» раздели на две части: Мои, Получить. Мои — настраивать бейджи, которые у тебя уже
+    // есть; Получить — узнать, как получить каждый из бейджей; если какой-то у тебя уже есть, он помечается галочкой»).
+    if ([self.page isEqualToString:CLDL(@"Мои бейджи")]) {   // the page only (the menu's tile stays one)
+        NSSet *mine = [NSSet setWithArray:me ? [CLDRegistry.shared badgesForUID:me] : @[]];
+        NSDictionary *how = @{
+            @"owner": CLDL(@"Только у создателя SkyTok."),
+            @"developer": CLDL(@"Выдаётся разработчикам SkyTok."),
+            @"supporter": CLDL(@"За поддержку проекта. Вместе с ним рамка «Ангельское свечение»."),
+            @"old": CLDL(@"Тем, кто с SkyTok с самых первых версий."),
+            @"bughunter": CLDL(@"Найди баг и пришли его через «Отчёт для разработчика»."),
+            @"manager": CLDL(@"Модераторам телеграм-канала и чата SkyTok."),
+            @"helper": CLDL(@"За помощь в разработке мода."),
+            @"idea": CLDL(@"Предложи идею: если её сделают в SkyTok, бейдж твой."),
+            @"media": CLDL(@"Расскажи о SkyTok: видео, реклама, посты про мод."),
+            @"friend": CLDL(@"Выдаёт только небесный."),
+            @"sweet": CLDL(@"Выдаёт только небесный."),
+            @"zhyrny": CLDL(@"Шуточный, выдаёт только небесный."),
+        };
+        NSMutableArray *get = [NSMutableArray array];
+        for (NSString *bid in [CLDRegistry.shared catalogIDs]) {
+            CLDBadgeDef *d = [CLDRegistry.shared badgeForID:bid];
+            if (!d) continue;
+            BOOL has = [mine containsObject:bid];
+            NSString *sym = [d.symbol hasPrefix:@"cld:"] ? @"star.fill" : (d.symbol ?: @"star.fill");
+            NSString *sub = has ? [CLDL(@"✓ уже есть · ") stringByAppendingString:how[bid] ?: d.desc ?: @""] : (how[bid] ?: d.desc ?: @"");
+            [get addObject:[self linkRow:sym title:d.title subtitle:sub tap:^{ [CLDBadgeCard showBadges:@[d] startingAt:0]; }]];
+        }
+        if (get.count) {
+            [self.stack addArrangedSubview:[self sectionLabel:CLDL(@"Получить")]];
+            [self addSection:CLDL(@"Мои бейджи") rows:get];
+        }
     }
 
     // Оформление
@@ -2002,6 +2036,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self toggleRow:@"person.badge.plus" title:CLDL(@"Без подписчиков") subtitle:CLDL(@"в «Активности» не видно новых подписчиков") key:@"notices.hideFollows"],
         [self toggleRow:@"at" title:CLDL(@"Без упоминаний") subtitle:CLDL(@"в «Активности» не видно упоминаний") key:@"notices.hideMentions"],
         [self toggleRow:@"person.3" title:CLDL(@"Без групп") subtitle:CLDL(@"групповые чаты не показываются во «Входящих»") key:@"inbox.hideGroups"],
+        [self toggleRow:@"clock" title:CLDL(@"Точное время сообщений") subtitle:CLDL(@"под каждым сообщением в чате время до секунды") key:@"chat.exactTime"],
         // 0.104 (owner): «Автопролистывание» removed for now (CLDFeedButtons.x, kAutoScrollRemoved).
         [self groupRow:CLDL(@"Обложки")],
         [self fn:[self toggleRow:@"rectangle.roundedtop" title:CLDL(@"Обложки") subtitle:CLDL(@"обложки видео в профилях и списках") key:@"feature.roundCovers"]

@@ -349,7 +349,7 @@ function cardText(uid, p, e) {
   if (p?.signature) lines.push("", esc(p.signature));
   const names = e.badges.map((b) => esc(badgeName(b, e)));
   lines.push("", names.length ? `Значки: ${names.join(", ")}` : "Значков нет.");
-  if (e._rec) lines.push(`✅ Рекомендовано${e._rec.reason ? `: «${esc(e._rec.reason)}»` : ""}`);
+  if (e._rec) lines.push(`${e._rec.kind === "bad" ? "⛔ Не рекомендовано" : "✅ Рекомендовано"}${e._rec.reason ? `: «${esc(e._rec.reason)}»` : ""}`);
   return lines.join("\n");
 }
 async function profileFor(uid) { return cache.get(uid)?.profile ?? (await resolve(uid)).profile; }
@@ -390,9 +390,11 @@ function panelKeyboard(token, e) {
     rows.push([{ text: `✅ «${t}»`, callback_data: `g:${token}:${bid}` },
       { text: e.custom[bid]?.img ? "🖼 Сменить картинку" : "🖼 Картинка", callback_data: `p:${token}:${bid}` }]);
   }
-  // 2.1.4 (owner: «через бота и админ-панель можно выдавать рамки аватара»): the frame «Лучи».
-  rows.push([{ text: `${e.frame === "rays" ? "✅" : "▫️"} ✨ Рамка «Лучи»`, callback_data: `f:${token}` },
-    { text: `${e._rec ? "✅" : "▫️"} 👍 Рекомендовано`, callback_data: `rc:${token}` }]);
+  // 2.1.17 (owner: «убери возможность отдельно выдавать рамку «Ангельское свечение», она идёт в комплект бейджу
+  // Саппортера»; «добавь «не рекомендовано»»): no frame button any more; recommended / not recommended side by side.
+  const bad = e._rec && e._rec.kind === "bad";
+  rows.push([{ text: `${e._rec && !bad ? "✅" : "▫️"} 👍 Рекомендовано`, callback_data: `rc:${token}` },
+    { text: `${bad ? "✅" : "▫️"} ⛔ Не рекомендовано`, callback_data: `nr:${token}` }]);
   rows.push([{ text: "➕ Кастомный значок", callback_data: `c:${token}` }, { text: "🔄 Обновить", callback_data: `r:${token}` }]);
   rows.push([{ text: "✅ Готово", callback_data: `d:${token}` }]);
   return { inline_keyboard: rows };
@@ -568,19 +570,21 @@ async function continueCustom(msg) {
   if (text.startsWith("/")) return false;
   // Gone from the chat at once (needs the delete right in a group; in private the bot may always delete).
   tg("deleteMessage", { chat_id: msg.chat.id, message_id: msg.message_id }).catch(() => { st.cleanup.push(msg.message_id); });
-  if (st.step === "rec") {   // 2.1.7: the reason of a recommendation («-» — without one)
+  if (st.step === "rec" || st.step === "notrec") {   // 2.1.7: the reason of a recommendation («-» — without one); 2.1.17: or of «не рекомендовано»
     if (!text) return true;
     pending.delete(key);
     deletePrompt(st);
+    const bad = st.step === "notrec";
     const reason = text === "-" ? "" : text.slice(0, 140);
     const doc = await getDoc("badges");
     const owner = isOwner(msg.from);
-    await setRec(s.uid, true, { reason, byName: owner ? grantRecord(doc).byName : labelOf(msg.from.id), by: owner ? grantRecord(doc).by : "" });
-    console.log(`+rec -> ${s.uid} by tg ${msg.from.id}`);
+    await setRec(s.uid, true, { reason, kind: bad ? "bad" : "good", byName: owner ? grantRecord(doc).byName : labelOf(msg.from.id), by: owner ? grantRecord(doc).by : "" });
+    console.log(`+${bad ? "notrec" : "rec"} -> ${s.uid} by tg ${msg.from.id}`);
     const profile = cache.get(s.uid)?.profile;
     const e = await withRec(entryOf(doc, s.uid), s.uid);
     const name = profile?.uniqueId || e.name;
-    await announce(s, `${name ? `@${esc(name)}` : `<code>${esc(s.uid)}</code>`} теперь рекомендован в SkyTok от ${esc(labelOf(s.summoner))} ✅`);
+    await announce(s, bad ? `${name ? `@${esc(name)}` : `<code>${esc(s.uid)}</code>`} отмечен в SkyTok как не рекомендуемый ⛔`
+                          : `${name ? `@${esc(name)}` : `<code>${esc(s.uid)}</code>`} теперь рекомендован в SkyTok от ${esc(labelOf(s.summoner))} ✅`);
     await drawPanel(s, st.token, e).catch(() => {});
     if (!s.inlinePanel) await drawCard(s, e);
     return true;
@@ -902,22 +906,25 @@ async function onCallback(cb) {
       if (!s.inlinePanel) await drawCard(s, e);
       return answer(cb, on ? "Рамка «Лучи» выдана" : "Рамка снята");
     }
-    if (kind === "rc") {   // 2.1.7: recommend (asks the reason) / take the recommendation back
+    if (kind === "rc" || kind === "nr") {   // 2.1.7: recommend (asks the reason) / take it back; 2.1.17: «nr» — not recommended
       const cur = await recOf(uid);
-      if (cur) {
+      const wantBad = kind === "nr";
+      if (cur && (cur.kind === "bad") === wantBad) {
         await setRec(uid, false);
         console.log(`-rec -> ${uid} by tg ${me}`);
         const e = await withRec(entryOf(await getDoc("badges"), uid), uid);
         const name = cache.get(uid)?.profile?.uniqueId || e.name;
-        await announce(s, `${name ? `@${esc(name)}` : `<code>${esc(uid)}</code>`} больше не рекомендован в SkyTok`);
+        await announce(s, wantBad ? `${name ? `@${esc(name)}` : `<code>${esc(uid)}</code>`} больше не отмечен как не рекомендуемый`
+                                  : `${name ? `@${esc(name)}` : `<code>${esc(uid)}</code>`} больше не рекомендован в SkyTok`);
         await drawPanel(s, a, e);
         if (!s.inlinePanel) await drawCard(s, e);
-        return answer(cb, "Рекомендация снята");
+        return answer(cb, wantBad ? "Отметка снята" : "Рекомендация снята");
       }
       dropPending(a);
       const chat = s.chat || cb.from.id;
-      await ask({ token: a, chat, user: cb.from.id, step: "rec" }, cb.from.id,
-        "напиши причину рекомендации ответом на это сообщение (до 140 символов). «-» — без причины.");
+      await ask({ token: a, chat, user: cb.from.id, step: wantBad ? "notrec" : "rec" }, cb.from.id,
+        wantBad ? "напиши, почему аккаунт не рекомендуется, ответом на это сообщение (до 140 символов). «-» — без причины."
+                : "напиши причину рекомендации ответом на это сообщение (до 140 символов). «-» — без причины.");
       return s.chat ? answer(cb, "Напиши причину ответом на вопрос бота")
                     : tg("answerCallbackQuery", { callback_query_id: cb.id, url: `https://t.me/${botName}` }).catch(() => answer(cb, "Причину — в личку боту"));
     }

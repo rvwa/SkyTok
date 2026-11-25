@@ -156,6 +156,44 @@ static void CLDReadAllNow(void) {
         if ([pm respondsToSelector:mr]) @try { ((void (*)(id, SEL))objc_msgSend)(pm, mr); } @catch (__unused NSException *e) {}
     }
 
+    // 2.1.17 (owner: «прочитать всё не работает, не читает чаты»): the chats were read only through TikTok's read operator,
+    // which the mod has only after a chat was opened in this launch (and «client mark… send to server» left some unread on
+    // the server). Now every conversation with something unread is taken from TikTok's IM SDK
+    // ([[IESIMIMSDKInstanceManager sharedInstance] currentSDK].sdkProxy -conversationsWithInboxes:) and read on the server
+    // in one batch (-[AWEIMMessageAddedReadManager batchMarkConversationsAsReadWithConversationIDs:completion:]).
+    {
+        Class im = NSClassFromString(@"IESIMIMSDKInstanceManager");
+        id mgr = [im respondsToSelector:@selector(sharedInstance)] ? ((id (*)(id, SEL))objc_msgSend)(im, @selector(sharedInstance)) : nil;
+        id sdk = CLDKV(mgr, @"currentSDK");
+        id proxy = CLDKV(sdk, @"sdkProxy");
+        SEL list = NSSelectorFromString(@"conversationsWithInboxes:");
+        NSMutableOrderedSet<NSString *> *ids = [NSMutableOrderedSet orderedSet];
+        if ([proxy respondsToSelector:list]) {
+            for (NSArray *boxes in @[@[@0], @[@0, @1, @2]]) {
+                id all = nil;
+                @try { all = ((id (*)(id, SEL, id))objc_msgSend)(proxy, list, boxes); } @catch (__unused NSException *e) {}
+                if (![all isKindOfClass:NSArray.class]) continue;
+                for (id c in (NSArray *)all) {
+                    id cid = CLDKV(c, @"identifier") ?: CLDKV(c, @"conversationID") ?: CLDKV(c, @"conversationId");
+                    id unread = CLDKV(c, @"unreadCount");
+                    if ([cid isKindOfClass:NSString.class] && [cid length] && (![unread respondsToSelector:@selector(longLongValue)] || [unread longLongValue] > 0))
+                        [ids addObject:cid];
+                }
+                if (ids.count) break;
+            }
+        }
+        Class rm = NSClassFromString(@"AWEIMMessageAddedReadManager");
+        id reader = [rm respondsToSelector:@selector(sharedInstance)] ? ((id (*)(id, SEL))objc_msgSend)(rm, @selector(sharedInstance)) : nil;
+        SEL batch = NSSelectorFromString(@"batchMarkConversationsAsReadWithConversationIDs:completion:");
+        if (ids.count && [reader respondsToSelector:batch]) {
+            @try {
+                ((void (*)(id, SEL, id, id))objc_msgSend)(reader, batch, ids.array, ^{ CLDLog(@"read all: batch of chats read"); });
+                [done addObject:[NSString stringWithFormat:CLDL(@"непрочитанные чаты (%lu)"), (unsigned long)ids.count]];
+            } @catch (__unused NSException *e) {}
+        }
+        CLDLog(@"read all: IM sdk %d proxy %d · unread chats %lu · batch reader %d", sdk != nil, proxy != nil, (unsigned long)ids.count, reader != nil);
+    }
+
     // Chats.
     id op = CLDGhostReadOperator();
     SEL allSel = NSSelectorFromString(@"clientMarkAllConversationsAsReadWithSendToServer:");
