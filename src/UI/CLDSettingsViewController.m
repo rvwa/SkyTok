@@ -2037,6 +2037,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self toggleRow:@"at" title:CLDL(@"Без упоминаний") subtitle:CLDL(@"в «Активности» не видно упоминаний") key:@"notices.hideMentions"],
         [self toggleRow:@"person.3" title:CLDL(@"Без групп") subtitle:CLDL(@"групповые чаты не показываются во «Входящих»") key:@"inbox.hideGroups"],
         [self toggleRow:@"clock" title:CLDL(@"Точное время сообщений") subtitle:CLDL(@"под каждым сообщением в чате время до секунды") key:@"chat.exactTime"],
+        [self toggleRow:@"chart.bar" title:CLDL(@"Статистика видео") subtitle:CLDL(@"кнопка рядом с «Поделиться»: просмотры, лайки, вовлечённость") key:@"video.stats"],
         // 0.104 (owner): «Автопролистывание» removed for now (CLDFeedButtons.x, kAutoScrollRemoved).
         [self groupRow:CLDL(@"Обложки")],
         [self fn:[self toggleRow:@"rectangle.roundedtop" title:CLDL(@"Обложки") subtitle:CLDL(@"обложки видео в профилях и списках") key:@"feature.roundCovers"]

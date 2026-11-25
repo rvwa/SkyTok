@@ -75,6 +75,7 @@ BOOL CLDModDisabled(void);
             @"covers.radius"      : @12,
             @"feature.readAll"    : @YES,
             @"chat.exactTime"     : @YES,
+            @"video.stats"        : @YES,
             @"badges.margyt"      : @YES,   // 0.98: MargyT's badges shown too
             @"mood.feed"          : @YES,   // 0.98: the vibe also picks the feed's videos by hashtag
             @"fx.press"           : @YES,   // 0.93 «Анимации»: on by default (owner: «больше динамичности»)
