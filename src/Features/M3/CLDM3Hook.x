@@ -249,6 +249,7 @@ static BOOL CLDNeedsAvatar(NSArray<UIView *> *btns) {
 - (void)sync:(BOOL)animated;
 - (CLDM3Item *)plusItem;
 - (CGRect)plusTargetInBar;
+- (UIView *)lensView;   // 2.1.15: the glass drop (in the tab bar, over the capsule)
 @end
 
 // 0.70 (owner: «скрывать кнопку «+» и перераспределять вкладки; при желании переносить «+» в другое
@@ -747,6 +748,7 @@ static id CLDBarMesh(CGSize s) {
 }
 
 @interface CLDBarLens : UIView
+@property (nonatomic) CGFloat fade;   // the bar's own see-through (it fades out with TikTok's bar)
 - (void)showBar:(UIView *)bar rect:(CGRect)r magnify:(CGFloat)m strength:(CGFloat)s;
 @end
 @implementation CLDBarLens {
@@ -762,6 +764,7 @@ static id CLDBarMesh(CGSize s) {
 - (instancetype)initWithFrame:(CGRect)f {
     if ((self = [super initWithFrame:f])) {
         self.userInteractionEnabled = NO;
+        _fade = 1;
         _clip = [UIView new];
         _clip.clipsToBounds = YES;
         _clip.layer.cornerCurve = kCACornerCurveContinuous;
@@ -821,10 +824,10 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
 - (void)showBar:(UIView *)bar rect:(CGRect)r magnify:(CGFloat)m strength:(CGFloat)st {
     UIView *host = bar.superview;
     if (!host) return;
-    if (self.superview != host || [host.subviews indexOfObject:self] < [host.subviews indexOfObject:bar]) {
-        [self removeFromSuperview];
-        [host insertSubview:self aboveSubview:bar];
-    }
+    // 2.1.15: the drop is there at rest too, on every layout pass of TikTok's bar — taken out and put back it made TikTok
+    // lay the bar out again (and again). Now it is only added once and otherwise moved in place.
+    if (self.superview != host) { [self removeFromSuperview]; [host insertSubview:self aboveSubview:bar]; }
+    else if ([host.subviews indexOfObject:self] < [host.subviews indexOfObject:bar]) [host insertSubview:self aboveSubview:bar];
     if (_src != bar) {
         [_portal removeFromSuperview]; [_ringPortal removeFromSuperview];
         _portal = [self portalOf:bar];
@@ -868,8 +871,8 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     // MargyT's bubble has no drawn edge (its bend is the edge): with the mesh only a faint one is kept, so the drop
     // still reads where the render server would not warp a portal
     _rim.opacity = _mesh ? 0.45 * st : 0.35 + 0.65 * st;
-    self.alpha = _mesh ? 1 : MIN(1, st * 1.6);
-    self.hidden = NO;
+    self.alpha = _fade * (_mesh ? 1 : MIN(1, st * 1.6));
+    self.hidden = _fade < 0.01;
     [CATransaction commit];
 }
 @end
@@ -1069,6 +1072,9 @@ static const double kDropSlide = 0.090;    // s: how softly it slides to a newly
 static const double kDropGrow = 0.070;     // s: how fast it grows into the lens and back
 static const CGFloat kLensWider = 12, kLensTaller = 16;   // pt per side past the resting drop's size when fully held
 static const CGFloat kLensMagnify = 0.06;  // the bar under the lens is drawn this much larger
+// 2.1.15 (owner: «каплю сделай тоже стеклянной, и такой же эффект у неё при перетаскивании, как на видео»): the drop is the
+// lens at rest too — the resting drop's size, its rim bent half as hard; held, it grows and bends fully.
+static const CGFloat kRestBend = 0.5;
 
 - (CGFloat)slotWidth {
     NSUInteger n = 0;
@@ -1090,6 +1096,37 @@ static const CGFloat kLensMagnify = 0.06;  // the bar under the lens is drawn th
     _selPill.alpha = 1 - _mHold;
     _selPill.hidden = NO;
     [CATransaction commit];
+    [self placeLens];
+}
+// The glass drop over the open tab (CLDBarLens): grown and bent harder as far as it is held.
+- (void)placeLens {
+    if (CLDBarDesign() != 1 || isnan(_mx) || !self.window || !self.superview || ![self selectedItem]) { _barLens.hidden = YES; return; }
+    if (!_barLens) _barLens = [[CLDBarLens alloc] initWithFrame:CGRectZero];
+    CGRect r = CGRectInset([self restRectAt:_mx], -kLensWider * _mHold, -kLensTaller * _mHold);
+    if (_mHold > 0.01)   // the lens rises above the bar: what holds the bar must not cut it off
+        for (UIView *up = self.superview; up && up != self.window; up = up.superview) {
+            if (up.clipsToBounds) up.clipsToBounds = NO;
+            if (up == self.tabBar) break;
+        }
+    _barLens.fade = self.hidden ? 0 : self.alpha;
+    [_barLens showBar:self rect:r magnify:1 + kLensMagnify * _mHold strength:kRestBend + (1 - kRestBend) * _mHold];
+}
+- (UIView *)lensView { return _barLens; }
+- (void)setHidden:(BOOL)hidden {
+    [super setHidden:hidden];
+    if (hidden) _barLens.hidden = YES; else [self placeLens];
+}
+- (void)setAlpha:(CGFloat)alpha {
+    [super setAlpha:alpha];
+    if (_barLens) { _barLens.fade = self.hidden ? 0 : alpha; _barLens.alpha = alpha; }
+}
+- (void)removeFromSuperview {
+    [_barLens removeFromSuperview];
+    [super removeFromSuperview];
+}
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window) _barLens.hidden = YES; else [self placeLens];
 }
 - (void)paintGlyphs {
     if (!_quietC || !_litC) return;
@@ -1128,7 +1165,7 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
     _dropLink = nil;
     _mDragging = NO;
     _mHold = 0;
-    _barLens.hidden = YES;
+    if (CLDBarDesign() != 1) _barLens.hidden = YES;
     [self styleLayout];
 }
 
@@ -1148,19 +1185,9 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
     _mHold += (want - _mHold) * (1 - exp(-dt / kDropGrow));
     BOOL moving = fabs(goal - _mx) > 0.5 || fabs(want - _mHold) > 0.01;
     if (!moving) { _mx = goal; _mHold = want; }
-    [self placeRestDrop];
+    [self placeRestDrop];   // and the glass drop over it
     [self paintGlyphs];
-    if (_mHold > 0.01) {
-        if (!_barLens) _barLens = [[CLDBarLens alloc] initWithFrame:CGRectZero];
-        CGRect r = CGRectInset([self restRectAt:_mx], -kLensWider * _mHold, -kLensTaller * _mHold);
-        // The lens rises above the bar: what holds the bar must not cut it off.
-        for (UIView *up = self.superview; up && up != self.window; up = up.superview) {
-            if (up.clipsToBounds) up.clipsToBounds = NO;
-            if (up == self.tabBar) break;
-        }
-        [_barLens showBar:self rect:r magnify:1 + kLensMagnify * _mHold strength:_mHold];
-    } else _barLens.hidden = YES;
-    if (!moving && !_mDragging) { [_dropLink invalidate]; _dropLink = nil; _barLens.hidden = YES; }
+    if (!moving && !_mDragging) { [_dropLink invalidate]; _dropLink = nil; }
 }
 
 - (void)pressed:(UILongPressGestureRecognizer *)g {
@@ -1978,6 +2005,8 @@ static void CLDStepAside(UIView *bar) {
         if (bar.window) gCapsule = cap;
         if (cap.superview != bar) [bar addSubview:cap];
         [bar bringSubviewToFront:cap];
+        UIView *lens = [cap lensView];   // the glass drop stays over the capsule
+        if (lens.superview == bar) [bar insertSubview:lens aboveSubview:cap];
         UIView *sep = CLDKV(bar, @"separatorLine");
         if ([sep isKindOfClass:UIView.class]) sep.hidden = YES;
         CGRect bb = bar.bounds;

@@ -345,17 +345,26 @@ static const void *kBioBtnKey = &kBioBtnKey;   // 2.1.12: room for the «Изм�
 static const void *kBioUIDKey = &kBioUIDKey;   // 2.1.13: whose profile this bio is (TikTok's page context)
 UIImage *CLDAvatarFramePreview(NSInteger kind);
 static const CGFloat kCapRowH = 40, kBtnRowH = 56;
+// 2.1.15: a header can hold a bio block TikTok has put aside (an old one, a hidden copy): the one on screen with the
+// mod's rows wins, not merely the first one found.
 static UIView *CLDFindBioRow(UIView *header) {
+    UIView *best = nil;
+    int bestScore = -1;
     NSMutableArray<UIView *> *level = [NSMutableArray arrayWithObject:header];
     for (int d = 0; d < 6 && level.count; d++) {
         NSMutableArray *next = [NSMutableArray array];
         for (UIView *v in level) {
-            if (objc_getAssociatedObject(v, kBioRowKey) || objc_getAssociatedObject(v, kBioBtnKey) || objc_getAssociatedObject(v, kBioUIDKey)) return v;
+            BOOL rows = objc_getAssociatedObject(v, kBioRowKey) || objc_getAssociatedObject(v, kBioBtnKey);
+            if (rows || objc_getAssociatedObject(v, kBioUIDKey)) {
+                int score = (v.window && !v.hidden && v.alpha > 0.01 && v.bounds.size.height > 0 ? 2 : 0) + (rows ? 1 : 0);
+                if (score > bestScore) { best = v; bestScore = score; }
+                continue;
+            }
             [next addObjectsFromArray:v.subviews];
         }
         level = next;
     }
-    return nil;
+    return best;
 }
 // «Изменить» (filled, the accent) and «Поделиться» (tonal), Material 3 buttons side by side. «Изменить» taps TikTok's own
 // edit control (the pencil of the left-aligned header); «Поделиться» taps TikTok's own share-profile control, or, when
@@ -457,13 +466,22 @@ static void CLDTapView(UIView *v) {
 static const void *kFitKey = &kFitKey;
 static const void *kBioExtraKey = &kBioExtraKey;   // room the text needs on top of what TikTok measured (a scaled font)
 static const void *kBioAskKey = &kBioAskKey;
-static void CLDFitPart(UIView *v, CGFloat dy, CGFloat limit, CGFloat atLeast) {
+// 2.1.15 (owner: «описание слезает вниз»): the extra height used to be added to on every layout pass while TikTok had not
+// measured again yet, and climbed to 200 pt; then the text sat in the middle of a huge block. Now it is worked out from
+// what the last -viewHeight really gave (and only once TikTok's frames show it), and the text is set at its block's top.
+static const void *kBioUsedKey = &kBioUsedKey;           // extra height given by the last -viewHeight
+static const void *kBioMeasuredKey = &kBioMeasuredKey;   // the height the last -viewHeight gave, and when
+static const void *kBioMeasuredAtKey = &kBioMeasuredAtKey;
+static const void *kBioMineKey = &kBioMineKey;           // «your own profile», as seen once the block is on a screen
+static const void *kBioAsksKey = &kBioAsksKey;
+static void CLDFitPart(UIView *v, CGFloat dy, CGFloat limit, CGFloat exact) {
     if (!CGAffineTransformIsIdentity(v.transform)) v.transform = CGAffineTransformIdentity;   // 2.1.12–2.1.13 moved it so
     NSArray<NSValue *> *s = objc_getAssociatedObject(v, kFitKey);
     CGRect cur = v.frame, base = cur;
     if (s.count == 2 && CGRectEqualToRect(cur, s[1].CGRectValue)) base = s[0].CGRectValue;
     CGRect f = CGRectOffset(base, 0, dy);
-    if (limit > 0 && CGRectGetMaxY(f) > limit + 0.5 && f.origin.y < limit) f.size.height = MAX(atLeast, limit - f.origin.y);
+    if (exact > 0) f.size.height = exact;
+    else if (limit > 0 && CGRectGetMaxY(f) > limit + 0.5 && f.origin.y < limit) f.size.height = limit - f.origin.y;
     if (CGRectEqualToRect(f, base)) {
         if (s) {
             if (!CGRectEqualToRect(cur, base)) v.frame = base;
@@ -496,8 +514,12 @@ static void CLDAskRemeasure(UIView *bio) {
     if (!comp) return;
     CFTimeInterval now = CACurrentMediaTime(), last = [objc_getAssociatedObject(bio, kBioAskKey) doubleValue];
     if (now - last < 1.0) return;
+    NSInteger asks = [objc_getAssociatedObject(bio, kBioAsksKey) integerValue];
+    if (asks >= 6) return;   // TikTok does not take it: no endless asking
+    objc_setAssociatedObject(bio, kBioAsksKey, @(asks + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(bio, kBioAskKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak id wc = comp;
+    __weak UIView *wb = bio;
     dispatch_async(dispatch_get_main_queue(), ^{
         id c = wc;
         @try {
@@ -505,6 +527,14 @@ static void CLDAskRemeasure(UIView *bio) {
             if ([c respondsToSelector:need]) ((void (*)(id, SEL, BOOL))objc_msgSend)(c, need, YES);
             if ([c respondsToSelector:upd]) ((void (*)(id, SEL))objc_msgSend)(c, upd);
         } @catch (__unused NSException *e) {}
+    });
+    // no new measure within 0.6 s: the header is told to update itself (TikTok's own refresh of it)
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        id c = wc;
+        UIView *b = wb;
+        if (!c || !b || [objc_getAssociatedObject(b, kBioMeasuredAtKey) doubleValue] >= now) return;
+        SEL ui = NSSelectorFromString(@"updateUI");
+        @try { if ([c respondsToSelector:ui]) ((void (*)(id, SEL))objc_msgSend)(c, ui); } @catch (__unused NSException *e) {}
     });
 }
 static void CLDFitBio(UIView *bio) {
@@ -514,7 +544,18 @@ static void CLDFitBio(UIView *bio) {
     BOOL on = top > 0 || foot > 0;
     CGFloat limit = on ? bio.bounds.size.height - foot : 0;
     UILabel *text = on ? CLDBioText(bio) : nil;
-    CGFloat need = text ? ceil([text sizeThatFits:CGSizeMake(text.bounds.size.width, CGFLOAT_MAX)].height) : 0;
+    CGFloat need = 0;
+    if (text) {   // measured again only when the words, the font or the width change (this runs on every layout pass)
+        static const void *kNeedKey = &kNeedKey;
+        NSUInteger sig = (text.attributedText.hash ?: text.text.hash) ^ (NSUInteger)(text.font.pointSize * 1000);
+        CGFloat w = text.bounds.size.width;
+        NSArray *c = objc_getAssociatedObject(text, kNeedKey);
+        if (c.count == 3 && [c[0] unsignedIntegerValue] == sig && fabs([c[1] doubleValue] - w) < 0.5) need = [c[2] doubleValue];
+        else {
+            need = ceil([text sizeThatFits:CGSizeMake(w, CGFLOAT_MAX)].height);
+            objc_setAssociatedObject(text, kNeedKey, @[@(sig), @(w), @(need)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
     for (UIView *v in bio.subviews) {
         if ([v isKindOfClass:CLDOwnButton.class] || [v isKindOfClass:CLDProfileCapsule.class]) continue;
         CLDFitPart(v, on ? top : 0, limit, 0);
@@ -523,7 +564,7 @@ static void CLDFitBio(UIView *bio) {
         for (int d = 0; d < 3 && level.count; d++) {
             NSMutableArray<UIView *> *next = [NSMutableArray array];
             for (UIView *c in level) {
-                CLDFitPart(c, 0, on ? c.superview.bounds.size.height : 0, c == text ? need : 0);
+                CLDFitPart(c, 0, on ? c.superview.bounds.size.height : 0, on && c == text ? need : 0);
                 [next addObjectsFromArray:c.subviews];
             }
             level = next;
@@ -531,14 +572,24 @@ static void CLDFitBio(UIView *bio) {
     }
     if (!on || !text || need < 8) return;
     // A scaled font needs more room than TikTok measured with its own: the difference is added to the block's height
-    // (-viewHeight below) and TikTok is asked to measure the header again. It settles once the text fits.
-    CGFloat room = limit - [text convertRect:text.bounds toView:bio].origin.y;
-    CGFloat extra = [objc_getAssociatedObject(bio, kBioExtraKey) doubleValue], d = need - room;
-    if (fabs(d) <= 3 || (d < 0 && extra <= 0)) return;
-    CGFloat now = MAX(0, MIN(200, extra + d));
-    if (fabs(now - extra) < 1) return;
-    objc_setAssociatedObject(bio, kBioExtraKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    CLDLog(@"profile bio: text needs %.0f pt, has %.0f: extra %.0f", need, room, now);
+    // (-viewHeight below) and TikTok is asked to measure the header again. Worked out only once the block has the height
+    // TikTok was last given (its frames show that measure), from what that measure held.
+    NSNumber *measured = objc_getAssociatedObject(bio, kBioMeasuredKey);
+    if (!measured) return;
+    // settled: the block has the height TikTok was given, or (TikTok adds something of its own) the same height for half
+    // a second since that measure
+    static const void *kSeenKey = &kSeenKey;
+    CGFloat H = bio.bounds.size.height, seen = [objc_getAssociatedObject(bio, kSeenKey) doubleValue];
+    objc_setAssociatedObject(bio, kSeenKey, @(H), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    BOOL settled = fabs(H - measured.doubleValue) < 1.5
+                || (CACurrentMediaTime() - [objc_getAssociatedObject(bio, kBioMeasuredAtKey) doubleValue] > 0.5 && fabs(seen - H) < 0.5);
+    if (!settled) return;
+    CGFloat room = limit - CGRectGetMinY([text convertRect:text.bounds toView:bio]);
+    CGFloat used = [objc_getAssociatedObject(bio, kBioUsedKey) doubleValue], extra = [objc_getAssociatedObject(bio, kBioExtraKey) doubleValue];
+    CGFloat want = MAX(0, MIN(120, ceil(need - (room - used))));
+    if (fabs(want - extra) <= 3) return;
+    objc_setAssociatedObject(bio, kBioExtraKey, @(want), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CLDLog(@"profile bio: text needs %.0f pt, room %.0f (extra in it %.0f): extra %.0f", need, room, used, want);
     CLDAskRemeasure(bio);
 }
 
@@ -568,16 +619,22 @@ static void CLDLayoutOwnButtons(UIView *header, UIView *bio) {
     CLDFitBio(bio);
     UIColor *acc = CLDTheme.shared.accentBright;
     CGFloat ab = 0; [acc getHue:NULL saturation:NULL brightness:&ab alpha:NULL];
-    CGFloat W = bio.bounds.size.width, gap = 8, x0 = 12, w = (W - x0 * 2 - gap) / 2, y = 4, h = rowH - 16;
+    // 2.1.15 (owner: «кнопки всё так же не отображаются»): the row lies in the header itself, over the top of the bio
+    // block. Inside TikTok's block it went when TikTok put the block aside or made a new one, and the block's own tap
+    // took its touches.
+    UIView *host = [bio isDescendantOfView:header] ? header : bio;
+    CGRect bf = [bio convertRect:bio.bounds toView:host];
+    CGFloat W = bf.size.width, gap = 8, x0 = 12, w = (W - x0 * 2 - gap) / 2, y = CGRectGetMinY(bf) + 4, h = rowH - 16;
     for (NSUInteger i = 0; i < btns.count; i++) {
         CLDOwnButton *b = btns[i];
-        if (b.superview != bio) [bio addSubview:b];
-        b.frame = CGRectMake(x0 + i * (w + gap), y, w, h);
+        if (b.superview != host) [host addSubview:b];
+        b.hidden = bio.hidden || bio.alpha < 0.01;
+        b.frame = CGRectMake(CGRectGetMinX(bf) + x0 + i * (w + gap), y, w, h);
         b.backgroundColor = b.primary ? acc : [acc colorWithAlphaComponent:0.22];
         UIColor *ink = b.primary ? (ab > 0.7 ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.whiteColor) : UIColor.labelColor;
         b.label.textColor = ink;
         b.icon.tintColor = ink;
-        [bio bringSubviewToFront:b];
+        [host bringSubviewToFront:b];
     }
 }
 
@@ -598,9 +655,26 @@ static NSUInteger CLDCapsuleCount(NSString *uid) {
     return (CLDSocialRec(uid) ? 1 : 0) + ([CLDRegistry.shared frameIDForUID:uid].length ? 1 : 0);
 }
 
+// 2.1.15: whose profile a view is on, from the screen it lies in — the Profile tab is TTKProfileHomeViewController.
+// Only a «yes»: your own profile opened from elsewhere may be shown by the other screen.
+static BOOL CLDOnOwnProfileScreen(UIView *v) {
+    for (UIResponder *r = v; r; r = r.nextResponder)
+        if ([r isKindOfClass:UIViewController.class] && [NSStringFromClass(r.class) containsString:@"ProfileHome"]) return YES;
+    return NO;
+}
 static void CLDLayoutCapsules(UIView *header) {
     UIView *bioRow = CLDFindBioRow(header);
     NSString *uid = objc_getAssociatedObject(bioRow, kBioUIDKey) ?: CLDHeaderUID(header);
+    // TikTok measured the block before it knew it was your profile (no room for the buttons): now, on screen, it is known
+    // — the block is marked and TikTok is asked to measure again.
+    if (bioRow && bioRow.window && [CLDSettings.shared boolForKey:@"feature.m3Profile"] && !objc_getAssociatedObject(bioRow, kBioBtnKey)) {
+        NSString *me = [CLDRegistry.shared currentUID];
+        if (CLDOnOwnProfileScreen(header) || (uid.length && me.length && [uid isEqualToString:me])) {
+            if (!objc_getAssociatedObject(bioRow, kBioMineKey)) CLDLog(@"profile buttons: own profile known only on screen, asking TikTok to measure again");
+            objc_setAssociatedObject(bioRow, kBioMineKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            CLDAskRemeasure(bioRow);
+        }
+    }
     NSMutableArray<NSString *> *kinds = [NSMutableArray array];
     if (uid && CLDSocialRec(uid)) [kinds addObject:@"rec"];
     // 2.1.12 (owner: «не отображается капсула с названием твоей рамки»): every frame the account wears, not only «rays».
@@ -836,6 +910,8 @@ noPlate:
         id isCur = CLDKV(ctx, @"isCurrentUser");
         BOOL mine = look && ([isCur respondsToSelector:@selector(boolValue)] ? [isCur boolValue]
                                                                               : (uid.length && [uid isEqualToString:[CLDRegistry.shared currentUID]]));
+        // 2.1.15: what the screen showed it (once on screen) or the Profile tab's own screen says «yours» too
+        if (look && !mine && ([objc_getAssociatedObject(v, kBioMineKey) boolValue] || CLDOnOwnProfileScreen(v))) mine = YES;
         // Your own profile has TikTok's chip row («TikTok Studio»): the plates go there (no room needed). Anyone else's: a
         // row at the bio's foot.
         BOOL caps = look && !mine && CLDCapsuleCount(uid) > 0;
@@ -845,8 +921,12 @@ noPlate:
         if (caps) h += kCapRowH;
         if (mine) h += kBtnRowH;
         // 2.1.14: the room a scaled font needs on top of TikTok's measure (CLDFitBio)
-        if (caps || mine) h += [objc_getAssociatedObject(v, kBioExtraKey) doubleValue];
-        else objc_setAssociatedObject(v, kBioExtraKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CGFloat extra = caps || mine ? [objc_getAssociatedObject(v, kBioExtraKey) doubleValue] : 0;
+        if (!(caps || mine)) objc_setAssociatedObject(v, kBioExtraKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        h += extra;
+        objc_setAssociatedObject(v, kBioUsedKey, @(extra), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(v, kBioMeasuredKey, @(h), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(v, kBioMeasuredAtKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } @catch (__unused NSException *e) {}
     return h;
 }

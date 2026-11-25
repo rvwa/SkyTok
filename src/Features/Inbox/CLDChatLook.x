@@ -22,7 +22,7 @@ static void CLDRestyle(UIView *v, UIColor *bg, CGFloat radius) {
     if (bg && ![v.backgroundColor isEqual:bg]) v.backgroundColor = bg;
     if (fabs(v.layer.cornerRadius - radius) > 0.5) { v.layer.cornerRadius = radius; v.layer.cornerCurve = kCACornerCurveContinuous; }
 }
-static void CLDRestore(UIView *root) {
+__attribute__((unused)) static void CLDRestore(UIView *root) {   // the look is always on (2.1.6); kept for switching it off
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
     for (int k = 0; q.count && k < 600; k++) {
         UIView *v = q.firstObject; [q removeObjectAtIndex:0];
@@ -184,27 +184,66 @@ static void CLDChatLookApply(UIViewController *vc) {
     }
 }
 
+// 2.1.15 (owner: «новый вид чата всё так же не отображается»): in TikTok 47.8 the chat is a container — the header is
+// the container's, the list of messages (AWEIMMessageListViewController) and the input (TikTokIMImplSwift's
+// ChatInputViewController) are children of it. The look only looked inside the list, where neither the header's buttons
+// nor the input are. It now goes over the whole chat screen: the outermost view controller above the list or the input
+// that is still the chat's own (the one a navigation or tab controller holds).
+static UIViewController *CLDChatScreen(UIViewController *vc) {
+    UIViewController *top = vc;
+    while (top.parentViewController && ![top.parentViewController isKindOfClass:UINavigationController.class]
+           && ![top.parentViewController isKindOfClass:UITabBarController.class]) top = top.parentViewController;
+    return top;
+}
+static BOOL CLDHoldsMessageList(UIViewController *vc, int depth) {
+    static Class list;
+    if (!list) list = NSClassFromString(@"AWEIMMessageListViewController");
+    if (!vc || depth > 4 || !list) return NO;
+    if ([vc isKindOfClass:list]) return YES;
+    for (UIViewController *c in vc.childViewControllers) if (CLDHoldsMessageList(c, depth + 1)) return YES;
+    return NO;
+}
+static void CLDChatLookPass(UIViewController *vc) {
+    @try {
+        UIViewController *screen = CLDChatScreen(vc);
+        if (!CLDHoldsMessageList(screen, 0)) return;   // the input is a chat's only when a list of messages is beside it
+        static CFTimeInterval last;
+        static __weak UIViewController *lastScreen;
+        CFTimeInterval now = CACurrentMediaTime();
+        if (now - last < 0.5 && lastScreen == screen) return;   // at most 2 passes a second per screen
+        last = now;
+        lastScreen = screen;
+        objc_setAssociatedObject(screen, kSavedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CLDChatLookApply(screen);
+    } @catch (__unused NSException *e) {}
+}
+
 %hook AWEIMMessageListViewController
 - (void)viewDidLayoutSubviews {
     %orig;
-    @try {
-        UIViewController *vc = (UIViewController *)self;
-        if (!CLDChatLookOn()) {
-            if (objc_getAssociatedObject(self, kSavedKey)) { CLDRestore(vc.view); objc_setAssociatedObject(self, kSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-            return;
-        }
-        static CFTimeInterval last;
-        CFTimeInterval now = CACurrentMediaTime();
-        if (now - last < 0.25) return;   // at most 4 passes a second
-        last = now;
-        objc_setAssociatedObject(self, kSavedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        CLDChatLookApply(vc);
-    } @catch (__unused NSException *e) {}
+    if (CLDChatLookOn()) CLDChatLookPass((UIViewController *)self);
 }
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    if (!CLDChatLookOn()) return;
+    UIViewController *vc = (UIViewController *)self;
+    // the input and the header are laid out after the list: one more pass once all of it is there
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDChatLookPass(vc); });
+}
+%end
+
+%group ChatInput
+%hook _TtC17TikTokIMImplSwift23ChatInputViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if (CLDChatLookOn()) CLDChatLookPass((UIViewController *)self);
+}
+%end
 %end
 
 BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;
     if (objc_getClass("AWEIMMessageListViewController")) %init;
+    if (objc_getClass("_TtC17TikTokIMImplSwift23ChatInputViewController")) %init(ChatInput);
 }
