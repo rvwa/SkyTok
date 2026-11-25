@@ -1,0 +1,271 @@
+// SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+import Foundation
+import Security
+
+enum BetaRole: String, Decodable {
+    case admin, tester
+}
+
+/// A tester token as the owner sees it in the list (the token itself is shown only once, at creation).
+struct BetaToken: Decodable, Identifiable, Equatable {
+    let id: String
+    let name: String
+    let created: String?
+    let bound: Bool
+    let boundAt: String?
+    let lastSeen: String?
+    let revoked: Bool
+}
+
+enum BetaError: LocalizedError {
+    case badToken, revoked, otherDevice, forbidden, offline(String), server(String)
+
+    /// The token itself is no good any more (not a network problem): forget it.
+    var dropsToken: Bool {
+        switch self {
+        case .badToken, .revoked, .otherDevice: return true
+        default: return false
+        }
+    }
+
+    var errorDescription: String? {
+        switch self {
+        case .badToken: return T("Токен не подходит.")
+        case .revoked: return T("Этот токен отозван.")
+        case .otherDevice: return T("Этот токен уже привязан к другому устройству.")
+        case .forbidden: return T("Это доступно только владельцу.")
+        case .offline(let why): return T("Нет связи с сервером обновлений: %@", why)
+        case .server(let code): return T("Сервер ответил: %@", code)
+        }
+    }
+}
+
+/// Beta channel client (server/releases-worker/beta.js). Every call carries the token and this device's id;
+/// the server binds a tester token to the first device that uses it. The token and the device id live in this
+/// device's Keychain only (ThisDeviceOnly: not in backups, not on other devices).
+enum BetaAccess {
+    private static let service = "com.skytok.patcher.beta"
+
+    static var token: String? { read("token").map { String(decoding: $0, as: UTF8.self) } }
+
+    static func saveToken(_ t: String) { write("token", Data(t.utf8)) }
+
+    static func clearToken() { delete("token") }
+
+    /// Random, made once per device (survives reinstalling the patcher while its Keychain stays).
+    static var deviceID: String {
+        if let d = read("device").map({ String(decoding: $0, as: UTF8.self) }), !d.isEmpty { return d }
+        let d = UUID().uuidString
+        write("device", Data(d.utf8))
+        return d
+    }
+
+    static func headers(_ token: String) -> [String: String] {
+        ["Authorization": "Bearer \(token)", "X-Skytok-Device": deviceID]
+    }
+
+    private struct Challenge: Decodable { let nonce: String }
+
+    /// 1.2.4 (owner: «uuid устройства можно вытащить через MITM-прокси»): every beta request is also signed with this
+    /// device's own key (DeviceKey: in the Secure Enclave, it never leaves the phone) over a one-time server nonce:
+    /// «<nonce>\n<METHOD>\n<path>». The server binds the key to the token on first use; a captured request is then
+    /// worth nothing on another phone. If the nonce cannot be had, the plain headers go (an older server).
+    static func signedHeaders(_ token: String, method: String, url: URL) async -> [String: String] {
+        var h = headers(token)
+        guard let key = DeviceKey.publicKey() else { return h }
+        var req = URLRequest(url: URL(string: "\(ReleaseSource.base)/beta/challenge")!)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let c = try? JSONDecoder().decode(Challenge.self, from: data),
+              let sig = DeviceKey.sign(Data("\(c.nonce)\n\(method.uppercased())\n\(url.path)".utf8)) else { return h }
+        h["X-Skytok-Key"] = key.base64EncodedString()
+        h["X-Skytok-Nonce"] = c.nonce
+        h["X-Skytok-Sig"] = sig.base64EncodedString()
+        return h
+    }
+
+    /// Beta files (mod packages) need the same headers to download.
+    static func isBetaURL(_ url: URL) -> Bool { url.path.hasPrefix("/beta/") }
+
+    private struct Auth: Decodable { let role: BetaRole; let name: String? }
+    private struct Tokens: Decodable { let tokens: [BetaToken] }
+    struct Created: Decodable, Equatable { let id: String; let name: String; let token: String }
+    private struct Failure: Decodable { let error: String }
+
+    static func auth(_ token: String) async throws -> (BetaRole, String?) {
+        let a: Auth = try await call("auth", method: "POST", token: token)
+        return (a.role, a.name)
+    }
+
+    static func releases(_ token: String) async throws -> [GHRelease] {
+        try ReleaseFeed.decode(try await raw("releases.json", token: token))
+    }
+
+    static func tokens(_ token: String) async throws -> [BetaToken] {
+        let t: Tokens = try await call("admin/tokens", token: token)
+        return t.tokens
+    }
+
+    static func create(name: String, _ token: String) async throws -> Created {
+        try await call("admin/tokens", method: "POST", body: ["name": name], token: token)
+    }
+
+    static func revoke(id: String, _ token: String) async throws {
+        _ = try await raw("admin/revoke", method: "POST", body: ["id": id], token: token)
+    }
+
+    /// 1.2.0: what the owner set in «В открытый патчер» — the public version and name, and the changelog
+    /// (Russian + translations) composed from the betas he chose. nil fields keep the beta's own.
+    struct PromoteEdit: Equatable {
+        var version: String?
+        var name: String?
+        var notes: [String: String]?
+    }
+
+    static func promote(tag: String, edit: PromoteEdit? = nil, _ token: String) async throws {
+        var body: [String: Any] = ["tag": tag]
+        if let v = edit?.version, !v.isEmpty { body["version"] = v }
+        if let n = edit?.name, !n.isEmpty { body["name"] = n }
+        if let notes = edit?.notes, !notes.isEmpty { body["notes"] = notes }
+        _ = try await raw("admin/promote", method: "POST", body: body, token: token)
+    }
+
+    /// One line of the deactivation journal (who, when, which version, what).
+    struct VersionLogEntry: Decodable, Identifiable, Equatable {
+        let at: String
+        let by: String?
+        let version: String
+        let action: String
+        var id: String { at + version + action }
+    }
+    private struct VersionLog: Decodable { let log: [VersionLogEntry] }
+
+    /// 1.2.0: switch a mod version off (`revoked` true) or back on, for everyone, without a new build.
+    static func setVersionStatus(_ version: String, revoked: Bool, _ token: String) async throws {
+        _ = try await raw("admin/version-status", method: "POST", body: ["version": version, "revoked": revoked], token: token)
+    }
+
+    static func versionLog(_ token: String) async throws -> [VersionLogEntry] {
+        let l: VersionLog = try await call("admin/version-status/log", token: token)
+        return l.log
+    }
+
+    private static func call<R: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil,
+                                           token: String) async throws -> R {
+        try JSONDecoder().decode(R.self, from: try await raw(path, method: method, body: body, token: token))
+    }
+
+    private static func raw(_ path: String, method: String = "GET", body: [String: Any]? = nil,
+                            token: String) async throws -> Data {
+        var req = URLRequest(url: URL(string: "\(ReleaseSource.base)/beta/\(path)")!)
+        req.httpMethod = method
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        (await signedHeaders(token, method: method, url: req.url!)).forEach { req.setValue($1, forHTTPHeaderField: $0) }
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await URLSession.shared.data(for: req)
+        } catch {
+            throw BetaError.offline(error.localizedDescription)
+        }
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        if code == 200 { return data }
+        switch (try? JSONDecoder().decode(Failure.self, from: data))?.error {
+        case "bad_token": throw BetaError.badToken
+        case "revoked": throw BetaError.revoked
+        case "other_device": throw BetaError.otherDevice
+        case "forbidden": throw BetaError.forbidden
+        case let e?: throw BetaError.server(e)
+        case nil: throw BetaError.server(String(code))
+        }
+    }
+
+    // MARK: Keychain
+
+    private static func query(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
+    }
+
+    private static func read(_ account: String) -> Data? {
+        var q = query(account)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return nil }
+        return out as? Data
+    }
+
+    private static func write(_ account: String, _ data: Data) {
+        SecItemDelete(query(account) as CFDictionary)
+        var add = query(account)
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    private static func delete(_ account: String) {
+        SecItemDelete(query(account) as CFDictionary)
+    }
+}
+
+/// This device's own P-256 key for the beta channel (1.2.4). Made once, in the Secure Enclave when the phone has one
+/// (the private half can never be read out, not even by the patcher); else a key kept in this device's Keychain only.
+enum DeviceKey {
+    private static let tag = Data("com.skytok.patcher.devicekey".utf8)
+    private static var cached: SecKey?
+
+    private static func load() -> SecKey? {
+        let q: [String: Any] = [kSecClass as String: kSecClassKey,
+                                kSecAttrApplicationTag as String: tag,
+                                kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+                                kSecReturnRef as String: true]
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let ref = out else { return nil }
+        return (ref as! SecKey)
+    }
+
+    private static func make(enclave: Bool) -> SecKey? {
+        var err: Unmanaged<CFError>?
+        var priv: [String: Any] = [kSecAttrIsPermanent as String: true, kSecAttrApplicationTag as String: tag]
+        var attrs: [String: Any] = [kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+                                    kSecAttrKeySizeInBits as String: 256]
+        if enclave {
+            guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage, &err)
+            else { return nil }
+            priv[kSecAttrAccessControl as String] = ac
+            attrs[kSecAttrTokenID as String] = kSecAttrTokenIDSecureEnclave
+        } else {
+            priv[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        }
+        attrs[kSecPrivateKeyAttrs as String] = priv
+        return SecKeyCreateRandomKey(attrs as CFDictionary, &err)
+    }
+
+    static func privateKey() -> SecKey? {
+        if let k = cached { return k }
+        let k = load() ?? make(enclave: true) ?? make(enclave: false)
+        cached = k
+        return k
+    }
+
+    /// The public half, uncompressed (65 bytes: 04 || X || Y).
+    static func publicKey() -> Data? {
+        guard let priv = privateKey(), let pub = SecKeyCopyPublicKey(priv) else { return nil }
+        var err: Unmanaged<CFError>?
+        return SecKeyCopyExternalRepresentation(pub, &err) as Data?
+    }
+
+    /// ECDSA P-256 / SHA-256 over `message`, X9.62 DER.
+    static func sign(_ message: Data) -> Data? {
+        guard let priv = privateKey() else { return nil }
+        var err: Unmanaged<CFError>?
+        return SecKeyCreateSignature(priv, .ecdsaSignatureMessageX962SHA256, message as CFData, &err) as Data?
+    }
+}

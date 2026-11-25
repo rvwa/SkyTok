@@ -1,0 +1,342 @@
+// SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+//
+// «Новый вид профиля», 2.1.10 (owner, photo 2 of 23.11; ТЗ 7.3): on top of the counters plate (CLDM3Hook.x) and the tab
+// capsule (CLDProfileTabs.x):
+//  - the bio, its link and TikTok's row of pills sit on one rounded tonal plate;
+//  - TikTok's buttons under the counters («Изменить», «Поделиться», «Подписаться»…) become capsules, the first one a
+//    stronger tone;
+//  - the avatar's side can be chosen (profile.avatarSide: 0 as in TikTok, 1 left, 2 right). TikTok 47.8 builds the
+//    side-avatar header from two views of TTKProfileHeaderViewComponent, `sideView` (the avatar) and `mainView` (name,
+//    handle, counters); the two swap places, so the whole header is mirrored while the text inside keeps its own
+//    alignment. A header without a side avatar (the classic one, avatar on top) stays as it is.
+// And always, as a fix (owner's photo 4: the video grid ran up over the bio): when the grid's first row starts above the
+// bottom of the profile header while the page is at its top, the grid's top inset is raised by the difference. If
+// TikTok moves the header along with it (then the inset was not the cause), the change is taken back and not repeated.
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import "CLDSafeKV.h"
+#import "CLDSettings.h"
+#import "CLDTheme.h"
+#import "CLDLogger.h"
+
+BOOL CLDModDisabled(void);
+
+static BOOL CLDLookOn(void) { return [CLDSettings.shared boolForKey:@"feature.m3Profile"]; }
+static NSInteger CLDAvatarSide(void) {
+    NSInteger s = [CLDSettings.shared integerForKey:@"profile.avatarSide"];
+    return s >= 0 && s <= 2 ? s : 0;
+}
+
+static UIView *CLDCompView(id comp) {
+    SEL g = NSSelectorFromString(@"getView");
+    if (!comp || ![comp respondsToSelector:g]) return nil;
+    id v = nil;
+    @try { v = ((id (*)(id, SEL))objc_msgSend)(comp, g); } @catch (__unused NSException *e) { v = nil; }
+    return [v isKindOfClass:UIView.class] ? v : nil;
+}
+
+#pragma mark - avatar side
+
+// The header component's views, kept weakly on the header view so its own layout passes can re-apply the side.
+@interface CLDHeaderParts : NSObject
+@property (nonatomic, weak) id comp;
+@end
+@implementation CLDHeaderParts @end
+static const void *kPartsKey = &kPartsKey;
+
+static void CLDApplySide(id comp) {
+    UIView *side = CLDSafeKV(comp, @"sideView"), *main = CLDSafeKV(comp, @"mainView");
+    if (![side isKindOfClass:UIView.class] || ![main isKindOfClass:UIView.class]) return;
+    if (!side.superview || side.superview != main.superview || side.hidden) return;
+    NSInteger want = CLDLookOn() ? CLDAvatarSide() : 0;
+    if (want == 0) return;   // as TikTok laid it out (a mirrored header is laid out again by TikTok on its next update)
+    CGRect s = side.frame, m = main.frame;
+    if (s.size.width < 20 || m.size.width < 40) return;
+    BOOL sideLeft = CGRectGetMinX(s) < CGRectGetMinX(m);
+    if ((want == 1) == sideLeft) return;   // already there
+    CGFloat L = MIN(CGRectGetMinX(s), CGRectGetMinX(m)), R = MAX(CGRectGetMaxX(s), CGRectGetMaxX(m));
+    CGFloat gap = sideLeft ? CGRectGetMinX(m) - CGRectGetMaxX(s) : CGRectGetMinX(s) - CGRectGetMaxX(m);
+    gap = MAX(0, gap);
+    if (want == 1) { s.origin.x = L; m.origin.x = L + s.size.width + gap; }
+    else           { m.origin.x = L; s.origin.x = R - s.size.width; }
+    if (CGRectGetMaxX(m) > R + 0.5) m.origin.x = R - m.size.width;
+    side.frame = s;
+    main.frame = m;
+    static int logged;
+    if (logged++ < 2) CLDLog(@"profile look: avatar moved to the %@", want == 1 ? @"left" : @"right");
+}
+
+#pragma mark - bio plate and capsule buttons
+
+static const void *kBioPlateKey = &kBioPlateKey;
+static const void *kBtnBgKey = &kBtnBgKey;
+
+static BOOL CLDNeutral(UIColor *c, CGFloat *alphaOut) {
+    if (!c) return NO;
+    CGFloat h = 0, s = 0, b = 0, a = 0;
+    if (![c getHue:&h saturation:&s brightness:&b alpha:&a]) {
+        CGFloat w = 0;
+        if (![c getWhite:&w alpha:&a]) return NO;
+        s = 0;
+    }
+    if (alphaOut) *alphaOut = a;
+    return a > 0.04 && s < 0.18;
+}
+
+// The view that paints a button's fill: the button itself, else a full-size child with a colour.
+static UIView *CLDFillView(UIView *b) {
+    if (b.backgroundColor && CGColorGetAlpha(b.backgroundColor.CGColor) > 0.04) return b;
+    for (UIView *v in b.subviews) {
+        if (fabs(v.bounds.size.width - b.bounds.size.width) > 2 || fabs(v.bounds.size.height - b.bounds.size.height) > 2) continue;
+        if (v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.04) return v;
+    }
+    return nil;
+}
+
+static void CLDStyleButtons(UIView *container) {
+    if (!container.window) return;
+    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:container];
+    for (int n = 0; q.count && n < 200; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if (v.hidden || v.alpha < 0.05) continue;
+        CGSize sz = v.bounds.size;
+        if (v != container && [v isKindOfClass:UIControl.class] && sz.height >= 26 && sz.height <= 54 && sz.width >= 36) { [buttons addObject:v]; continue; }
+        [q addObjectsFromArray:v.subviews];
+    }
+    if (!buttons.count) return;
+    [buttons sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        CGFloat xa = [a convertRect:a.bounds toView:nil].origin.x, xb = [b convertRect:b.bounds toView:nil].origin.x;
+        return xa < xb ? NSOrderedAscending : xa > xb ? NSOrderedDescending : NSOrderedSame;
+    }];
+    BOOL on = CLDLookOn();
+    UIColor *acc = CLDTheme.shared.accentBright;
+    BOOL first = YES;
+    for (UIView *b in buttons) {
+        UIView *fill = CLDFillView(b) ?: b;
+        NSDictionary *saved = objc_getAssociatedObject(b, kBtnBgKey);
+        if (!on) {
+            if (saved) {
+                fill.backgroundColor = saved[@"c"] == NSNull.null ? nil : saved[@"c"];
+                b.layer.cornerRadius = [saved[@"r"] doubleValue];
+                objc_setAssociatedObject(b, kBtnBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            continue;
+        }
+        CGFloat h = b.bounds.size.height;
+        UIColor *cur = fill.backgroundColor;
+        UIColor *mine = first ? [acc colorWithAlphaComponent:0.34] : [acc colorWithAlphaComponent:0.16];
+        if (!saved) {
+            // Only TikTok's grey buttons are recoloured; a coloured one («Подписаться» in red) keeps its colour.
+            BOOL neutral = CLDNeutral(cur, NULL) || !cur;
+            saved = @{ @"c": cur ?: (id)NSNull.null, @"r": @(b.layer.cornerRadius), @"n": @(neutral) };
+            objc_setAssociatedObject(b, kBtnBgKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else if (cur && ![cur isEqual:mine] && !CLDNeutral(cur, NULL)) {
+            // TikTok changed the button's own colour since (followed → «Подписан»): take that as its colour now.
+            saved = @{ @"c": cur, @"r": saved[@"r"], @"n": @NO };
+            objc_setAssociatedObject(b, kBtnBgKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if ([saved[@"n"] boolValue] && ![cur isEqual:mine]) fill.backgroundColor = mine;
+        b.layer.cornerCurve = kCACornerCurveContinuous;
+        b.layer.cornerRadius = h / 2;
+        if (fill != b) { fill.layer.cornerCurve = kCACornerCurveContinuous; fill.layer.cornerRadius = h / 2; }
+        first = NO;
+    }
+}
+
+static void CLDBioPlate(id comp, UIView *header) {
+    UIView *plate = objc_getAssociatedObject(header, kBioPlateKey);
+    if (!CLDLookOn() || !header.window) { plate.hidden = YES; return; }
+    NSMutableArray<UIView *> *parts = [NSMutableArray array];
+    for (NSString *k in @[@"bioComponent", @"advancedComponent"]) {
+        UIView *v = CLDCompView(CLDSafeKV(comp, k));
+        if (v && !v.hidden && v.alpha > 0.05 && v.window == header.window && [v isDescendantOfView:header] && v.bounds.size.height >= 12) [parts addObject:v];
+    }
+    if (!parts.count) { plate.hidden = YES; return; }
+    CGRect u = CGRectNull;
+    for (UIView *v in parts) u = CGRectUnion(u, [v convertRect:v.bounds toView:header]);
+    // The text itself may be narrower than its component: hug the widest line of what is inside.
+    if (u.size.height < 16 || u.size.width < 80) { plate.hidden = YES; return; }
+    // 2.1.12 (owner: «раздвинь всё чуток, чтобы не налазило; панельки более MD3»): a Material 3 filled card, 12 pt from
+    // the screen's edges, the text 14 pt inside it, 16 pt corners.
+    CGFloat W = header.bounds.size.width;
+    // 2.1.12: the «Изменить» · «Поделиться» row at the bio's top stays outside the card (as in the owner's photo 2).
+    UIView *bioV = parts.firstObject;
+    CGFloat btnRow = 0;
+    for (UIView *v in bioV.subviews) if ([NSStringFromClass(v.class) isEqualToString:@"CLDOwnButton"] && !v.hidden && v.superview) btnRow = MAX(btnRow, CGRectGetMaxY(v.frame) + 8);
+    if (btnRow > 0) { CGFloat top = [bioV convertPoint:CGPointMake(0, btnRow) toView:header].y; CGFloat cut = top - CGRectGetMinY(u); if (cut > 0) { u.origin.y += cut; u.size.height -= cut; } }
+    CGRect f = CGRectMake(12, CGRectGetMinY(u) - (btnRow > 0 ? 4 : 12), W - 24, u.size.height + (btnRow > 0 ? 16 : 24));
+    // Never over the buttons above it.
+    UIView *cta = CLDCompView(CLDSafeKV(comp, @"ctaComponent"));
+    if (cta && [cta isDescendantOfView:header] && !cta.hidden) {
+        CGFloat top = CGRectGetMaxY([cta convertRect:cta.bounds toView:header]) + 8;
+        if (CGRectGetMinY(f) < top && CGRectGetMinY(u) >= top - 2) { f.size.height -= top - f.origin.y; f.origin.y = top; }
+    }
+    if (!plate) {
+        plate = [UIView new];
+        plate.userInteractionEnabled = NO;
+        plate.layer.cornerCurve = kCACornerCurveContinuous;
+        objc_setAssociatedObject(header, kBioPlateKey, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    // Just under the lowest branch of the header that holds the bio (index 0 may be the header's own background).
+    NSUInteger below = header.subviews.count;
+    for (UIView *v in parts) {
+        UIView *br = v;
+        while (br.superview && br.superview != header) br = br.superview;
+        NSUInteger i = [header.subviews indexOfObject:br];
+        if (i != NSNotFound) below = MIN(below, i);
+    }
+    if (plate.superview != header || [header.subviews indexOfObject:plate] > below) {
+        [plate removeFromSuperview];
+        [header insertSubview:plate atIndex:MIN(below, header.subviews.count)];
+    }
+    plate.frame = f;
+    plate.layer.cornerRadius = 16;
+    plate.backgroundColor = [CLDTheme.shared.accentBright colorWithAlphaComponent:0.11];
+    plate.hidden = NO;
+}
+
+static void CLDLookApply(id comp) {
+    @try {
+        CLDApplySide(comp);
+        UIView *header = CLDCompView(comp);
+        if (!header) return;
+        CLDHeaderParts *p = objc_getAssociatedObject(header, kPartsKey);
+        if (!p) { p = [CLDHeaderParts new]; objc_setAssociatedObject(header, kPartsKey, p, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        p.comp = comp;
+        CLDBioPlate(comp, header);
+        UIView *cta = CLDCompView(CLDSafeKV(comp, @"ctaComponent"));
+        UIView *box = CLDSafeKV(CLDSafeKV(comp, @"ctaComponent"), @"containerView");
+        if ([box isKindOfClass:UIView.class]) cta = box;
+        if (cta) CLDStyleButtons(cta);
+    } @catch (__unused NSException *e) {}
+}
+
+%group Look
+%hook TTKProfileHeaderViewComponent
+- (void)updateUI {
+    %orig;
+    id me = self;
+    CLDLookApply(me);
+    dispatch_async(dispatch_get_main_queue(), ^{ CLDLookApply(me); });
+}
+%end
+
+%hook TTKProfileHeaderView
+- (void)layoutSubviews {
+    %orig;
+    CLDHeaderParts *p = objc_getAssociatedObject(self, kPartsKey);
+    if (p.comp) CLDLookApply(p.comp);
+}
+%end
+
+%hook TTKProfileCTAComponent
+- (void)p_relayoutItems {
+    %orig;
+    @try {
+        UIView *box = CLDSafeKV(self, @"containerView");
+        if ([box isKindOfClass:UIView.class]) CLDStyleButtons(box);
+    } @catch (__unused NSException *e) {}
+}
+%end
+%end
+
+#pragma mark - the grid under the header (always on)
+
+static const void *kGridFixKey = &kGridFixKey;   // NSMutableDictionary {added, tries, before, off}
+
+static UIView *CLDFindClass(UIView *root, NSString *name, int depth) {
+    Class c = NSClassFromString(name);
+    if (!c) return nil;
+    NSMutableArray<UIView *> *level = [NSMutableArray arrayWithObject:root];
+    for (int d = 0; d < depth && level.count; d++) {
+        NSMutableArray *next = [NSMutableArray array];
+        for (UIView *v in level) { if ([v isKindOfClass:c]) return v; [next addObjectsFromArray:v.subviews]; }
+        level = next;
+    }
+    return nil;
+}
+
+static UIScrollView *CLDTabScroll(UIViewController *tab) {
+    if (!tab.isViewLoaded) return nil;
+    UIScrollView *best = nil;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:tab.view];
+    for (int n = 0; q.count && n < 120; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if (v.hidden) continue;
+        if ([v isKindOfClass:UICollectionView.class] && v.bounds.size.height >= 300) {
+            if (!best || v.bounds.size.height > best.bounds.size.height) best = (UIScrollView *)v;
+            continue;
+        }
+        [q addObjectsFromArray:v.subviews];
+    }
+    return best;
+}
+
+static void CLDGridGuard(UIViewController *vc) {
+    if (!vc.isViewLoaded || !vc.view.window) return;
+    UIView *container = CLDFindClass(vc.view, @"TTKProfileHeaderTopContainerView", 9);
+    if (!container || container.hidden) return;
+    UIWindow *win = vc.view.window;
+    if (container.bounds.size.height > win.bounds.size.height * 0.9) return;   // not a header-sized view
+    id tab = CLDSafeKV(container, @"currentViewController");
+    if (![tab isKindOfClass:UIViewController.class]) return;
+    UIScrollView *sv = CLDTabScroll(tab);
+    if (!sv || !sv.window || [container isDescendantOfView:sv]) return;
+    NSMutableDictionary *st = objc_getAssociatedObject(sv, kGridFixKey);
+    if ([st[@"off"] boolValue]) return;
+    if (sv.isDragging || sv.isDecelerating || sv.isTracking) return;
+    CGFloat top = -sv.adjustedContentInset.top;
+    if (fabs(sv.contentOffset.y - top) > 1) return;   // only at rest at the top: then the header is in its own place
+    CGFloat headerBottom = CGRectGetMaxY([container convertRect:container.bounds toView:nil]);
+    CGFloat contentTop = [sv convertPoint:CGPointZero toView:nil].y;
+    CGFloat diff = headerBottom - contentTop;
+    if (!st) { st = [NSMutableDictionary dictionary]; objc_setAssociatedObject(sv, kGridFixKey, st, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    CGFloat added = [st[@"added"] doubleValue];
+    NSInteger tries = [st[@"tries"] integerValue];
+    if (st[@"before"] && diff > 12 && diff >= [st[@"before"] doubleValue] - 2) {
+        // The last raise did not help (the header moved down with the grid): take it back, never again here.
+        UIEdgeInsets in = sv.contentInset; in.top -= added; sv.contentInset = in;
+        sv.contentOffset = CGPointMake(sv.contentOffset.x, -sv.adjustedContentInset.top);
+        st[@"off"] = @YES; st[@"added"] = @0;
+        CLDLog(@"profile grid: raising the inset did not help (%.0f pt), taken back", diff);
+        return;
+    }
+    [st removeObjectForKey:@"before"];
+    if (diff <= 12 || diff > 420 || tries >= 4) return;
+    UIEdgeInsets in = sv.contentInset;
+    in.top += diff;
+    sv.contentInset = in;
+    sv.contentOffset = CGPointMake(sv.contentOffset.x, -sv.adjustedContentInset.top);
+    st[@"added"] = @(added + diff);
+    st[@"tries"] = @(tries + 1);
+    st[@"before"] = @(diff);
+    CLDLog(@"profile grid: the first row was %.0f pt under the header, inset raised", diff);
+}
+
+static void CLDGridGuardSoon(UIViewController *vc) {
+    __weak UIViewController *w = vc;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        @try { if (w) CLDGridGuard(w); } @catch (__unused NSException *e) {}
+    });
+}
+
+%group Grid
+%hook TTKProfileHomeViewController
+- (void)viewDidLayoutSubviews { %orig; CLDGridGuardSoon((UIViewController *)self); }
+%end
+%hook TTKProfileOtherViewController
+- (void)viewDidLayoutSubviews { %orig; CLDGridGuardSoon((UIViewController *)self); }
+%end
+%end
+
+%ctor {
+    if (CLDModDisabled()) return;
+    if (NSClassFromString(@"TTKProfileHeaderViewComponent") && NSClassFromString(@"TTKProfileHeaderView") && NSClassFromString(@"TTKProfileCTAComponent")) {
+        BOOL ok = class_getInstanceMethod(NSClassFromString(@"TTKProfileHeaderViewComponent"), @selector(updateUI))
+               && class_getInstanceMethod(NSClassFromString(@"TTKProfileCTAComponent"), NSSelectorFromString(@"p_relayoutItems"));
+        if (ok) %init(Look);
+    }
+    if (NSClassFromString(@"TTKProfileHomeViewController") && NSClassFromString(@"TTKProfileOtherViewController")) %init(Grid);
+}

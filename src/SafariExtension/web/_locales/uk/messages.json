@@ -1,0 +1,11 @@
+{
+  "name": {
+    "message": "SkyTok"
+  },
+  "description": {
+    "message": "Відкриває посилання TikTok у SkyTok."
+  },
+  "open": {
+    "message": "Відкрити в SkyTok"
+  }
+}

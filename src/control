@@ -1,0 +1,9 @@
+Package: com.claudetok.ios.tweak
+Name: skytok
+Version: 2.1.12
+Architecture: iphoneos-arm
+Description: skytok — a TikTok mod (Stage A: mod settings entry + design system)
+Author: nebeesny
+Maintainer: nebeesny
+Section: Tweaks
+Depends: mobilesubstrate

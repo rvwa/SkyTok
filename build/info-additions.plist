@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<false/>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>skytok сохраняет скачанные видео в вашу медиатеку.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>skytok сохраняет скачанные видео в вашу медиатеку.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>skytok распознаёт речь в видео прямо на телефоне, чтобы пропускать рекламу по вашим фразам. Звук никуда не отправляется.</string>
+	<key>SkyTokBuildHash</key>
+	<string>EE6Qg4plP3HuOzDYqd/0tMk0V4ng0VhsowG8CdLfvHw=</string>
+	<key>SkyTokBuildSignature</key>
+	<string>MEUCIQCJpQR0EK8DsWOM80TQ4BtMhBhMl/QD7EN3UVgjSV/s6AIgFMShUja+c/xbEbcNBuVpQdzDwerWkj0FhuMejIwcLHs=</string>
+	<key>UIFileSharingEnabled</key>
+	<false/>
+</dict>
+</plist>

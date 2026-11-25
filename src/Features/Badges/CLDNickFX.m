@@ -1,0 +1,228 @@
+// SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+//
+// 2.1.10 (owner: «очень плавный, медленный переливающийся градиент ников» and «частицы по бейджам, у кастомного бейджа
+// его картинка, с низкой нагрузкой»).
+//
+// Sheen (nick.shimmer): a soft light band passes slowly over a gradient nickname, inside its letters only (the band
+// is masked by a picture of the label's own text). The nickname layer is rasterized for its glow, and anything that
+// moves inside it re-renders that bitmap, so the band does not run all the time: one shared timer starts a single
+// 1.6 s pass every few seconds on the nicknames that are on screen; between passes nothing moves and the bitmap stays.
+//
+// Particles (nick.particles): a few tiny copies of the badge glyphs (a custom badge: its picture) float up from the
+// badge row and fade. One emitter per badge row, about one particle a second, all of it in the render server.
+//
+// Both are off in Low Power Mode and with Reduce Motion.
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
+#import "CLDSettings.h"
+#import "CLDRegistry.h"
+#import "CLDBadgeView.h"
+
+static BOOL CLDFXAllowed(void) {
+    return !NSProcessInfo.processInfo.isLowPowerModeEnabled && !UIAccessibilityIsReduceMotionEnabled();
+}
+static BOOL CLDFXKey(NSString *k) {
+    id v = [CLDSettings.shared objectForKey:k];
+    return v ? [v boolValue] : YES;
+}
+
+#pragma mark - sheen
+
+static const void *kSheenBoxKey = &kSheenBoxKey;
+static const void *kSheenTextKey = &kSheenTextKey;
+static const void *kSheenTriesKey = &kSheenTriesKey;
+static NSHashTable<UIView *> *gSheenLabels;
+static NSTimer *gSheenTimer;
+
+static NSString *CLDLabelText(UIView *l) {
+    if ([l respondsToSelector:@selector(text)]) { id t = [(id)l text]; if ([t isKindOfClass:NSString.class]) return t; }
+    if ([l respondsToSelector:@selector(attributedText)]) { id t = [(id)l attributedText]; if ([t isKindOfClass:NSAttributedString.class]) return [t string]; }
+    return @"";
+}
+
+// The mask: the label as drawn right now (letters opaque, the rest clear), without the band itself.
+static BOOL CLDSheenMask(UIView *label, CALayer *box) {
+    CGSize sz = label.bounds.size;
+    if (sz.width < 4 || sz.height < 4 || sz.width * sz.height > 600 * 80) return NO;
+    BOOL wasHidden = box.hidden;
+    box.hidden = YES;
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+        [label.layer renderInContext:c.CGContext];
+    }];
+    box.hidden = wasHidden;
+    if (!img.CGImage) return NO;
+    CALayer *m = box.mask ?: [CALayer layer];
+    m.frame = box.bounds;
+    m.contents = (__bridge id)img.CGImage;
+    m.contentsScale = img.scale;
+    box.mask = m;
+    return YES;
+}
+
+static void CLDSheenPass(UIView *label) {
+    CALayer *box = objc_getAssociatedObject(label, kSheenBoxKey);
+    if (!box || !label.window || label.hidden || label.alpha < 0.05) return;
+    CGRect onScreen = [label convertRect:label.bounds toView:nil];
+    if (!CGRectIntersectsRect(onScreen, label.window.bounds)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    box.frame = label.bounds;
+    NSString *key = [NSString stringWithFormat:@"%@|%.0fx%.0f", CLDLabelText(label), label.bounds.size.width, label.bounds.size.height];
+    NSInteger tries = [objc_getAssociatedObject(label, kSheenTriesKey) integerValue];
+    // A label that draws itself later (YYLabel) may give an empty picture at first: drawn again on the next two passes.
+    if (![key isEqualToString:objc_getAssociatedObject(label, kSheenTextKey)] || tries < 2) {
+        if (!CLDSheenMask(label, box)) { [CATransaction commit]; return; }
+        objc_setAssociatedObject(label, kSheenTextKey, key, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        objc_setAssociatedObject(label, kSheenTriesKey, @(tries + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CAGradientLayer *band = (CAGradientLayer *)box.sublayers.firstObject;
+    CGFloat W = box.bounds.size.width, H = box.bounds.size.height, bw = MAX(26, W * 0.38);
+    band.bounds = CGRectMake(0, 0, bw, H * 2);
+    band.position = CGPointMake(-bw, H / 2);
+    [CATransaction commit];
+    CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"position.x"];
+    a.fromValue = @(-bw / 2);
+    a.toValue = @(W + bw / 2);
+    a.duration = 1.6;
+    a.beginTime = CACurrentMediaTime() + fmod(MAX(0, CGRectGetMinX(onScreen)), 320) / 320.0 * 0.35;   // a slow wave down a list
+    a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    a.removedOnCompletion = YES;
+    [band addAnimation:a forKey:@"cld.sheen"];
+}
+
+static void CLDSheenTick(void) {
+    if (!CLDFXAllowed() || !CLDFXKey(@"nick.shimmer")) return;
+    for (UIView *l in gSheenLabels.allObjects) CLDSheenPass(l);
+}
+
+void CLDNickSheen(UIView *label, BOOL want) {
+    if (![label isKindOfClass:UIView.class]) return;
+    CALayer *box = objc_getAssociatedObject(label, kSheenBoxKey);
+    want = want && CLDFXKey(@"nick.shimmer");
+    if (!want) {
+        if (box) { [box removeFromSuperlayer]; objc_setAssociatedObject(label, kSheenBoxKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        [gSheenLabels removeObject:label];
+        return;
+    }
+    if (!gSheenLabels) gSheenLabels = [NSHashTable weakObjectsHashTable];
+    if (!box) {
+        box = [CALayer layer];
+        box.name = @"cld.sheen";
+        box.masksToBounds = YES;
+        CAGradientLayer *band = [CAGradientLayer layer];
+        band.startPoint = CGPointMake(0, 0.5);
+        band.endPoint = CGPointMake(1, 0.5);
+        band.colors = @[(id)[UIColor colorWithWhite:1 alpha:0].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.55].CGColor,
+                        (id)[UIColor colorWithWhite:1 alpha:0].CGColor];
+        band.locations = @[@0, @0.5, @1];
+        band.transform = CATransform3DMakeRotation(0.28, 0, 0, 1);   // a slight slant, like light on a ribbon
+        [box addSublayer:band];
+        [label.layer addSublayer:box];
+        objc_setAssociatedObject(label, kSheenBoxKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (box.superlayer != label.layer) [label.layer addSublayer:box];
+    [gSheenLabels addObject:label];
+    if (!gSheenTimer) {
+        gSheenTimer = [NSTimer timerWithTimeInterval:4.2 repeats:YES block:^(__unused NSTimer *t) { CLDSheenTick(); }];
+        gSheenTimer.tolerance = 0.6;
+        [NSRunLoop.mainRunLoop addTimer:gSheenTimer forMode:NSRunLoopCommonModes];
+    }
+}
+
+#pragma mark - particles
+
+static const void *kEmitterKey = &kEmitterKey;
+static const void *kEmitterSigKey = &kEmitterSigKey;
+
+static UIImage *CLDDot(UIImage *glyph, uint32_t hex) {
+    CGFloat S = 18;
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    UIColor *c = [UIColor colorWithRed:((hex >> 16) & 0xFF) / 255.0 green:((hex >> 8) & 0xFF) / 255.0 blue:(hex & 0xFF) / 255.0 alpha:1];
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(S, S) format:fmt] imageWithActions:^(__unused UIGraphicsImageRendererContext *rc) {
+        if (glyph) {
+            UIImage *g = glyph.renderingMode == UIImageRenderingModeAlwaysOriginal ? glyph : [glyph imageWithTintColor:c renderingMode:UIImageRenderingModeAlwaysOriginal];
+            CGSize gs = g.size;
+            CGFloat k = MIN(S / MAX(1, gs.width), S / MAX(1, gs.height));
+            CGSize d = CGSizeMake(gs.width * k, gs.height * k);
+            [g drawInRect:CGRectMake((S - d.width) / 2, (S - d.height) / 2, d.width, d.height)];
+        } else {
+            [c setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(5, 5, 8, 8)] fill];
+        }
+    }];
+}
+
+static CAEmitterCell *CLDCell(UIImage *img) {
+    CAEmitterCell *c = [CAEmitterCell emitterCell];
+    c.contents = (__bridge id)img.CGImage;
+    c.contentsScale = img.scale;
+    c.birthRate = 0.45;
+    c.lifetime = 2.0; c.lifetimeRange = 0.5;
+    c.velocity = 11; c.velocityRange = 5;
+    c.emissionLongitude = -M_PI_2; c.emissionRange = M_PI / 3;
+    c.yAcceleration = -3;
+    c.scale = 0.42; c.scaleRange = 0.12; c.scaleSpeed = -0.12;
+    c.alphaSpeed = -0.5;
+    c.spin = 0; c.spinRange = 1.2;
+    return c;
+}
+
+void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs) {
+    if (![row isKindOfClass:UIView.class]) return;
+    CAEmitterLayer *em = objc_getAssociatedObject(row, kEmitterKey);
+    BOOL want = defs.count && CLDFXKey(@"nick.particles") && CLDFXAllowed();
+    if (!want) {
+        if (em) { [em removeFromSuperlayer]; objc_setAssociatedObject(row, kEmitterKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        objc_setAssociatedObject(row, kEmitterSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    NSMutableArray *ids = [NSMutableArray array];
+    for (CLDBadgeDef *d in defs) [ids addObject:[NSString stringWithFormat:@"%@:%x:%@", d.bid, d.c1, d.imageURL ?: @""]];
+    NSString *sig = [ids componentsJoinedByString:@","];
+    if (!em) {
+        em = [CAEmitterLayer layer];
+        em.name = @"cld.particles";
+        em.emitterShape = kCAEmitterLayerRectangle;
+        em.emitterMode = kCAEmitterLayerSurface;
+        em.renderMode = kCAEmitterLayerUnordered;
+        [row.layer insertSublayer:em atIndex:0];
+        objc_setAssociatedObject(row, kEmitterKey, em, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CGRect b = row.bounds;
+    em.frame = b;
+    em.emitterPosition = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
+    em.emitterSize = CGSizeMake(MAX(4, b.size.width), MAX(4, b.size.height * 0.6));
+    [CATransaction commit];
+    if ([sig isEqualToString:objc_getAssociatedObject(row, kEmitterSigKey)]) return;
+    objc_setAssociatedObject(row, kEmitterSigKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    NSMutableArray<CAEmitterCell *> *cells = [NSMutableArray array];
+    NSUInteger n = MIN(defs.count, (NSUInteger)3);
+    for (NSUInteger i = 0; i < n; i++) {
+        CLDBadgeDef *d = defs[i];
+        [cells addObject:CLDCell(CLDDot(CLDBadgeSymbol(d, 18), d.c1))];
+    }
+    for (CAEmitterCell *c in cells) c.birthRate = 0.9 / MAX(1, cells.count);   // about one a second per row in all
+    em.emitterCells = cells;
+    // A custom badge: its own picture instead of the symbol, once it is loaded.
+    __weak CAEmitterLayer *wem = em;
+    __weak UIView *wrow = row;
+    for (NSUInteger i = 0; i < n; i++) {
+        CLDBadgeDef *d = defs[i];
+        if (!d.imageURL.length) continue;
+        CLDBadgeImage(d.imageURL, ^(UIImage *img) {
+            CAEmitterLayer *e = wem;
+            if (!img || !e || ![sig isEqualToString:objc_getAssociatedObject(wrow, kEmitterSigKey)] || i >= e.emitterCells.count) return;
+            UIImage *pic = CLDDot([img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal], d.c1);
+            NSMutableArray<CAEmitterCell *> *cs = [e.emitterCells mutableCopy];
+            CAEmitterCell *c = CLDCell(pic);
+            c.birthRate = cs[i].birthRate;
+            cs[i] = c;
+            e.emitterCells = cs;
+        });
+    }
+}

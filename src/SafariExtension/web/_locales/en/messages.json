@@ -1,0 +1,11 @@
+{
+  "name": {
+    "message": "SkyTok"
+  },
+  "description": {
+    "message": "Opens TikTok links in SkyTok."
+  },
+  "open": {
+    "message": "Open in SkyTok"
+  }
+}
