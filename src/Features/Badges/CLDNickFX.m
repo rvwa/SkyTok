@@ -268,3 +268,54 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs) {
         });
     }
 }
+
+// 2.1.25 (owner: «частицы из градиентных ников тоже»): a gradient nickname gives off a few tiny dots in its own colours,
+// rising from its letters and fading — the badges' particles, quieter (about one every 1.5 s per nickname), only while
+// «Частицы» is on and the phone is not saving power.
+static const void *kNickEmitterKey = &kNickEmitterKey;
+static const void *kNickEmitterSigKey = &kNickEmitterSigKey;
+void CLDNickParticles(UIView *label, BOOL want, NSArray<NSNumber *> *stops) {
+    if (![label isKindOfClass:UIView.class]) return;
+    CAEmitterLayer *em = objc_getAssociatedObject(label, kNickEmitterKey);
+    // beside the nickname, not inside it: its layer is rasterized for the glow, and moving dots inside would redraw it every frame
+    UIView *host = label.superview;
+    want = want && host && stops.count >= 2 && CLDFXKey(@"nick.particles") && CLDFXAllowed() && label.bounds.size.width > 8;
+    if (!want) {
+        if (em) { [em removeFromSuperlayer]; objc_setAssociatedObject(label, kNickEmitterKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        objc_setAssociatedObject(label, kNickEmitterSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (!em) {
+        em = [CAEmitterLayer layer];
+        em.name = @"cld.nickParticles";
+        em.emitterShape = kCAEmitterLayerLine;
+        em.emitterMode = kCAEmitterLayerOutline;
+        em.renderMode = kCAEmitterLayerUnordered;
+        objc_setAssociatedObject(label, kNickEmitterKey, em, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (em.superlayer != host.layer) [host.layer insertSublayer:em above:label.layer];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CGRect b = label.bounds;
+    // the text's own width (a label is often wider than its words)
+    CGFloat tw = [label respondsToSelector:@selector(sizeThatFits:)] ? MIN(b.size.width, [label sizeThatFits:CGSizeMake(CGFLOAT_MAX, b.size.height)].width) : b.size.width;
+    em.frame = label.frame;
+    NSTextAlignment al = [label isKindOfClass:UILabel.class] ? ((UILabel *)label).textAlignment : NSTextAlignmentLeft;
+    CGFloat mx = al == NSTextAlignmentCenter ? b.size.width / 2 : al == NSTextAlignmentRight ? b.size.width - tw / 2 : tw / 2;
+    em.emitterPosition = CGPointMake(mx, b.size.height * 0.35);
+    em.emitterSize = CGSizeMake(MAX(4, tw), 1);
+    [CATransaction commit];
+    NSString *sig = [stops componentsJoinedByString:@","];
+    if ([sig isEqualToString:objc_getAssociatedObject(label, kNickEmitterSigKey)]) return;
+    objc_setAssociatedObject(label, kNickEmitterSigKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    NSMutableArray<CAEmitterCell *> *cells = [NSMutableArray array];
+    NSUInteger n = MIN(stops.count, (NSUInteger)3);
+    for (NSUInteger i = 0; i < n; i++) {
+        CAEmitterCell *c = CLDCell(CLDDot(nil, stops[i].unsignedIntValue));
+        c.scale = 0.32; c.scaleRange = 0.08;
+        c.velocity = 9; c.lifetime = 1.6;
+        [cells addObject:c];
+    }
+    for (CAEmitterCell *c in cells) c.birthRate = 0.65 / MAX(1, cells.count);
+    em.emitterCells = cells;
+}

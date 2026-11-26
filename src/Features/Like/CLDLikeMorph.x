@@ -1261,7 +1261,10 @@ static void CLDFlyStock(UIView *view, CGPoint loc, NSArray<UIView *> *views, NSA
         for (CALayer *l in layers) [names addObject:NSStringFromClass(l.class)];
         CLDLog(@"like fly: TikTok heart = %@", [names componentsJoinedByString:@","]);
     }
-    const CFTimeInterval hold = 0.2, fly = 0.5;
+    // 2.1.25 (owner: «анимация лайка «влетает в кнопку» как у эталона 1:1»): its numbers — the heart waits 0.26 s after TikTok
+    // pops it up, then flies 0.52 s (ease in and out) on a curve that bows left and up by 12 % of the screen, shrinking evenly
+    // to the like icon, fading by 0.35 · t²; the button jumps to 1.22 in 0.11 s and springs back.
+    const CFTimeInterval hold = 0.26, fly = 0.52;
     __weak UIView *wview = view;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(hold * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         UIView *vw = wview;
@@ -1308,20 +1311,22 @@ static void CLDFlyStock(UIView *view, CGPoint loc, NSArray<UIView *> *views, NSA
         CGFloat endScale = MAX(0.1, MIN(0.7, MIN(tr.size.width, tr.size.height) / MAX(1, MIN(hrW.size.width, hrW.size.height))));
         UIBezierPath *path = [UIBezierPath bezierPath];
         [path moveToPoint:start];
-        [path addQuadCurveToPoint:end controlPoint:CGPointMake(start.x + (end.x - start.x) * 0.3, MIN(start.y, end.y) - 80)];
+        [path addQuadCurveToPoint:end controlPoint:CGPointMake((start.x + end.x) / 2 - fabs(end.x - start.x) * 0.25,
+                                                               MIN(start.y, end.y) - w.bounds.size.height * 0.12)];
         CAKeyframeAnimation *mv = [CAKeyframeAnimation animationWithKeyPath:@"position"];
-        mv.path = path.CGPath;
-        mv.calculationMode = kCAAnimationPaced;
+        mv.path = path.CGPath;   // along the curve's own parameter, as the reference moves it
         CAKeyframeAnimation *sc = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
-        sc.values = @[ @1.0, @1.06, @(endScale) ];
-        sc.keyTimes = @[ @0, @0.18, @1 ];
+        sc.values = @[ @1.0, @(endScale) ];
+        sc.keyTimes = @[ @0, @1 ];
         CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
-        fade.values = @[ @1, @1, @0.0 ];
-        fade.keyTimes = @[ @0, @0.86, @1 ];
+        NSMutableArray *fv = [NSMutableArray array], *ft = [NSMutableArray array];
+        for (int i = 0; i <= 8; i++) { double t = i / 8.0; [fv addObject:@(1 - 0.35 * t * t)]; [ft addObject:@(t)]; }
+        fade.values = fv;
+        fade.keyTimes = ft;
         CAAnimationGroup *g = [CAAnimationGroup animation];
         g.animations = @[ mv, sc, fade ];
         g.duration = fly;
-        g.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.5 :0 :0.3 :1];
+        g.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         g.fillMode = kCAFillModeForwards;
         g.removedOnCompletion = NO;
         static int tlog;
@@ -1335,9 +1340,9 @@ static void CLDFlyStock(UIView *view, CGPoint loc, NSArray<UIView *> *views, NSA
             if (!b) return;
             [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
             CAKeyframeAnimation *bump = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
-            bump.values = @[ @1, @1.24, @0.94, @1 ];
-            bump.keyTimes = @[ @0, @0.35, @0.7, @1 ];
-            bump.duration = 0.34;
+            bump.values = @[ @1, @1.22, @0.93, @1.02, @1 ];
+            bump.keyTimes = @[ @0, @0.31, @0.62, @0.84, @1 ];
+            bump.duration = 0.35;
             [b.layer addAnimation:bump forKey:@"cld.bump"];
             // 2.1.8 (owner: «лайки не меняют цвета под акцент после анимации «летит в лайк»»): TikTok sets the liked heart
             // while ours is still flying, and the button is not laid out again after that: its colour is put in the

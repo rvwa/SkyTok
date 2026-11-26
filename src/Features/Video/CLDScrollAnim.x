@@ -7,6 +7,11 @@
 //   • Стопка — the page being left stays where it is, sinks a little and dims, and the next one slides over it;
 //   • Куб — the two pages are faces of a cube turning about their shared edge, the face turning away in shade.
 // Only layer transforms of the cells: TikTok's layout, touches and playback are untouched; at rest every page is flat.
+//
+// 2.1.25 (owner: «анимации листания вообще не работают»): it was tied to one feed class (AWENewFeedTableView); a feed
+// TikTok scrolls with another view (a collection, its own pager) got nothing. Now any vertical, page-by-page scroll view
+// as tall as most of the screen, on a feed screen, is the feed: its pages are its visible cells (a table or a
+// collection) or, for a plain pager, its page-sized children.
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import "CLDSettings.h"
@@ -39,7 +44,39 @@ static void CLDFlat(UIView *cell) {
     if (s && s.opacity != 0) s.opacity = 0;
 }
 
-static void CLDScrollApply(UITableView *tv) {
+// The pages on screen: a table's / collection's visible cells, or a plain pager's page-tall children.
+static NSArray<UIView *> *CLDPages(UIScrollView *sv) {
+    if ([sv isKindOfClass:UITableView.class]) return ((UITableView *)sv).visibleCells;
+    if ([sv isKindOfClass:UICollectionView.class]) return ((UICollectionView *)sv).visibleCells;
+    NSMutableArray *out = [NSMutableArray array];
+    CGFloat H = sv.bounds.size.height;
+    for (UIView *v in sv.subviews) if (!v.hidden && fabs(v.frame.size.height - H) < 2 && v.frame.size.width > sv.bounds.size.width * 0.9) [out addObject:v];
+    return out;
+}
+static const void *kFeedKey = &kFeedKey;   // on a scroll view: @YES / @NO once known
+static BOOL CLDIsFeed(UIScrollView *sv) {
+    NSNumber *known = objc_getAssociatedObject(sv, kFeedKey);
+    if (known) return known.boolValue;
+    CGSize b = sv.bounds.size;
+    if (!sv.window || b.height < 100) return NO;   // not decided yet
+    BOOL feed = NO;
+    // until it is page-tall with more than one page loaded it is not judged (a feed opens with no videos yet)
+    if (b.height < UIScreen.mainScreen.bounds.size.height * 0.6 || sv.contentSize.width > b.width + 1 || sv.contentSize.height < b.height * 1.5) return NO;
+    {
+        NSString *cn = NSStringFromClass(sv.class);
+        if ([cn containsString:@"Feed"] && ([cn containsString:@"Table"] || [cn containsString:@"Collection"] || [cn containsString:@"Scroll"])) feed = YES;
+        else if (sv.isPagingEnabled) {
+            for (UIResponder *r = sv.nextResponder; r; r = r.nextResponder)
+                if ([r isKindOfClass:UIViewController.class]) { feed = [NSStringFromClass(r.class) containsString:@"Feed"]; break; }
+        }
+        // never the comments, a profile grid or a horizontal pager inside a video
+        if ([cn containsString:@"Comment"] || [cn containsString:@"Profile"] || [cn containsString:@"Live"]) feed = NO;
+    }
+    objc_setAssociatedObject(sv, kFeedKey, @(feed), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return feed;
+}
+
+static void CLDScrollApply(UIScrollView *tv) {
     NSInteger mode = CLDScrollMode();
     CGFloat H = tv.bounds.size.height;
     if (H < 100) return;
@@ -51,7 +88,7 @@ static void CLDScrollApply(UITableView *tv) {
     CGFloat y = shown ? shown.bounds.origin.y : tv.contentOffset.y;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    for (UITableViewCell *cell in tv.visibleCells) {
+    for (UIView *cell in CLDPages(tv)) {
         if (mode == 0 || UIAccessibilityIsReduceMotionEnabled()) { CLDFlat(cell); continue; }
         CGFloat p = (cell.frame.origin.y - y) / H;
         if (fabs(p) < 0.001 || fabs(p) >= 1) { CLDFlat(cell); continue; }
@@ -87,13 +124,13 @@ static void CLDScrollApply(UITableView *tv) {
 
 // Every frame while the feed moves (and a little after the last move: the glide to the page).
 static CADisplayLink *gScrollLink;
-static __weak UITableView *gScrollTV;
+static __weak UIScrollView *gScrollTV;
 static CFTimeInterval gScrollUntil;
 @interface CLDScrollTicker : NSObject
 @end
 @implementation CLDScrollTicker
 + (void)tick:(CADisplayLink *)l {
-    UITableView *tv = gScrollTV;
+    UIScrollView *tv = gScrollTV;
     BOOL moving = tv.layer.animationKeys.count > 0 || tv.isDragging || tv.isDecelerating;
     if (!tv.window || (!moving && CACurrentMediaTime() > gScrollUntil)) {
         [l invalidate];
@@ -104,7 +141,7 @@ static CFTimeInterval gScrollUntil;
     @try { CLDScrollApply(tv); } @catch (__unused NSException *e) {}
 }
 @end
-static void CLDScrollKick(UITableView *tv) {
+static void CLDScrollKick(UIScrollView *tv) {
     if (CLDScrollMode() == 0) return;
     gScrollTV = tv;
     gScrollUntil = CACurrentMediaTime() + 0.7;
@@ -114,23 +151,41 @@ static void CLDScrollKick(UITableView *tv) {
     [gScrollLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
-%hook AWENewFeedTableView
+static const void *kTouchedKey = &kTouchedKey;   // pages were bent here once (set back flat when the mode is turned off)
+static void CLDFeedMoved(UIScrollView *sv, BOOL animated) {
+    NSInteger mode = CLDScrollMode();
+    if (mode == 0) {
+        if (objc_getAssociatedObject(sv, kTouchedKey)) {
+            objc_setAssociatedObject(sv, kTouchedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            for (UIView *c in CLDPages(sv)) CLDFlat(c);
+        }
+        return;
+    }
+    if (!CLDIsFeed(sv)) return;
+    objc_setAssociatedObject(sv, kTouchedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!animated) CLDScrollApply(sv);
+    CLDScrollKick(sv);
+}
+%hook UIScrollView
 - (void)setContentOffset:(CGPoint)o {
     %orig;
-    @try { CLDScrollApply((UITableView *)self); CLDScrollKick((UITableView *)self); } @catch (__unused NSException *e) {}
+    @try { CLDFeedMoved((UIScrollView *)self, NO); } @catch (__unused NSException *e) {}
 }
 - (void)setContentOffset:(CGPoint)o animated:(BOOL)animated {
     %orig;
-    @try { CLDScrollKick((UITableView *)self); } @catch (__unused NSException *e) {}
+    @try { CLDFeedMoved((UIScrollView *)self, YES); } @catch (__unused NSException *e) {}
 }
+%end
+// The classic feed lays its cells out again on its own: they are bent back right away.
+%hook AWENewFeedTableView
 - (void)layoutSubviews {
     %orig;
-    @try { CLDScrollApply((UITableView *)self); } @catch (__unused NSException *e) {}
+    @try { if (CLDScrollMode() && CLDIsFeed((UIScrollView *)self)) CLDScrollApply((UIScrollView *)self); } @catch (__unused NSException *e) {}
 }
 %end
 
 BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;
-    if (objc_getClass("AWENewFeedTableView")) %init;
+    %init(AWENewFeedTableView = objc_getClass("AWENewFeedTableView") ?: objc_getClass("UITableView"));
 }
