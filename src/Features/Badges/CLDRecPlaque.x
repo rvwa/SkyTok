@@ -524,6 +524,13 @@ static void CLDFitPart(UIView *v, CGFloat dy, CGFloat limit, CGFloat exact) {
     if (!CGRectEqualToRect(f, cur)) v.frame = f;
     objc_setAssociatedObject(v, kFitKey, @[[NSValue valueWithCGRect:base], [NSValue valueWithCGRect:f]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
+// The frame TikTok gave a part (before our move of it), as CLDFitPart reads it.
+static CGRect CLDPartBase(UIView *v) {
+    NSArray<NSValue *> *saved = objc_getAssociatedObject(v, kFitKey);
+    CGRect cur = v.frame;
+    if (saved.count == 2 && CGRectEqualToRect(cur, saved[1].CGRectValue)) return saved[0].CGRectValue;
+    return cur;
+}
 static UILabel *CLDBioText(UIView *root) {
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:root.subviews];
     for (int n = 0; q.count && n < 200; n++) {
@@ -613,13 +620,26 @@ static void CLDFitBio(UIView *bio) {
             objc_setAssociatedObject(text, kNeedKey, @[@(sig), @(w), @(need)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
-    for (UIView *v in bio.subviews) {
-        if ([v isKindOfClass:CLDOwnButton.class] || [v isKindOfClass:CLDProfileCapsule.class]) continue;
+    // 2.1.28 (owner: «в новом профиле ссылка при нажатии съезжает вниз»): a tap on the link makes TikTok lay the link out
+    // again under the bio text — the text we had already moved down — and the link was moved down once more. The parts are
+    // gone through top to bottom; one TikTok has already put under the moved part above it is left where it is.
+    NSArray<UIView *> *parts = [bio.subviews sortedArrayUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        CGFloat ya = CGRectGetMinY(CLDPartBase(a)), yb = CGRectGetMinY(CLDPartBase(b));
+        return ya < yb ? NSOrderedAscending : ya > yb ? NSOrderedDescending : NSOrderedSame;
+    }];
+    CGFloat prevMax = -1;
+    for (UIView *v in parts) {
+        if ([v isKindOfClass:CLDOwnButton.class] || [v isKindOfClass:CLDProfileCapsule.class] || [v isKindOfClass:NSClassFromString(@"CLDProfilePlate")]) continue;
         if (CLDShiftByConstraint(bio, v, on ? top : 0, on ? foot : 0)) {   // TikTok's constraints carry it
             CLDFitPart(v, 0, 0, 0);   // a frame moved by 2.1.14–2.1.15 goes back
+            if (!v.hidden) prevMax = MAX(prevMax, CGRectGetMaxY(v.frame));
             continue;
         }
-        CLDFitPart(v, on ? top : 0, limit, 0);
+        CGFloat dy = on ? top : 0;
+        CGRect base = CLDPartBase(v);
+        if (dy > 0 && prevMax > 0 && base.size.height > 0 && CGRectGetMinY(base) >= prevMax - 1) dy = 0;
+        CLDFitPart(v, dy, limit, 0);
+        if (!v.hidden && v.frame.size.height > 0) prevMax = MAX(prevMax, CGRectGetMaxY(v.frame));
         // its inner boxes were stretched to the old height as well
         NSMutableArray<UIView *> *level = [NSMutableArray arrayWithArray:v.subviews];
         for (int d = 0; d < 3 && level.count; d++) {

@@ -98,8 +98,11 @@ static BOOL gTaller;   // the row height hook is in: there is a line for the tim
         CGRect bubble = CLDBubbleIn(me, l);
         CGSize ts = [l sizeThatFits:CGSizeMake(200, kTimeLine)];
         BOOL right = !CGRectIsNull(bubble) && CGRectGetMidX(bubble) > W / 2;
-        CGFloat x = CGRectIsNull(bubble) ? 16 : right ? CGRectGetMaxX(bubble) - ts.width - 6 : CGRectGetMinX(bubble) + 6;
-        CGFloat y = CGRectIsNull(bubble) ? H - kTimeLine + 2 : CGRectGetMaxY(bubble) + 3;
+        // 2.1.28 (owner: «время сообщений полностью как у эталона, то же место»): its place exactly — an incoming message's time
+        // starts at the message's own left edge, an outgoing one's ends at its right edge, and it sits at the bottom of the
+        // 20 pt strip added under the message.
+        CGFloat x = CGRectIsNull(bubble) ? 16 : right ? CGRectGetMaxX(bubble) - ts.width : CGRectGetMinX(bubble);
+        CGFloat y = CGRectIsNull(bubble) ? H - ts.height : CGRectGetMaxY(bubble) + kTimeLine - ts.height;
         y = MIN(y, H - ts.height - 1);
         l.frame = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
         [me bringSubviewToFront:l];

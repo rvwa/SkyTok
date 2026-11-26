@@ -284,6 +284,11 @@
   "uk": "- Унизу меню — підпис: версія, версія TikTok, автор, ліцензія.",
   "be": "- Унізе меню — подпіс: версія, версія TikTok, аўтар, ліцэнзія."
  },
+ "- Время сообщений стоит ровно у края сообщения, внизу под ним.": {
+  "en": "- A message's time sits right at the message's edge, under it.",
+  "uk": "- Час повідомлень стоїть рівно біля краю повідомлення, внизу під ним.",
+  "be": "- Час паведамленняў стаіць роўна каля краю паведамлення, унізе пад ім."
+ },
  "- Вход в Sky Patcher через твой аккаунт TikTok: SkyTok спрашивает, войти ли, и возвращает в патчер.": {
   "en": "- Sign in to Sky Patcher with your TikTok account: SkyTok asks whether to sign in and sends you back to the patcher.",
   "uk": "- Вхід у Sky Patcher через твій акаунт TikTok: SkyTok питає, чи увійти, і повертає в патчер.",
