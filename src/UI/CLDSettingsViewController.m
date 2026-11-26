@@ -29,10 +29,12 @@
 #import "CLDBadgeView.h"
 #import "CLDSparkChip.h"
 #import "CLDCatAsset.h"
+#import "CLDPreviewArt.h"
 #import <AVFoundation/AVFoundation.h>
 #import <PhotosUI/PhotosUI.h>
 #import <objc/runtime.h>
 UIImage *CLDAvatarFramePreview(NSInteger kind);
+NSString *CLDCrashReportText(NSUInteger maxFiles);
 BOOL CLDTikTokGlassOn(void);   // CLDTikTokGlass.x
 BOOL CLDStreakClosed(void);
 NSData *CLDEmojiFixSpacing(NSData *font);
@@ -1411,6 +1413,43 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     [box addSubview:line];
     return [self previewRow:box height:90];
 }
+// 2.1.30: the owner's cat stands in for the pictures of the previews (an author on the phone, the avatar); one cat for
+// each opening of the menu.
+- (UIImage *)menuCat {
+    static const void *kMenuCatKey = &kMenuCatKey;
+    UIImage *img = objc_getAssociatedObject(self, kMenuCatKey);
+    if (!img) {
+        img = [UIImage imageWithData:CLDNextCatData()];
+        if (img) objc_setAssociatedObject(self, kMenuCatKey, img, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return img;
+}
+// 2.1.30 (the reference's phone): the feed as the switches below make it look; it follows them while the menu is open.
+- (CLDRowView *)phonePreviewRow {
+    CLDPhoneArt *a = [CLDPhoneArt art];
+    a.avatar = [self menuCat];
+    return [self previewRow:a height:250];
+}
+// 2.1.30 (the reference's frames card): the avatar large, in its shape and frame.
+- (CLDRowView *)avatarPreviewRow {
+    CLDAvatarArt *a = [CLDAvatarArt art];
+    a.picture = [self menuCat];
+    a.framed = [[CLDRegistry.shared frameIDForUID:[CLDRegistry.shared currentUID]] isEqualToString:@"rays"];
+    return [self previewRow:a height:150];
+}
+// 2.1.30 (the reference's cat card): a cat as wide as the list, r28; a tap opens all the cats.
+- (CLDRowView *)catPreviewRow {
+    UIImageView *iv = [[UIImageView alloc] initWithImage:[self menuCat]];
+    iv.contentMode = UIViewContentModeScaleAspectFill;
+    iv.clipsToBounds = YES;
+    iv.layer.cornerRadius = 28;
+    iv.layer.cornerCurve = kCACornerCurveContinuous;
+    CLDRowView *r = [self previewRow:iv height:190];
+    r.accessibilityLabel = CLDL(@"Коты и кошки подписчиков ✅");
+    __weak typeof(self) ws = self;
+    r.onTap = ^{ [ws showCat]; };
+    return r;
+}
 // The accent on things it colours: a filled button, a tonal chip, a liked heart.
 - (CLDRowView *)accentPreviewRow {
     CLDTheme *t = CLDTheme.shared;
@@ -2324,6 +2363,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self toggleRow:@"square.on.square" title:CLDL(@"Цвет акцента на все фоны")
                subtitle:CLDL(@"фоны, плашки, кнопки и чипы TikTok в тонах акцента") key:@"feature.accentSurfaces"],
         [self groupRow:CLDL(@"Вид")],
+        [self phonePreviewRow],
         [self toggleRow:@"dock.rectangle" title:CLDL(@"Новый таббар")
                subtitle:CLDL(@"капсула Material 3, вкладка раскрывается с подписью · после перезапуска") key:@"feature.m3TabBar"],
         [self valueRow:@"plus.app" title:CLDL(@"Кнопка «+»") value:[self plusModeName] tap:^{
@@ -2354,6 +2394,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     // Функции
     [self addSection:CLDL(@"Функции") rows:@[
         [self groupRow:CLDL(@"Видео")],
+        [self phonePreviewRow],
         // 2.1.19 (owner: «в настройках скачивания видео без водяного знака можно выбрать битрейт, фпс, разрешение»).
         [self fn:[self toggleRow:@"arrow.down.circle" title:CLDL(@"Загрузки") subtitle:CLDL(@"Поделиться → Скачать: видео или аудио") key:kFlagDownloads]
              key:kFlagDownloads options:@[
@@ -2571,6 +2612,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     // 2.1.6: «Форма аватара» is a function with its own page (the shape, banners, the spin); the frame stays a row of
     // the section. The outline colour row is gone with the outline itself (removed in 2.1.4).
     [self addSection:CLDL(@"Аватар") rows:@[
+        [self avatarPreviewRow],
         [self fn:[self toggleRow:@"person.crop.circle" title:CLDL(@"Форма аватара") subtitle:CLDL(@"у всех аватарок — только на этом устройстве") key:kFlagAvatarShape]
              key:kFlagAvatarShape options:@[
             [self groupRow:CLDL(@"Форма")],
@@ -2701,6 +2743,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                   tap:^{ CLDDeleteAllReposts(ws); }],
     ]];
     [self addSection:CLDL(@"Смифно") rows:@[
+        [self catPreviewRow],
         [self toggleRow:@"sparkles" title:CLDL(@"Невесомость") subtitle:CLDL(@"встряхни — интерфейс поплывёт, ещё раз — вернётся") key:@"fun.zeroG"],
         [self toggleRow:@"hare" title:CLDL(@"Конаты") subtitle:CLDL(@"прыгают по экрану, прячутся, когда печатаешь") key:@"feature.konata"],
         [self linkRow:@"slider.horizontal.3" title:CLDL(@"Настройки конат") subtitle:CLDL(@"сколько, где ходят, касания, размер, звук, картинка")
@@ -3656,6 +3699,9 @@ NSString *CLDUIDump(void) {
     }
     [r appendString:@"----\n"];
     [r appendString:[CLDLogger dump]];
+    // 2.1.30: what the last crashes wrote (CLDCrashCatch.m), newest first.
+    NSString *crashes = CLDCrashReportText(3);
+    if (crashes) { [r appendString:CLDL(@"\n==== прошлые вылеты ====\n")]; [r appendString:crashes]; }
     return r;
 }
 

@@ -21,6 +21,7 @@
 #import "CLDSafeKV.h"
 #import <objc/message.h>
 #import <Photos/Photos.h>
+#import <AVFoundation/AVFoundation.h>
 
 static const void *kCLDPassThroughKey = &kCLDPassThroughKey;
 
@@ -578,25 +579,80 @@ static NSURL *CLDStickerFileURL(UIView *panel) {
 }
 
 static void CLDSaveStickerImage(UIView *panel);
-static void CLDSaveSticker(UIView *panel) {
-    NSURL *file = nil;
-    @try { file = CLDStickerFileURL(panel); } @catch (__unused NSException *e) {}
-    if (file) {
-        CLDDownloadHUD *hud = [CLDDownloadHUD showInKeyWindow];
-        [hud setTitle:CLDL(@"Сохраняю стикер") subtitle:nil];
-        [hud setProgress:0.3];
-        CLDLog(@"sticker: saving the sticker's file %@", file.host);
-        __weak UIView *wp = panel;
-        CLDStickerSave(file, YES, ^(BOOL ok) {
-            if (ok) { [hud finishWithTitle:CLDL(@"Стикер сохранён") subtitle:CLDL(@"в галерее")]; return; }
-            // Not a moving sticker (or its file was not found): the picture, as before.
-            [hud failWithTitle:CLDL(@"Сохраняю картинку стикера")];
-            UIView *p = wp;
-            if (p) CLDSaveStickerImage(p);
-        });
-        return;
+extern void CLDStickerSaveFrames(NSArray<UIImage *> *frames, NSArray<NSNumber *> *delays, BOOL asVideo, void (^done)(BOOL ok));
+NSArray<UIImage *> *CLDFramesOfImage(id img, NSArray<NSNumber *> **delays);
+
+// 2.1.30 (owner: «стикеры не скачиваются»): the panel itself is asked first, as the comments' saver does: a video
+// sticker's player file, then the frames its largest animated view is playing (TikTok's decoder already read them),
+// then the file found in the models, then the still picture. Each try is written to the log («sticker panel: …»).
+static NSURL *CLDPanelPlayerURL(CALayer *l, int depth) {
+    if ([l isKindOfClass:AVPlayerLayer.class]) {
+        AVAsset *a = ((AVPlayerLayer *)l).player.currentItem.asset;
+        if ([a isKindOfClass:AVURLAsset.class]) return ((AVURLAsset *)a).URL;
     }
-    CLDSaveStickerImage(panel);
+    if (depth <= 0) return nil;
+    for (CALayer *s in l.sublayers) { NSURL *u = CLDPanelPlayerURL(s, depth - 1); if (u) return u; }
+    return nil;
+}
+static NSArray<UIImage *> *CLDPanelFrames(UIView *root, NSArray<NSNumber *> **delays, NSString **where) {
+    NSArray *best = nil, *bestDelays = nil;
+    CGFloat bestArea = 0;
+    NSMutableArray<UIView *> *level = [NSMutableArray arrayWithObject:root];
+    for (int d = 0; d < 14 && level.count; d++) {
+        NSMutableArray *next = [NSMutableArray array];
+        for (UIView *v in level) {
+            if (v.hidden || v.alpha < 0.01) continue;
+            [next addObjectsFromArray:v.subviews];
+            CGFloat area = v.bounds.size.width * v.bounds.size.height;
+            if (area < 40 * 40 || area <= bestArea) continue;
+            for (NSString *k in @[@"animateImage", @"animatedImage", @"image"]) {
+                SEL sel = NSSelectorFromString(k);
+                if (![v respondsToSelector:sel]) continue;
+                id img = ((id (*)(id, SEL))objc_msgSend)(v, sel);
+                NSArray *ds = nil;
+                NSArray *f = CLDFramesOfImage(img, &ds);
+                if (f.count > 1) { best = f; bestDelays = ds; bestArea = area; if (where) *where = NSStringFromClass(v.class); break; }
+            }
+        }
+        level = next;
+    }
+    if (delays) *delays = bestDelays;
+    return best;
+}
+
+static NSString *CLDPanelName(UIView *panel) {
+    id owner = [panel.nextResponder isKindOfClass:UIViewController.class] ? panel.nextResponder : panel;
+    return NSStringFromClass([owner class]);
+}
+static void CLDSaveSticker(UIView *panel) {
+    NSURL *player = nil, *file = nil;
+    NSArray<UIImage *> *frames = nil;
+    NSArray<NSNumber *> *delays = nil;
+    NSString *where = nil;
+    @try { player = CLDPanelPlayerURL(panel.layer, 14); } @catch (__unused NSException *e) {}
+    if (!(player.isFileURL || [player.scheme hasPrefix:@"http"])) player = nil;
+    @try { if (!player) frames = CLDPanelFrames(panel, &delays, &where); } @catch (__unused NSException *e) {}
+    @try { if (!player && !frames) file = CLDStickerFileURL(panel); } @catch (__unused NSException *e) {}
+    UIImageView *iv = CLDLargestImageView(panel);
+    CLDLog(@"sticker panel: %@, player %@, %lu frames (%@), file %@%@, picture %@ %.0fx%.0f",
+           CLDPanelName(panel), player.lastPathComponent ?: @"-", (unsigned long)frames.count, where ?: @"-",
+           file.host ?: @"-", file ? [@"/…" stringByAppendingString:file.lastPathComponent ?: @""] : @"",
+           iv ? NSStringFromClass(iv.class) : @"-", iv.bounds.size.width, iv.bounds.size.height);
+    __weak UIView *wp = panel;
+    void (^still)(void) = ^{ UIView *p = wp; if (p) CLDSaveStickerImage(p); else CLDLog(@"sticker panel: closed before the picture was saved"); };
+    if (!player && !frames && !file) { still(); return; }
+    CLDDownloadHUD *hud = [CLDDownloadHUD showInKeyWindow];
+    [hud setTitle:CLDL(@"Сохраняю стикер") subtitle:nil];
+    [hud setProgress:0.3];
+    void (^done)(BOOL) = ^(BOOL ok) {
+        if (ok) { [hud finishWithTitle:CLDL(@"Стикер сохранён") subtitle:CLDL(@"в галерее")]; return; }
+        // Not a moving sticker after all (or its file did not open): the picture, as before.
+        CLDLog(@"sticker panel: the animated sticker did not save, saving its picture");
+        [hud failWithTitle:CLDL(@"Сохраняю картинку стикера")];
+        still();
+    };
+    if (frames) CLDStickerSaveFrames(frames, delays, YES, done);
+    else CLDStickerSave(player ?: file, YES, done);
 }
 
 static void CLDSaveStickerImage(UIView *panel) {
@@ -605,7 +661,7 @@ static void CLDSaveStickerImage(UIView *panel) {
     CLDDownloadHUD *hud = [CLDDownloadHUD showInKeyWindow];
     [hud setTitle:CLDL(@"Сохраняю стикер") subtitle:nil];
     [hud setProgress:0.3];
-    if (!img) { [hud failWithTitle:CLDL(@"Стикер не найден")]; return; }
+    if (!img) { CLDLog(@"sticker panel: no picture found in %@", CLDPanelName(panel)); [hud failWithTitle:CLDL(@"Стикер не найден")]; return; }
     NSData *data = nil;
     SEL animated = NSSelectorFromString(@"animatedImageData");   // YYImage (animated stickers)
     if ([img respondsToSelector:animated]) data = ((id (*)(id, SEL))objc_msgSend)(img, animated);
@@ -649,6 +705,7 @@ static void CLDAddStickerButton(UIView *panel) {
         [b.topAnchor constraintEqualToAnchor:panel.topAnchor constant:14],
     ]];
     objc_setAssociatedObject(panel, kStickerBtnKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CLDLog(@"sticker panel: «Скачать» added to %@", CLDPanelName(panel));
 }
 
 %hook _TtC17TikTokIMImplSwift34IMStickerDetailPanelViewController
@@ -659,6 +716,14 @@ static void CLDAddStickerButton(UIView *panel) {
 %end
 
 %hook AWEIMStickerPreviewPanelViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    @try { CLDAddStickerButton(((UIViewController *)self).view); } @catch (__unused NSException *e) {}
+}
+%end
+
+// 2.1.30: TikTok 47.9 opens the stickers people made with AI in a panel of its own.
+%hook AWEIMImagineStickerDetailPanelViewController
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     @try { CLDAddStickerButton(((UIViewController *)self).view); } @catch (__unused NSException *e) {}

@@ -9,6 +9,7 @@ TWEAK_NAME = SkyTok
 SkyTok_FILES = Tweak.x \
                   UI/Components/CLDStickerPicker.m UI/Components/CLDScrollAnimPicker.m \
                   Core/CLDLogger.m \
+                  Features/Debug/CLDCrashCatch.m \
                   Core/CLDFiles.m \
                   UI/CLDAdminViewController.m \
                   UI/Components/CLDTileGrid.m \
@@ -28,6 +29,7 @@ SkyTok_FILES = Tweak.x \
                   UI/Components/CLDSparkChip.m \
                   UI/Components/CLDSurfaceView.m \
                   UI/Components/CLDRowView.m \
+                  UI/Components/CLDPreviewArt.m \
                   UI/Components/CLDSheet.m \
                   UI/Components/CLDPickerHost.m \
                   UI/CLDSettingsViewController.m \
