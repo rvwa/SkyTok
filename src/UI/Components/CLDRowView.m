@@ -393,8 +393,10 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 }
 - (CGFloat)preferredHeight {
     CLDTheme *t = CLDTheme.shared;
-    if (!CLDM3()) return t.rowHeight + (_below ? 54 : 0);
-    if (_below) return 56 + 40 + 14;
+    CGFloat bh = _below.bounds.size.height > 1 ? _below.bounds.size.height : 40;
+    if (_below && !_title.text.length && !_symbolName.length) return bh + 24;   // 2.1.26: a preview tile — the picture only
+    if (!CLDM3()) return t.rowHeight + (_below ? bh + 14 : 0);
+    if (_below) return 56 + bh + 14;
     if (_subtitle.superview && ![self folded]) {
         CGFloat w = UIScreen.mainScreen.bounds.size.width - 32 - 56 - 16 - (_chevron ? 24 : 0) - (_valueLabel ? 90 : 0);
         CGFloat h = [_subtitle.text boundingRectWithSize:CGSizeMake(MAX(60, w), CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin
@@ -518,13 +520,18 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
         [CATransaction commit];
     }
     if (CLDM3()) { [self layoutM3]; return; }
+    if (_below && !_title.text.length && !_symbolName.length) {
+        _icon.hidden = YES; _chip.hidden = YES; _separator.hidden = YES;
+        _below.frame = CGRectMake(pad, 12, W - pad * 2, H - 24);
+        return;
+    }
     _icon.hidden = YES;
     _chip.hidden = NO;
     _subtitle.hidden = NO;
     _highlight.hidden = NO;
     _separator.hidden = !_showSeparator;
     _title.numberOfLines = 1;
-    if (_below) _below.frame = CGRectMake(pad, H - 48, W - pad * 2, 40);
+    if (_below) { CGFloat bh = _below.bounds.size.height > 1 ? _below.bounds.size.height : 40; _below.frame = CGRectMake(pad, H - bh - 8, W - pad * 2, bh); }
 
     _highlight.frame = self.bounds;
     _separator.frame = CGRectMake(pad + chip + 14, 0, W - (pad + chip + 14), 1.0 / UIScreen.mainScreen.scale);
@@ -575,6 +582,11 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 // a choice row holds its segments under the name.
 - (void)layoutM3 {
     CGFloat W = self.bounds.size.width, H = self.bounds.size.height, pad = 16;
+    if (_below && !_title.text.length && !_symbolName.length) {   // a preview tile
+        _icon.hidden = YES; _chip.hidden = YES; _separator.hidden = YES; _highlight.hidden = YES;
+        _below.frame = CGRectMake(pad, 12, W - pad * 2, H - 24);
+        return;
+    }
     CGFloat top = _below ? 56 : H;   // the line with the name
     BOOL hasIcon = _icon.image != nil;
     _icon.hidden = !hasIcon;
@@ -619,7 +631,7 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
         CGFloat th = MIN(ceil([_title sizeThatFits:CGSizeMake(textW, CGFLOAT_MAX)].height), 42);
         _title.frame = CGRectMake(textX, (top - th) / 2, textW, th);
     }
-    if (_below) _below.frame = CGRectMake(pad, 56, W - pad * 2, 40);
+    if (_below) { CGFloat bh = _below.bounds.size.height > 1 ? _below.bounds.size.height : 40; _below.frame = CGRectMake(pad, 56, W - pad * 2, bh); }
 }
 @end
 
@@ -691,6 +703,93 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     _chosen = i;
     [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.3 options:UIViewAnimationOptionBeginFromCurrentState
                      animations:^{ [self paint]; [self layoutSubviews]; } completion:nil];
+    if (self.onPick) self.onPick(i);
+}
+@end
+
+@implementation CLDTileChoice {
+    NSMutableArray<UIView *> *_tiles;
+    NSInteger _chosen;
+    CGSize _tile;
+}
+- (instancetype)initWithImages:(NSArray<UIImage *> *)images labels:(NSArray<NSString *> *)labels chosen:(NSInteger)chosen tile:(CGSize)tile {
+    if ((self = [super initWithFrame:CGRectMake(0, 0, 300, tile.height)])) {
+        _chosen = chosen;
+        _tile = tile;
+        self.showsHorizontalScrollIndicator = NO;
+        self.alwaysBounceHorizontal = YES;
+        self.clipsToBounds = NO;
+        _tiles = [NSMutableArray array];
+        NSUInteger n = MAX(images.count, labels.count);
+        for (NSUInteger i = 0; i < n; i++) {
+            UIView *t = [UIView new];
+            t.tag = (NSInteger)i;
+            UIImageView *iv = [[UIImageView alloc] initWithImage:i < images.count ? images[i] : nil];
+            iv.contentMode = UIViewContentModeScaleAspectFit;
+            iv.tag = 1;
+            [t addSubview:iv];
+            UILabel *l = [UILabel new];
+            l.tag = 2;
+            l.text = i < labels.count ? labels[i] : nil;
+            l.textAlignment = NSTextAlignmentCenter;
+            l.adjustsFontSizeToFitWidth = YES;
+            l.minimumScaleFactor = 0.7;
+            [t addSubview:l];
+            [t addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)]];
+            [self addSubview:t];
+            [_tiles addObject:t];
+        }
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CLDTheme *t = CLDTheme.shared;
+    CGFloat x = 0, gap = 8, H = self.bounds.size.height;
+    for (UIView *tile in _tiles) {
+        BOOL on = tile.tag == _chosen;
+        tile.frame = CGRectMake(x, 0, _tile.width, H);
+        UIImageView *iv = [tile viewWithTag:1];
+        UILabel *l = [tile viewWithTag:2];
+        if (_dots) {
+            tile.backgroundColor = UIColor.clearColor;
+            iv.frame = CGRectInset(tile.bounds, on ? 5 : 2, on ? 5 : 2);
+            iv.layer.cornerRadius = on ? 10 : iv.bounds.size.width / 2;
+            iv.clipsToBounds = YES;
+            tile.layer.cornerRadius = 14;
+            tile.layer.borderWidth = on ? 2 : 0;
+            tile.layer.borderColor = t.textPrimary.CGColor;
+            l.hidden = YES;
+        } else {
+            tile.backgroundColor = CLDMixColor(t.surface, t.textPrimary, 0.06);
+            tile.layer.cornerRadius = 20;
+            tile.layer.cornerCurve = kCACornerCurveContinuous;
+            tile.layer.borderWidth = on ? 2 : 0;
+            tile.layer.borderColor = t.accentBright.CGColor;
+            CGFloat ih = l.text.length ? H - 34 : H - 16;
+            iv.frame = CGRectMake(8, 8, _tile.width - 16, ih);
+            l.frame = CGRectMake(4, H - 24, _tile.width - 8, 18);
+            l.font = [t bodyFontOfSize:12 weight:on ? UIFontWeightSemibold : UIFontWeightRegular];
+            l.textColor = on ? t.textPrimary : t.textMuted;
+            l.hidden = !l.text.length;
+        }
+        x += _tile.width + gap;
+    }
+    self.contentSize = CGSizeMake(MAX(0, x - gap), H);
+}
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window || _chosen < 0 || _chosen >= (NSInteger)_tiles.count) return;
+    [self layoutIfNeeded];   // the chosen tile in sight
+    CGRect f = _tiles[_chosen].frame;
+    CGFloat maxX = MAX(0, self.contentSize.width - self.bounds.size.width);
+    self.contentOffset = CGPointMake(MIN(maxX, MAX(0, CGRectGetMidX(f) - self.bounds.size.width / 2)), 0);
+}
+- (void)tapped:(UITapGestureRecognizer *)g {
+    NSInteger i = g.view.tag;
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    _chosen = i;
+    [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.3 options:0 animations:^{ [self layoutSubviews]; } completion:nil];
     if (self.onPick) self.onPick(i);
 }
 @end

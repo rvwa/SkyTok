@@ -1,6 +1,7 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 #import "CLDFiles.h"
 #import "CLDSettingsViewController.h"
+#import "CLDColorPicker.h"
 #import "CLDLoc.h"
 #import "CLDVersion.h"
 #import "CLDSettings.h"
@@ -502,6 +503,19 @@ static NSInteger CLDAccentRow(CLDAccent a) {
 // System colour wheel/grid/sliders; the pick is saved when the picker closes, so
 // dragging through colours doesn't flood every module with change notifications.
 - (void)pickColorForKey:(NSString *)key title:(NSString *)title {
+    // 2.1.26 (owner: «сделай красивее кастомные пикеры цветов везде»): the mod's own colour window (CLDColorPicker); the
+    // pick is saved by the same code the system picker's «Готово» ran.
+    self.pickingColorKey = key;
+    self.pickedColor = nil;
+    __weak typeof(self) ws = self;
+    [CLDColorPicker showWithTitle:title initial:[self colorForKey:key] ?: CLDTheme.shared.accentBright onPick:^(UIColor *c) {
+        typeof(self) me = ws;
+        if (!me) return;
+        me.pickedColor = nil;
+        [me savePickedColor:c];
+    } onCancel:^{ ws.pickingColorKey = nil; }];
+}
+- (void)systemPickColorForKey:(NSString *)key title:(NSString *)title {
     UIColorPickerViewController *p = [UIColorPickerViewController new];
     p.delegate = self;
     p.title = title;
@@ -543,9 +557,13 @@ static NSString *CLDHexOfColor(UIColor *c) {
     [CLDPickerHost present:vc from:self];
 }
 - (void)colorPickerViewControllerDidFinish:(UIColorPickerViewController *)vc {
+    [self savePickedColor:self.pickedColor ?: vc.selectedColor];
+}
+// What a colour window gave is saved under the key it was opened for (the mod's own window and the system one).
+- (void)savePickedColor:(UIColor *)picked {
     NSString *key = self.pickingColorKey;
     self.pickingColorKey = nil;
-    NSString *hex = key ? CLDHexOfColor(self.pickedColor ?: vc.selectedColor) : nil;
+    NSString *hex = key ? CLDHexOfColor(picked) : nil;
     self.pickedColor = nil;
     if (!hex) return;
     if ([key isEqualToString:@"_badgeGrad"] && self.gradBadge) {   // 2.1.4: the custom badge's own gradient
@@ -1328,6 +1346,196 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
 }
 - (void)endGridEditing { [_grid setEditing:NO animated:YES]; }
 
+- (void)chooseAccentRow:(NSInteger)row {
+    __weak typeof(self) ws = self; (void)ws;
+    if (row < 0 || row >= (NSInteger)(sizeof kAccentOrder / sizeof kAccentOrder[0])) return;
+    CLDAccent i = kAccentOrder[row];
+    if (i == CLDAccentCustom) { [self pickColorForKey:@"accent.custom" title:CLDL(@"Свой акцент")]; return; }
+    // 0.89 (owner: «ставлю фиолетовый, а ставится янтарный»): «Режим настроения» ведёт акцент —
+    // пока он включён, выбранный акцент сразу перекрашивается. Ручной выбор акцента его выключает.
+    if ([CLDSettings.shared boolForKey:@"feature.mood"]) {
+        [CLDSettings.shared setBool:NO forKey:@"feature.mood"];
+        CLDThemeSetLiveAccent(nil);
+    }
+    CLDSettings.shared.accent = (CLDAccent)i;
+    [self rebuild]; [self applyChrome];
+}
+
+// 2.1.26: a preview tile at the top of a group (the reference's live pictures of a setting).
+- (CLDRowView *)previewRow:(UIView *)content height:(CGFloat)h {
+    CLDRowView *r = [[CLDRowView alloc] initWithSymbol:nil title:nil subtitle:nil trailing:CLDTrailingNone];
+    content.frame = CGRectMake(0, 0, 300, h);
+    content.userInteractionEnabled = NO;
+    r.below = content;
+    return r;
+}
+// The font as it will look: the name large and a line of words, in the family chosen.
+- (CLDRowView *)fontPreviewRow {
+    CLDTheme *t = CLDTheme.shared;
+    NSArray *designs = @[UIFontDescriptorSystemDesignDefault, UIFontDescriptorSystemDesignRounded, UIFontDescriptorSystemDesignSerif, UIFontDescriptorSystemDesignMonospaced];
+    NSInteger fam = [CLDSettings.shared integerForKey:@"font.family"];
+    UIFont *(^face)(CGFloat, UIFontWeight) = ^UIFont *(CGFloat sz, UIFontWeight w) {
+        UIFontDescriptor *d = [[UIFont systemFontOfSize:sz weight:w].fontDescriptor fontDescriptorWithDesign:fam >= 0 && fam < (NSInteger)designs.count ? designs[fam] : UIFontDescriptorSystemDesignDefault];
+        return d ? [UIFont fontWithDescriptor:d size:sz] : [UIFont systemFontOfSize:sz weight:w];
+    };
+    UIView *box = [UIView new];
+    UILabel *big = [UILabel new];
+    big.text = @"SkyTok";
+    big.font = face(30, UIFontWeightBold);
+    big.textColor = t.textPrimary;
+    big.frame = CGRectMake(4, 4, 280, 38);
+    big.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    UILabel *line = [UILabel new];
+    line.text = CLDL(@"Съешь же ещё этих мягких французских булок");
+    line.font = face(15, UIFontWeightRegular);
+    line.textColor = t.textMuted;
+    line.numberOfLines = 2;
+    line.frame = CGRectMake(4, 46, 280, 40);
+    line.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [box addSubview:big];
+    [box addSubview:line];
+    return [self previewRow:box height:90];
+}
+// The accent on things it colours: a filled button, a tonal chip, a liked heart.
+- (CLDRowView *)accentPreviewRow {
+    CLDTheme *t = CLDTheme.shared;
+    UIColor *acc = t.accentBright;
+    UIView *box = [UIView new];
+    UILabel *btn = [UILabel new];
+    btn.text = CLDL(@"Подписаться");
+    btn.font = [t bodyFontOfSize:14 weight:UIFontWeightSemibold];
+    btn.textAlignment = NSTextAlignmentCenter;
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    [acc getRed:&r green:&g blue:&b alpha:&a];
+    btn.textColor = (r * 299 + g * 587 + b * 114) / 1000 > 0.59 ? [UIColor colorWithRed:0.11 green:0.17 blue:0.14 alpha:1] : UIColor.whiteColor;
+    btn.backgroundColor = acc;
+    btn.layer.cornerRadius = 18;
+    btn.layer.masksToBounds = YES;
+    btn.frame = CGRectMake(0, 10, 132, 36);
+    UILabel *chip = [UILabel new];
+    chip.text = CLDL(@"Для вас");
+    chip.font = [t bodyFontOfSize:13 weight:UIFontWeightMedium];
+    chip.textAlignment = NSTextAlignmentCenter;
+    chip.textColor = t.textPrimary;
+    chip.backgroundColor = [acc colorWithAlphaComponent:0.24];
+    chip.layer.cornerRadius = 8;
+    chip.layer.masksToBounds = YES;
+    chip.frame = CGRectMake(144, 14, 76, 28);
+    UIImageView *heart = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"heart.fill" withConfiguration:
+                          [UIImageSymbolConfiguration configurationWithPointSize:26 weight:UIImageSymbolWeightRegular]]];
+    heart.tintColor = acc;
+    heart.contentMode = UIViewContentModeCenter;
+    heart.frame = CGRectMake(232, 8, 40, 40);
+    for (UIView *v in @[btn, chip, heart]) [box addSubview:v];
+    return [self previewRow:box height:56];
+}
+
+// 2.1.26 (owner: «превью и выборы как у эталона»): a row whose choices are tiles under its name, chosen with one tap.
+- (CLDRowView *)tilesRow:(NSString *)symbol title:(NSString *)title choice:(CLDTileChoice *)c {
+    CLDRowView *r = [[CLDRowView alloc] initWithSymbol:symbol title:title subtitle:nil trailing:CLDTrailingNone];
+    r.below = c;
+    return r;
+}
+static UIImage *CLDSwatchImage(UIColor *c, BOOL rainbow) {
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(40, 40)] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        if (!rainbow) { [c setFill]; UIRectFill(CGRectMake(0, 0, 40, 40)); return; }
+        for (int k = 0; k < 24; k++) {   // a colour wheel: «свой цвет»
+            UIBezierPath *wedge = [UIBezierPath bezierPath];
+            [wedge moveToPoint:CGPointMake(20, 20)];
+            [wedge addArcWithCenter:CGPointMake(20, 20) radius:30 startAngle:k * M_PI / 12 endAngle:(k + 1.05) * M_PI / 12 clockwise:YES];
+            [wedge closePath];
+            CGFloat h = k / 24.0 * 6, x = 1 - fabs(fmod(h, 2) - 1), r = 0, g = 0, b = 0;
+            switch ((int)h) { case 0: r = 1; g = x; break; case 1: r = x; g = 1; break; case 2: g = 1; b = x; break;
+                              case 3: g = x; b = 1; break; case 4: r = x; b = 1; break; default: r = 1; b = x; break; }
+            CGContextSetRGBFillColor(ctx.CGContext, r, g, b, 1);
+            [wedge fill];
+        }
+    }];
+}
+- (CLDRowView *)accentTilesRow {
+    NSArray<UIColor *> *sw = [self accentSwatches];
+    NSUInteger n = sizeof kAccentOrder / sizeof kAccentOrder[0];
+    NSMutableArray *imgs = [NSMutableArray array];
+    for (NSUInteger i = 0; i < n; i++) {
+        BOOL custom = kAccentOrder[i] == CLDAccentCustom;
+        UIColor *c = i < sw.count ? sw[i] : CLDTheme.shared.accentBright;
+        [imgs addObject:CLDSwatchImage(c, custom && ![CLDSettings.shared objectForKey:@"accent.custom"])];
+    }
+    CLDTileChoice *dots = [[CLDTileChoice alloc] initWithImages:imgs labels:@[] chosen:CLDAccentRow(CLDSettings.shared.accent) tile:CGSizeMake(40, 40)];
+    dots.dots = YES;
+    __weak typeof(self) ws = self;
+    dots.onPick = ^(NSInteger i) { dispatch_async(dispatch_get_main_queue(), ^{ [ws chooseAccentRow:i]; }); };
+    return [self tilesRow:@"paintpalette" title:CLDL(@"Акцент") choice:dots];
+}
+- (CLDRowView *)iconTilesRow {
+    __weak typeof(self) ws = self;
+    if (!UIApplication.sharedApplication.supportsAlternateIcons)
+        return [self valueRow:@"app.badge" title:CLDL(@"Иконка") value:[self appIconName] tap:^{ [ws pickAppIcon]; }];
+    NSMutableArray *imgs = [NSMutableArray array];
+    for (NSString *ident in [self appIconIDs]) {
+        UIImage *img = ident.length ? [UIImage imageNamed:[@"cld_icon_" stringByAppendingString:ident]] : [UIImage imageNamed:@"cld_logo"];
+        [imgs addObject:[[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(52, 52)] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 52, 52) cornerRadius:12] addClip];
+            if (img) [img drawInRect:CGRectMake(0, 0, 52, 52)];
+            else { [CLDTheme.shared.accentBright setFill]; UIRectFill(CGRectMake(0, 0, 52, 52)); }
+        }]];
+    }
+    CLDTileChoice *tiles = [[CLDTileChoice alloc] initWithImages:imgs labels:[self appIconNames]
+                                                          chosen:(NSInteger)[[self appIconIDs] indexOfObject:[self currentIconID]] tile:CGSizeMake(80, 96)];
+    tiles.onPick = ^(NSInteger i) {
+        NSString *ident = [ws appIconIDs][i];
+        [UIApplication.sharedApplication setAlternateIconName:(ident.length ? ident : nil) completionHandler:^(NSError *e) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (e) CLDLog(@"app icon: %@", e);
+                else [CLDSettings.shared setObject:ident forKey:@"app.icon"];
+            });
+        }];
+    };
+    return [self tilesRow:@"app.badge" title:CLDL(@"Иконка") choice:tiles];
+}
+static UIImage *CLDAaImage(UIFont *f) {
+    return [[[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(56, 40)] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
+        NSDictionary *a = @{NSFontAttributeName: f, NSForegroundColorAttributeName: UIColor.blackColor};
+        CGSize sz = [@"Aa" sizeWithAttributes:a];
+        [@"Aa" drawAtPoint:CGPointMake((56 - sz.width) / 2, (40 - sz.height) / 2) withAttributes:a];
+    }] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+- (CLDRowView *)fontTilesRow {
+    NSArray *names = [self fontFamilyNames];
+    NSArray *designs = @[UIFontDescriptorSystemDesignDefault, UIFontDescriptorSystemDesignRounded, UIFontDescriptorSystemDesignSerif, UIFontDescriptorSystemDesignMonospaced];
+    NSMutableArray *imgs = [NSMutableArray array];
+    for (NSUInteger i = 0; i < names.count; i++) {
+        UIFontDescriptor *d = [[UIFont systemFontOfSize:26 weight:UIFontWeightSemibold].fontDescriptor fontDescriptorWithDesign:i < designs.count ? designs[i] : UIFontDescriptorSystemDesignDefault];
+        UIFont *f = d ? [UIFont fontWithDescriptor:d size:26] : [UIFont systemFontOfSize:26];
+        if (i >= designs.count) f = [UIFont italicSystemFontOfSize:26];   // «Свой»: its own file
+        [imgs addObject:CLDAaImage(f)];
+    }
+    CLDTileChoice *tiles = [[CLDTileChoice alloc] initWithImages:imgs labels:names chosen:[CLDSettings.shared integerForKey:@"font.family"] tile:CGSizeMake(84, 84)];
+    __weak typeof(self) ws = self;
+    __weak CLDTileChoice *wt = tiles;
+    tiles.onPick = ^(NSInteger i) {
+        [CLDSettings.shared setInteger:i forKey:@"font.family"];
+        [CLDSettings.shared setBool:YES forKey:kFlagGlobalFont];
+        [ws askFontRestartWhenFree:0];
+        (void)wt;
+    };
+    for (UIView *t in tiles.subviews) { UIImageView *iv = [t viewWithTag:1]; if ([iv isKindOfClass:UIImageView.class]) iv.tintColor = CLDTheme.shared.textPrimary; }
+    return [self tilesRow:@"character" title:CLDL(@"Семейство") choice:tiles];
+}
+- (CLDRowView *)shapeTilesRow {
+    UIColor *c = CLDTheme.shared.accentBright;
+    NSMutableArray *imgs = [NSMutableArray array];
+    for (NSUInteger i = 0; i < [self avatarShapeNames].count; i++) [imgs addObject:[CLDShapes avatarPreviewForShape:(NSInteger)i side:44 color:c]];
+    CLDTileChoice *tiles = [[CLDTileChoice alloc] initWithImages:imgs labels:[self avatarShapeNames] chosen:[CLDSettings.shared integerForKey:@"avatar.shape"] tile:CGSizeMake(84, 90)];
+    __weak typeof(self) ws = self;
+    tiles.onPick = ^(NSInteger i) {
+        [CLDSettings.shared setInteger:i forKey:@"avatar.shape"];
+        [CLDSettings.shared setBool:YES forKey:kFlagAvatarShape];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws rebuild]; });
+    };
+    return [self tilesRow:@"square.on.circle" title:CLDL(@"Форма") choice:tiles];
+}
+
 // 2.1.24: a choice made right in its row (Material 3 segmented buttons under the name).
 - (CLDRowView *)choiceRow:(NSString *)symbol title:(NSString *)title key:(NSString *)key labels:(NSArray<NSString *> *)labels {
     CLDRowView *r = [[CLDRowView alloc] initWithSymbol:symbol title:title subtitle:nil trailing:CLDTrailingNone];
@@ -1871,7 +2079,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     for (UIView *v in self.stack.arrangedSubviews) { [self.stack removeArrangedSubview:v]; [v removeFromSuperview]; }
 
     __weak typeof(self) ws = self;
-    CLDSettings *s = CLDSettings.shared;
+    __unused CLDSettings *s = CLDSettings.shared;
     _tiles = [NSMutableArray array];
     [_pinRows removeAllObjects]; [_pinSections removeAllObjects];
 
@@ -2080,22 +2288,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             }];
         }],
         [self groupRow:CLDL(@"Акцент")],
-        [self valueRow:@"paintpalette" title:CLDL(@"Акцент") value:[self accentName] tap:^{
-            [CLDSheet showOptionsFrom:ws title:CLDL(@"Акцент") options:[ws accentNames] swatches:[ws accentSwatches]
-                             selected:CLDAccentRow(CLDSettings.shared.accent) onPick:^(NSInteger row) {
-                if (row < 0 || row >= (NSInteger)(sizeof kAccentOrder / sizeof kAccentOrder[0])) return;
-                CLDAccent i = kAccentOrder[row];
-                if (i == CLDAccentCustom) { [ws pickColorForKey:@"accent.custom" title:CLDL(@"Свой акцент")]; return; }
-                // 0.89 (owner: «ставлю фиолетовый, а ставится янтарный»): «Режим настроения» ведёт акцент —
-                // пока он включён, выбранный акцент сразу перекрашивается. Ручной выбор акцента его выключает.
-                if ([CLDSettings.shared boolForKey:@"feature.mood"]) {
-                    [CLDSettings.shared setBool:NO forKey:@"feature.mood"];
-                    CLDThemeSetLiveAccent(nil);
-                }
-                CLDSettings.shared.accent = (CLDAccent)i;
-                [ws rebuild]; [ws applyChrome];
-            }];
-        }],
+        [self accentPreviewRow],
+        [self accentTilesRow],   // 2.1.26: the colours right in the list (the reference's palette)
         [self valueRow:@"dial.medium" title:CLDL(@"Насыщенность") value:[NSString stringWithFormat:@"%ld%%", (long)lround([CLDTheme accentSaturation] * 100)] tap:^{
             [CLDSheet showSliderFrom:ws title:CLDL(@"Насыщенность акцента") min:0 max:200 step:10 value:[CLDTheme accentSaturation] * 100
                               format:^NSString *(float v) { return [NSString stringWithFormat:@"%.0f%%", v]; }
@@ -2360,18 +2554,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self fn:[self toggleRow:@"person.crop.circle" title:CLDL(@"Форма аватара") subtitle:CLDL(@"у всех аватарок — только на этом устройстве") key:kFlagAvatarShape]
              key:kFlagAvatarShape options:@[
             [self groupRow:CLDL(@"Форма")],
-            [self valueRow:@"square.on.circle" title:CLDL(@"Форма") value:[self nameIn:[self avatarShapeNames] at:[s integerForKey:@"avatar.shape"]] tap:^{
-                UIColor *c = CLDTheme.shared.accentBright;
-                NSMutableArray<UIImage *> *previews = [NSMutableArray array];
-                for (NSUInteger i = 0; i < [ws avatarShapeNames].count; i++)
-                    [previews addObject:[CLDShapes avatarPreviewForShape:(NSInteger)i side:30 color:c]];
-                [CLDSheet showOptionsFrom:ws title:CLDL(@"Форма аватара") options:[ws avatarShapeNames] images:previews
-                                 selected:[CLDSettings.shared integerForKey:@"avatar.shape"] onPick:^(NSInteger i) {
-                    [CLDSettings.shared setInteger:i forKey:@"avatar.shape"];
-                    [CLDSettings.shared setBool:YES forKey:kFlagAvatarShape];
-                    [ws rebuild];
-                }];
-            }],
+            [self shapeTilesRow],
             [self toggleRow:@"photo.artframe" title:CLDL(@"Форма у баннеров") subtitle:CLDL(@"фон шапки профиля тоже в форме аватара") key:@"avatar.banners"],
             [self groupRow:CLDL(@"Вращение")],
             [self toggleRow:@"arrow.triangle.2.circlepath" title:CLDL(@"Вращение формы") subtitle:CLDL(@"крутится форма и кольцо истории, не сама картинка") key:@"avatar.spin"],
@@ -2399,7 +2582,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     // Иконка приложения
     [self addSection:CLDL(@"Оформление") rows:@[
         [self groupRow:CLDL(@"Иконка приложения")],
-        [self valueRow:@"app.badge" title:CLDL(@"Иконка") value:[self appIconName] tap:^{ [ws pickAppIcon]; }],
+        [self iconTilesRow],
         [self linkRow:@"photo.on.rectangle" title:CLDL(@"Своё изображение") subtitle:CLDL(@"ярлык на экран «Домой» с твоей картинкой")
                   tap:^{ [ws pickCustomIconImage]; }],
     ]];
@@ -2407,16 +2590,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     // Шрифт — выбор семейства/размера сам включает глобальный шрифт.
     [self addSection:CLDL(@"Шрифт") rows:@[
         [self fontToggleRow],
-        [self valueRow:@"character" title:CLDL(@"Семейство") value:[self nameIn:[self fontFamilyNames] at:[s integerForKey:@"font.family"]] tap:^{
-            [CLDSheet showOptionsFrom:ws title:CLDL(@"Шрифт") options:[ws fontFamilyNames] swatches:nil
-                             selected:[CLDSettings.shared integerForKey:@"font.family"] onPick:^(NSInteger i) {
-                [CLDSettings.shared setInteger:i forKey:@"font.family"];
-                [CLDSettings.shared setBool:YES forKey:kFlagGlobalFont];
-                // The picker is still on screen here: a prompt presented over it froze
-                // TikTok. Ask once it has closed.
-                [ws askFontRestartWhenFree:0];
-            }];
-        }],
+        [self fontPreviewRow],
+        [self fontTilesRow],
         [self valueRow:@"textformat.size" title:CLDL(@"Размер") value:[NSString stringWithFormat:@"%ld%%", (long)[self fontScalePct]] tap:^{
             [CLDSheet showSliderFrom:ws title:CLDL(@"Размер шрифта") min:80 max:150 step:5 value:[ws fontScalePct]
                               format:^NSString *(float v) { return [NSString stringWithFormat:@"%.0f%%", v]; }

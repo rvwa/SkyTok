@@ -52,3 +52,11 @@ typedef NS_ENUM(NSInteger, CLDRowTrailing) {
 @property (nonatomic, copy) void (^draw)(CGContextRef ctx, CGRect rect);
 + (instancetype)previewWithDraw:(void (^)(CGContextRef ctx, CGRect rect))draw;
 @end
+
+// 2.1.26: choices as tiles in a sideways strip under a row (the reference's icons, fonts, shapes, colour dots): a picture
+// and a name each; the chosen one has a ring of the accent (colour dots: a rounded square with a ring).
+@interface CLDTileChoice : UIScrollView
+- (instancetype)initWithImages:(NSArray<UIImage *> *)images labels:(NSArray<NSString *> *)labels chosen:(NSInteger)chosen tile:(CGSize)tile;
+@property (nonatomic) BOOL dots;   // round colour swatches, no names
+@property (nonatomic, copy) void (^onPick)(NSInteger i);
+@end
