@@ -196,6 +196,15 @@ enum Format {
         return f.string(from: d)
     }
 
+    /// 1.3.0: an average rating, «4,5» / «4.5» by the patcher's language.
+    static func rating(_ v: Double) -> String {
+        let f = NumberFormatter()
+        f.locale = L10n.language.locale
+        f.minimumFractionDigits = 1
+        f.maximumFractionDigits = 1
+        return f.string(from: NSNumber(value: v)) ?? String(format: "%.1f", v)
+    }
+
     /// 1.2.5: date and time of a scheduled release, in the patcher's language.
     static func dateTime(_ d: Date) -> String {
         let f = DateFormatter()

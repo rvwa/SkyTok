@@ -78,6 +78,7 @@ static void CLDOpenWeb(NSURL *web) {
     CLDLog(@"safari link: nobody takes %@", web.absoluteString);
 }
 
+BOOL CLDPatcherLoginURL(NSURL *url, double delay);
 static NSURL *gPending;   // a cold start: the address waits for TikTok's scene
 static void CLDOpenLater(NSURL *web, double delay) {
     gPending = web;
@@ -93,6 +94,7 @@ static void CLDOpenLater(NSURL *web, double delay) {
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {
     NSMutableSet *rest = [NSMutableSet set];
     for (UIOpenURLContext *c in contexts) {
+        if (CLDPatcherLoginURL(c.URL, 0.3)) continue;   // 2.1.21: Sky Patcher's login (CLDPatcherAccount.m)
         NSURL *web = CLDWebURLFrom(c.URL);
         if ([c.URL.scheme.lowercaseString isEqualToString:@"skytok"]) { if (web) CLDOpenLater(web, 0.05); continue; }
         [rest addObject:c];
@@ -103,6 +105,7 @@ static void CLDOpenLater(NSURL *web, double delay) {
     %orig;
     @try {
         for (UIOpenURLContext *c in options.URLContexts) {
+            if (CLDPatcherLoginURL(c.URL, 2.0)) break;   // a cold start: after TikTok's first screens
             NSURL *web = CLDWebURLFrom(c.URL);
             if (web) { CLDOpenLater(web, 1.5); break; }   // TikTok builds its first screens first
         }

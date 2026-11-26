@@ -81,6 +81,16 @@ const releasesWorker = (await import(process.env.RELEASES_WORKER || "../releases
 const { runSchedule } = await import(process.env.RELEASES_BETA || "../releases-worker/beta.js");
 setInterval(() => runSchedule(releasesEnv, process.env.PUBLIC_BASE || "https://skytok.site"), 30 * 1000).unref();
 const badgesWorker = (await import(process.env.BADGES_WORKER || "../badges-worker/worker.js")).default;
+// 2.1.21: Sky Patcher accounts (login through the SkyTok mod), the product catalog, reviews, Telegram linking.
+const ACCOUNTS = new DiskKV(path.join(DATA, "accounts"));
+const accountsEnv = { ACCOUNTS, BADGES, WRITE_TOKENS: process.env.WRITE_TOKENS || "" };
+const accounts = await import(process.env.ACCOUNTS_MODULE || "./accounts.mjs");
+const { issueToken, tokenAlive } = await import(process.env.RELEASES_BETA || "../releases-worker/beta.js");
+const accountsHooks = {
+  issueToken: (name) => issueToken(releasesEnv, name),
+  tokenAlive: (hash) => tokenAlive(releasesEnv, hash),
+};
+setInterval(() => accounts.sweep(accountsEnv).catch((e) => console.error("accounts sweep:", e)), 5 * 60 * 1000).unref();
 
 const isBadgesPath = (p) =>
   p === "/badges.json" || p === "/me.json" || p === "/rec.json" || p === "/rebind.json" ||
@@ -284,6 +294,23 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" || req.method === "HEAD") {
       const s = staticFile(p);
       if (s && await sendStatic(req, res, s)) return;
+    }
+    // 2.1.21: the way back from Telegram (the bot's «Вернуться в Sky Patcher» button: Telegram buttons take only https).
+    if ((req.method === "GET" || req.method === "HEAD") && p === "/open/patcher") {
+      const to = /^[a-z-]{1,20}$/.test(new URL(req.url, "http://x").searchParams.get("to") || "") ? new URL(req.url, "http://x").searchParams.get("to") : "account";
+      const target = `skytokpatcher://${to}`;
+      const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="0;url=${target}"><title>Sky Patcher</title><link rel="stylesheet" href="/site/style.css"></head><body><main><section class="hero"><img class="logo" src="/site/logo.png" width="96" height="96" alt=""><h1>Sky Patcher</h1><a class="primary" href="${target}">Открыть Sky Patcher</a></section></main></body></html>`;
+      res.writeHead(200, { ...SITE_HEADERS, "cache-control": "no-store", "content-type": "text/html; charset=utf-8" });
+      res.end(req.method === "HEAD" ? undefined : html);
+      return;
+    }
+    if (accounts.isAccountsPath(p)) {
+      const request = await toRequest(req, 512 * 1024);
+      const response = await accounts.handle(request, accountsEnv, { local, ...accountsHooks });
+      if (!local && (response.status === 401 || response.status === 403) && p.startsWith("/account/bot/")) take("authfail", ip);
+      if (write || response.status >= 500) audit({ ip, m: req.method, p: p.replace(/[a-z0-9]{16}$/, "…"), s: response.status, ua: String(req.headers["user-agent"] || "").slice(0, 80) });
+      await sendResponse(res, response, req.method);
+      return;
     }
     const request = await toRequest(req, isBadgesPath(p) ? 1024 * 1024 : 8 * 1024 * 1024);
     const waits = [];

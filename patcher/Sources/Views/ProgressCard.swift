@@ -62,7 +62,7 @@ struct ProgressCard: View {
                         .font(Font2.rounded(13)).foregroundColor(Palette.muted).lineLimit(1).truncationMode(.middle)
                 }
             }
-            Text(T("Каждый файл уже подписан со своими правами, как скриптом fakesign. TrollStore не будет переподписывать TikTok — ошибки 175 не будет."))
+            Text(T("Поставь через TrollStore или AppSync."))
                 .font(Font2.rounded(13)).foregroundColor(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             Button { sharing = true } label: {
@@ -98,8 +98,8 @@ struct ProgressCard: View {
                 }
             }
             Label(model.exportedWithExtensions
-                  ? T("С виджетами и share-extension — для платного сертификата, eSign или TrollStore.")
-                  : T("Без виджетов и share-extension — для AltStore, SideStore и бесплатного Apple ID."),
+                  ? T("С виджетами и share-extension.")
+                  : T("Без виджетов и share-extension."),
                   systemImage: model.exportedWithExtensions ? "rectangle.stack.badge.plus" : "app")
                 .font(Font2.rounded(13, .medium)).foregroundColor(Palette.text)
                 .fixedSize(horizontal: false, vertical: true)
@@ -144,7 +144,7 @@ struct ProgressCard: View {
                 StepRow(index: 2, title: T("Установка"), detail: installDetail, progress: installProgress, current: model.phase.step)
             }
             if model.finishingSlow {
-                Label(T("Завершение идёт дольше обычного. Не закрывай патчер. Если сборка так и не закончится, пришли журнал: «Настройки → Журнал сборки → Поделиться»."),
+                Label(T("Завершение идёт дольше обычного. Не закрывай патчер. Если не закончится, пришли журнал из «Настроек»."),
                       systemImage: "hourglass")
                     .font(Font2.rounded(12, .medium)).foregroundColor(Palette.warning)
                     .fixedSize(horizontal: false, vertical: true)
@@ -163,10 +163,10 @@ struct ProgressCard: View {
     /// iOS stops an app's work about 30 s after it leaves the screen; Low Power Mode slows packing a lot.
     @ViewBuilder private var keepOpenHint: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label(T("Не сворачивай патчер и не блокируй экран, пока идёт сборка: iOS ставит свёрнутое приложение на паузу."),
+            Label(T("Не сворачивай патчер и не блокируй экран, пока идёт сборка."),
                   systemImage: "iphone")
             if ProcessInfo.processInfo.isLowPowerModeEnabled {
-                Label(T("Включён режим энергосбережения — сборка может идти в несколько раз дольше. Лучше выключить его на время сборки."),
+                Label(T("Включён режим энергосбережения: сборка будет идти дольше."),
                       systemImage: "battery.25")
                     .foregroundColor(Palette.warning)
             }
@@ -198,7 +198,7 @@ struct ProgressCard: View {
                 }
             }
             if let p = modProgress { ProgressView(value: p).tint(Palette.sky).animation(.linear(duration: 0.2), value: p) }
-            Text(T("Оставь приложение открытым: файл большой (~0,5 ГБ)."))
+            Text(T("Не закрывай патчер, файл около 0,5 ГБ."))
                 .font(Font2.rounded(12)).foregroundColor(Palette.muted)
             Button(T("Отменить")) { model.cancel() }
                 .buttonStyle(SecondaryButtonStyle(tint: Palette.muted))
@@ -241,7 +241,7 @@ struct ProgressCard: View {
         case .waitingForInstaller: return T("Подтверди установку в окне iOS")
         case .transferring(let s, let t):
             return t > 0 ? T("iOS забирает файл: %@ из %@", Format.bytes(s), Format.bytes(t)) : T("iOS забирает файл…")
-        case .installing: return T("Файл передан. Дальше прогресс видно на иконке на домашнем экране.")
+        case .installing: return T("Файл передан. Прогресс видно на иконке на домашнем экране.")
         default: return ""
         }
     }

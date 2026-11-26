@@ -101,7 +101,7 @@ SkyTok_FILES = Tweak.x \
                   Features/Fun/CLDOwnRepost.x \
                   Features/Fonts/CLDEmojiFont.x \
                   Features/Fonts/CLDCBDT.m \
-                  Features/Badges/CLDSocial.m Features/Badges/CLDPeerBadges.m Features/Badges/CLDGrantNotice.m                    Features/M3/CLDFeedTopTabs.x                   Features/Badges/CLDNoticeNames.x                   Features/Fun/CLDLinkOpen.x \
+                  Features/Badges/CLDSocial.m Features/Badges/CLDPeerBadges.m Features/Badges/CLDGrantNotice.m Features/Links/CLDPatcherAccount.m                    Features/M3/CLDFeedTopTabs.x                   Features/Badges/CLDNoticeNames.x                   Features/Fun/CLDLinkOpen.x \
                   Features/Badges/CLDRecPlaque.x \
                   Features/Debug/CLDSheetWatch.x \
                   Features/Debug/CLDFlex.x \

@@ -88,7 +88,7 @@ enum SigningError: LocalizedError {
         case .keychain(let s):
             return T("Keychain отказал (код %@).", String(s))
         case .notConfigured:
-            return T("Сначала добавь сертификат: вкладка «Подпись».")
+            return T("Сначала добавь сертификат: вкладка «Сертификат».")
         case .signFailed(let why):
             return T("Подпись не удалась: %@", why)
         }

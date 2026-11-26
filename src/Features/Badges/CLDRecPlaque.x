@@ -15,6 +15,9 @@
 #import "CLDTheme.h"
 #import "CLDLoc.h"
 #import "CLDSheet.h"
+// 2.1.21: the account's Telegram (Features/Links/CLDPatcherAccount.m)
+NSString *CLDTelegramFor(NSString *uid);
+void CLDTelegramOpen(NSString *username);
 
 NSDictionary *CLDSocialRec(NSString *uid);
 BOOL CLDSocialRecIsBad(NSDictionary *rec);   // CLDSocial.m
@@ -293,6 +296,8 @@ static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
     return (pic ? 8 + s + 6 : 12) + tw + 12;
 }
 - (void)tapped {
+    // 2.1.21 (owner 24.11: «кнопка Telegram в TikTok-профиле»): the account's Telegram, linked through @SkyTok_Robot
+    if ([self.kind isEqualToString:@"tg"]) { [[UISelectionFeedbackGenerator new] selectionChanged]; CLDTelegramOpen(CLDTelegramFor(self.uid)); return; }
     UIViewController *top = self.window.rootViewController;
     while (top.presentedViewController) top = top.presentedViewController;
     if (!top) return;
@@ -708,7 +713,7 @@ static UIView *CLDFindClassIn(UIView *root, NSString *name, int depth) {
 
 static NSUInteger CLDCapsuleCount(NSString *uid) {
     if (!uid) return 0;
-    return (CLDSocialRec(uid) ? 1 : 0) + ([CLDRegistry.shared frameIDForUID:uid].length ? 1 : 0);
+    return (CLDSocialRec(uid) ? 1 : 0) + ([CLDRegistry.shared frameIDForUID:uid].length ? 1 : 0) + (CLDTelegramFor(uid) ? 1 : 0);
 }
 
 // 2.1.15: whose profile a view is on, from the screen it lies in — the Profile tab is TTKProfileHomeViewController.
@@ -737,6 +742,7 @@ static void CLDLayoutCapsules(UIView *header) {
     if (newLook && uid && CLDSocialRec(uid)) [kinds addObject:CLDSocialRecIsBad(CLDSocialRec(uid)) ? @"bad" : @"rec"];
     // 2.1.12 (owner: «не отображается капсула с названием твоей рамки»): every frame the account wears, not only «rays».
     if (uid && [CLDRegistry.shared frameIDForUID:uid].length) [kinds addObject:@"frame"];
+    if (uid && CLDTelegramFor(uid)) [kinds addObject:@"tg"];
     NSMutableArray<CLDProfileCapsule *> *caps = objc_getAssociatedObject(header, kCapsulesKey);
     if (!caps) { caps = [NSMutableArray array]; objc_setAssociatedObject(header, kCapsulesKey, caps, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     while (caps.count > kinds.count) { [caps.lastObject removeFromSuperview]; [caps removeLastObject]; }
@@ -753,6 +759,16 @@ static void CLDLayoutCapsules(UIView *header) {
         BOOL frame = [kinds[i] isEqualToString:@"frame"];
         // 2.1.13 (owner: «рамка должна показываться не смайликом, а её картинкой»): the frame's own picture, then its name.
         BOOL bad = [kinds[i] isEqualToString:@"bad"];
+        if ([kinds[i] isEqualToString:@"tg"]) {
+            UIColor *tgBlue = [UIColor colorWithRed:0x2A / 255.0 green:0xAB / 255.0 blue:0xEE / 255.0 alpha:1];
+            c.icon.image = [UIImage systemImageNamed:@"paperplane.fill"];
+            c.icon.hidden = NO;
+            c.icon.tintColor = tgBlue;
+            c.label.text = @"Telegram";
+            c.label.textColor = UIColor.labelColor;
+            c.backgroundColor = [tgBlue colorWithAlphaComponent:0.16];
+            continue;
+        }
         UIImage *pic = frame ? CLDAvatarFramePreview(200) : [UIImage systemImageNamed:bad ? @"minus.circle.fill" : @"checkmark.seal.fill"];
         c.icon.image = pic;
         c.icon.hidden = pic == nil;

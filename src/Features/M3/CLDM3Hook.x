@@ -1101,7 +1101,7 @@ static const CGFloat kLensWider = 12, kLensTaller = 16;   // pt per side past th
 static const CGFloat kLensMagnify = 0.06;  // the bar under the lens is drawn this much larger
 // 2.1.15 (owner: «каплю сделай тоже стеклянной, и такой же эффект у неё при перетаскивании, как на видео»): the drop is the
 // lens at rest too — the resting drop's size, its rim bent half as hard; held, it grows and bends fully.
-static const CGFloat kRestBend = 0.5;
+__attribute__((unused)) static const CGFloat kRestBend = 0.5;   // 2.1.15–2.1.20 only
 
 - (CGFloat)slotWidth {
     NSUInteger n = 0;
@@ -1126,8 +1126,11 @@ static const CGFloat kRestBend = 0.5;
     [self placeLens];
 }
 // The glass drop over the open tab (CLDBarLens): grown and bent harder as far as it is held.
+// 2.1.21 (owner: «полностью замени на прямой порт… максимально точный перенос 1:1»): as in the reference, the drop at
+// rest is the flat pill (white 13 % on a dark bar, black 8 % on a light one); the glass lens exists only while the drop
+// is held, grows out of it and bends as hard as it is held (0.12 × hold). This takes back the 2.1.15 glass drop at rest.
 - (void)placeLens {
-    if (CLDBarDesign() != 1 || isnan(_mx) || !self.window || !self.superview || ![self selectedItem]) { _barLens.hidden = YES; return; }
+    if (CLDBarDesign() != 1 || isnan(_mx) || !self.window || !self.superview || ![self selectedItem] || _mHold < 0.01) { _barLens.hidden = YES; return; }
     if (!_barLens) _barLens = [[CLDBarLens alloc] initWithFrame:CGRectZero];
     CGRect r = CGRectInset([self restRectAt:_mx], -kLensWider * _mHold, -kLensTaller * _mHold);
     if (_mHold > 0.01)   // the lens rises above the bar: what holds the bar must not cut it off
@@ -1136,7 +1139,7 @@ static const CGFloat kRestBend = 0.5;
             if (up == self.tabBar) break;
         }
     _barLens.fade = self.hidden ? 0 : self.alpha;
-    [_barLens showBar:self rect:r magnify:1 + kLensMagnify * _mHold strength:kRestBend + (1 - kRestBend) * _mHold];
+    [_barLens showBar:self rect:r magnify:1 + kLensMagnify * _mHold strength:_mHold];
 }
 - (UIView *)lensView { return _barLens; }
 - (void)setHidden:(BOOL)hidden {

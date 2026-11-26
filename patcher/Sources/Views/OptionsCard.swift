@@ -1,7 +1,7 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 import SwiftUI
 
-/// Step 3: bundle ID, name, icon, extensions.
+/// «Параметры установки» on the product page: name, bundle ID, icon, extensions.
 struct OptionsCard: View {
     @EnvironmentObject var model: PatcherModel
     /// Opens the photo picker (PatchView owns it — PHPicker, so the patcher runs on iOS 15).
@@ -9,11 +9,6 @@ struct OptionsCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                SparkIcon(systemName: "slider.horizontal.3", size: 34)
-                Text("3 · " + T("Параметры")).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
-                Spacer()
-            }
             field(T("Название"), text: $model.options.displayName, placeholder: "Skytok")
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -29,7 +24,7 @@ struct OptionsCard: View {
                     }
                 }
                 if !model.keepsTikTokID {
-                    Label(T("Со своим bundle ID приложение встанет рядом с TikTok, но вход в аккаунт не сохранится (Keychain TikTok привязан к его ID)."),
+                    Label(T("Со своим bundle ID приложение встанет рядом с TikTok, но вход в аккаунт не сохранится."),
                           systemImage: "exclamationmark.triangle.fill")
                         .font(Font2.rounded(12)).foregroundColor(Palette.warning)
                         .fixedSize(horizontal: false, vertical: true)
@@ -40,7 +35,7 @@ struct OptionsCard: View {
             Toggle(isOn: $model.options.removeExtensions) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(T("Убрать расширения")).font(Font2.rounded(15)).foregroundColor(Palette.text)
-                    Text(T("Для «Собрать и установить»: виджеты и share-extension, бесплатный сертификат их не подпишет. «Собрать IPA» спросит отдельно."))
+                    Text(T("Виджеты и share-extension. Бесплатный сертификат их не подпишет."))
                         .font(Font2.rounded(12)).foregroundColor(Palette.muted)
                 }
             }
@@ -48,7 +43,6 @@ struct OptionsCard: View {
         }
         .disabled(model.phase.isBusy)
         .animation(.spring(), value: model.keepsTikTokID)
-        .card()
     }
 
     private func field(_ title: String, text: Binding<String>, placeholder: String) -> some View {

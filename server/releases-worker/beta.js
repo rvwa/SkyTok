@@ -175,6 +175,21 @@ function newToken() {
   return "SKY-" + s.match(/.{4}/g).join("-");
 }
 
+// 2.1.21 (owner: «я могу в бота ввести юзернейм телеграм и выдать бета-тест»): the accounts module (server/vps/accounts.mjs)
+// issues a tester token for a Sky Patcher account whose Telegram is linked. Same record as «Создать токен» in the patcher.
+export async function issueToken(env, name) {
+  const token = newToken();
+  const hash = await sha256(normalize(token));
+  const rec = { id: hash.slice(0, 12), name: String(name || "").slice(0, 60) || "tester", created: new Date().toISOString(), device: null, revoked: false };
+  await env.RELEASES.put(`tokens/${hash}`, JSON.stringify(rec));
+  return { id: rec.id, token, hash };
+}
+
+export async function tokenAlive(env, hash) {
+  const rec = hash ? await env.RELEASES.get(`tokens/${hash}`, "json") : null;
+  return !!(rec && !rec.revoked);
+}
+
 export async function beta(request, env, url, sub) {
   // A one-time nonce to sign (no token needed: it opens nothing by itself).
   if (sub === "challenge" && (request.method === "GET" || request.method === "POST")) return json({ nonce: await makeNonce(env) });

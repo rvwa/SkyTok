@@ -37,18 +37,18 @@ struct ExportMethodSheet: View {
 
     private var choices: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(T("IPA соберётся без подписи — подпишет его ваш способ установки. От способа зависит, оставить ли виджеты и share-extension TikTok."))
+            Text(T("Оставить ли виджеты и share-extension, зависит от способа установки."))
                 .font(Font2.rounded(14)).foregroundColor(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             option(icon: "rectangle.stack.badge.plus",
                    title: T("С виджетами и share-extension"),
-                   detail: T("Платный сертификат разработчика или enterprise (eSign, Feather, KSign, Scarlet, Sideloadly с платным аккаунтом), TrollStore — любой способ, который подписывает расширения."),
+                   detail: T("Платный или enterprise-сертификат (eSign, Feather, KSign, Scarlet), TrollStore."),
                    recommended: picked?.keepsExtensions == true) {
                 model.confirmExport(keepExtensions: true)
             }
             option(icon: "app",
                    title: T("Без виджетов и share-extension"),
-                   detail: T("AltStore, SideStore, Sideloadly с бесплатным Apple ID — бесплатный аккаунт не подпишет расширения, и установка сорвётся. Мод работает так же, нет только виджетов TikTok и «Поделиться → TikTok»."),
+                   detail: T("AltStore, SideStore, Sideloadly с бесплатным Apple ID. Мод работает так же."),
                    recommended: picked?.keepsExtensions == false) {
                 model.confirmExport(keepExtensions: false)
             }
@@ -165,17 +165,17 @@ enum InstallTool: String, CaseIterable, Identifiable {
     var reason: String {
         switch self {
         case .altStore:
-            return T("AltStore и SideStore подписывают бесплатным Apple ID: не больше 10 App ID в неделю, и каждое расширение TikTok занимает свой. С расширениями установка сорвётся или съест лимит.")
+            return T("Бесплатный Apple ID даёт 10 App ID в неделю, расширения их съедят.")
         case .sideloadlyFree:
-            return T("Бесплатный Apple ID не подписывает расширения TikTok (лимит App ID и нет нужных прав) — без них установка пройдёт.")
+            return T("Бесплатный Apple ID не подпишет расширения.")
         case .esign:
-            return T("Платный или enterprise-сертификат подписывает и расширения: виджеты и «Поделиться → TikTok» будут работать. Если сертификат бесплатный и установка сорвётся — собери вариант без расширений.")
+            return T("Платный сертификат подпишет и расширения. Если установка сорвётся, собери без них.")
         case .sideloadlyPaid:
-            return T("Платный аккаунт разработчика подписывает расширения — их можно оставить.")
+            return T("Платный аккаунт подпишет расширения.")
         case .trollStore:
-            return T("TrollStore ставит без подписи Apple, расширения работают — их можно оставить.")
+            return T("TrollStore ставит и расширения.")
         case .unknown:
-            return T("Вариант без расширений ставится любым способом. Не будет только виджетов TikTok и «Поделиться → TikTok» — сам мод работает так же.")
+            return T("Без расширений ставится любым способом. Мод работает так же.")
         }
     }
 }

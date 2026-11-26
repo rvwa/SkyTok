@@ -48,7 +48,8 @@ cp "$ROOT/build/appicon.png" "$P/icon.png"
 # 2.1.8: «SkyTok для Safari» — PlugIns/SkyTokSafari.appex (placeholder id com.zhiliaoapp.musically.skytoksafari: the
 # patcher sets <app id>.skytoksafari and signs it) and the «skytok» URL scheme it needs (mod.json "urlSchemes", appended
 # to TikTok's CFBundleURLTypes). An older patcher ignores both.
-EXTJSON=""
+# 2.1.21: «skytok» is also Sky Patcher's way into the mod (skytok://patcher-login), so it goes in always.
+EXTJSON='  "urlSchemes": ["skytok"],'
 if [ -d "$ROOT/build/out/SkyTokSafari.appex" ]; then
   mkdir -p "$P/PlugIns" && cp -R "$ROOT/build/out/SkyTokSafari.appex" "$P/PlugIns/" || exit 1
   # 2.1.11: the extension takes TikTok's version (the app it goes into), as iOS / Safari expect.

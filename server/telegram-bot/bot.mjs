@@ -686,7 +686,71 @@ const HELP_ADMIN = () => "Админ-панель открыта.\n" +
   "• Здесь можно просто прислать ID или @юзернейм TikTok.\n" +
   "• <code>подпись текст</code> — как тебя назвать в объявлениях («… от небесного»).\n" +
   "/logout — выйти.";
-const HELP_OWNER = () => HELP_ADMIN() + "\n\nВладельцу:\n• <code>выдать админку @юзернейм</code>\n• <code>админы</code> — список и отзыв.";
+const HELP_OWNER = () => HELP_ADMIN() + "\n\nВладельцу:\n• <code>выдать админку @юзернейм</code>\n• <code>админы</code> — список и отзыв." +
+  "\n• <code>/beta @юзернейм</code> — бета-доступ человеку, который привязал Telegram в Sky Patcher" +
+  "\n• <code>/unlink @юзернейм</code> — отвязать его Telegram от аккаунта Sky Patcher";
+
+// ---------- Sky Patcher accounts (2.1.21, owner 24.11: «привязать телеграм: тебя перекинет в бота, он предложит
+// «привязать аккаунт?» … я могу в бота ввести юзернейм телеграм и выдать бета-тест, только если привязан тг»). The account
+// server is server/vps/accounts.mjs on this machine; the bot calls it with a badge server token from localhost.
+const BACK_TO_PATCHER = { inline_keyboard: [[{ text: "Вернуться в Sky Patcher", url: `${PUBLIC_BASE}/open/patcher?to=account` }]] };
+async function accounts(method, pathname, body) {
+  const r = await retrying(() => fetch(`${BADGES_BASE}/account/${pathname}`, {
+    method, headers: { authorization: `Bearer ${WRITE_TOKENS[0]}`, "content-type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000),
+  }));
+  return { status: r.status, json: await r.json().catch(() => ({})) };
+}
+
+async function startLink(msg, code) {
+  const { status, json } = await accounts("GET", `bot/tglink/${code}`);
+  if (status !== 200) return send(msg.chat.id, "Ссылка устарела. Нажми «Привязать Telegram» в Sky Patcher ещё раз.");
+  return send(msg.chat.id, `Привязать этот Telegram к аккаунту Sky Patcher <b>@${esc(json.handle)}</b>?\n\nЕго увидят в твоём профиле в патчере и в SkyTok. Скрыть можно в настройках.`,
+    { reply_markup: { inline_keyboard: [[{ text: "✅ Привязать", callback_data: `tl:${code}` }, { text: "Отмена", callback_data: "tx" }]] } });
+}
+
+async function confirmLink(cb, code) {
+  const { status, json } = await accounts("POST", `bot/tglink/${code}`,
+    { tg_id: String(cb.from.id), tg_username: cb.from.username || "", tg_name: [cb.from.first_name, cb.from.last_name].filter(Boolean).join(" ") });
+  const ok = status === 200;
+  console.log(`tg link ${cb.from.id} → ${ok ? json.uid : status}`);
+  await tg("editMessageText", { chat_id: cb.message.chat.id, message_id: cb.message.message_id,
+    text: ok ? `Готово: Telegram привязан к <b>@${esc(json.handle)}</b>.` : "Ссылка устарела. Нажми «Привязать Telegram» в Sky Patcher ещё раз.",
+    parse_mode: "HTML", ...(ok ? { reply_markup: BACK_TO_PATCHER } : {}) }).catch(() => {});
+  return answer(cb, ok ? "Привязано" : "Устарело");
+}
+
+function tgTarget(raw) {
+  const v = String(raw || "").trim().replace(/^@+/, "");
+  if (/^\d{3,20}$/.test(v)) return { tg_id: v };
+  if (/^[A-Za-z0-9_]{3,40}$/.test(v)) return { tg_username: v };
+  return null;
+}
+
+async function giveBeta(msg, raw) {
+  const target = tgTarget(raw);
+  if (!target) return send(msg.chat.id, "Напиши: <code>/beta @юзернейм</code>");
+  const who = msg.from.username ? "@" + msg.from.username : "owner";
+  const { status, json } = await accounts("POST", "bot/beta", { ...target, by: who });
+  const name = target.tg_username ? "@" + target.tg_username : target.tg_id;
+  if (status === 404) return send(msg.chat.id, `${esc(name)} не привязал Telegram к Sky Patcher. Пусть войдёт в патчер и нажмёт «Привязать Telegram» в аккаунте.`);
+  if (status !== 200) return send(msg.chat.id, `Ошибка сервера: ${status}`);
+  if (json.already === "active") return send(msg.chat.id, `У ${esc(name)} (@${esc(json.handle)}) бета уже есть.`);
+  if (json.already === "pending") return send(msg.chat.id, `${esc(name)} (@${esc(json.handle)}) ещё не открыл патчер после выдачи. Бета ждёт его.`);
+  console.log(`beta for tg ${json.tg_id} (@${json.handle}) by ${who}`);
+  if (json.tg_id) send(json.tg_id, "Тебе выдали бета-доступ SkyTok. Открой Sky Patcher: в настройках появятся «Бета-сборки».", { reply_markup: BACK_TO_PATCHER }).catch(() => {});
+  return send(msg.chat.id, `Выдал бету ${esc(name)} (TikTok @${esc(json.handle)}). Токен виден в патчере: «Настройки → Бета-сборки → Токены», там же отзывается.`);
+}
+
+async function unlinkTg(msg, raw) {
+  const target = tgTarget(raw);
+  if (!target) return send(msg.chat.id, "Напиши: <code>/unlink @юзернейм</code>");
+  const { status, json } = await accounts("POST", "bot/unlink", target);
+  const name = target.tg_username ? "@" + target.tg_username : target.tg_id;
+  if (status === 404) return send(msg.chat.id, `${esc(name)} не привязан к Sky Patcher.`);
+  if (status !== 200) return send(msg.chat.id, `Ошибка сервера: ${status}`);
+  return send(msg.chat.id, `Telegram ${esc(name)} отвязан от @${esc(json.handle)}.`);
+}
 
 async function onMessage(msg) {
   if (msg?.via_bot?.id === botId) { noteViaCard(msg); return; }   // a card sent «via @SkyTok_Robot» into a chat the bot is in
@@ -706,6 +770,8 @@ async function onMessage(msg) {
   if (!priv) return;
 
   const low = text.toLowerCase();
+  const link = text.match(/^\/start\s+link_([a-z0-9]{16})$/);
+  if (link) return startLink(msg, link[1]);
   if (low === "/start" || low.startsWith("/start ") || low === "/help") {
     return send(msg.chat.id, isOwner(msg.from) ? HELP_OWNER() : isAdmin(msg.from) ? HELP_ADMIN()
       : "Это админ-панель значков SkyTok. Чтобы попросить доступ, пришли одним сообщением токен сервера значков и свой юзернейм в Telegram:\n<code>токен @юзернейм</code>\nДоступ выдаёт владелец.");
@@ -719,6 +785,10 @@ async function onMessage(msg) {
     const g = text.match(/^(?:выдать\s+админку|\/grant)\s+(@?\S+)/i);
     if (g) return grantAdminByUsername(msg, g[1]);
     if (/^(админы|\/admins)$/i.test(text)) return send(msg.chat.id, adminsListText(), { reply_markup: adminsListMarkup() });
+    const bt = text.match(/^(?:\/beta|бета)(?:@\w+)?(?:\s+(\S+))?$/i);
+    if (bt) return giveBeta(msg, bt[1]);
+    const ul = text.match(/^(?:\/unlink|отвязать)(?:@\w+)?(?:\s+(\S+))?$/i);
+    if (ul) return unlinkTg(msg, ul[1]);
   }
   if (isAdmin(msg.from)) {
     const sig = text.match(/^подпись\s+(.{1,40})$/i);
@@ -778,6 +848,13 @@ async function onCallback(cb) {
   rememberUser(cb.from);
   const [kind, a, b] = String(cb.data || "").split(":");
   const me = String(cb.from.id);
+
+  // 2.1.21: linking a Telegram to a Sky Patcher account — the person who pressed is the Telegram that gets linked.
+  if (kind === "tl" && /^[a-z0-9]{16}$/.test(a || "")) return confirmLink(cb, a);
+  if (kind === "tx") {
+    await tg("editMessageText", { chat_id: cb.message.chat.id, message_id: cb.message.message_id, text: "Отменено." }).catch(() => {});
+    return answer(cb);
+  }
 
   // 2.1.9: a device asks for an account's badge binding (POST /rebind/<uid> from the mod); any admin decides.
   if (kind === "rb" || kind === "rx") {

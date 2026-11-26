@@ -135,6 +135,8 @@ static NSString *CLDFold(NSString *s);
 @property (nonatomic, copy) NSString *section;
 @property (nonatomic, strong) UIView *card;
 @end
+void CLDTelegramSetHidden(BOOL hidden, void (^done)(BOOL ok, NSString *msg));   // CLDPatcherAccount.m
+
 @implementation CLDMenuTile
 - (void)setHighlighted:(BOOL)h {
     [super setHighlighted:h];
@@ -1835,6 +1837,25 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     // first row of «Мои бейджи», or a «Ник» group at the end of «Оформление» for someone with no badges.
     CLDRowView *nickRow = [CLDRegistry.shared currentUID]
         ? [self valueRow:@"paintpalette" title:CLDL(@"Цвет ника") value:[self myColorName] tap:^{ [ws pickMyColor]; }] : nil;
+
+    // 2.1.21 (owner 24.11: «если к патчеру привязан телеграм + тик ток аккаунт, в твоём тик ток профиле есть кнопка
+    // телеграма … в настройках мода эту кнопку можно скрыть для всех»): shown once this account signed in to Sky Patcher.
+    NSString *patcherUID = [CLDSettings.shared objectForKey:@"patcher.accountUID"];
+    if ([patcherUID isKindOfClass:NSString.class] && [patcherUID isEqualToString:[CLDRegistry.shared currentUID] ?: @""]) {
+        CLDRowView *tgToggle = [[CLDRowView alloc] initWithSymbol:@"paperplane" title:CLDL(@"Кнопка Telegram в профиле")
+                                                         subtitle:CLDL(@"видят все; Telegram привязывается в Sky Patcher") trailing:CLDTrailingToggle];
+        tgToggle.on = ![CLDSettings.shared boolForKey:@"tg.hidden"];
+        __weak CLDRowView *wt = tgToggle;
+        tgToggle.onToggle = ^(BOOL on) {
+            CLDTelegramSetHidden(!on, ^(BOOL ok, NSString *msg) {
+                if (ok) return;
+                wt.on = !on;
+                [CLDSheet showActionsFrom:ws title:CLDL(@"Не получилось") subtitle:msg actions:@[CLDL(@"Понятно")]
+                                  symbols:@[@"exclamationmark.triangle"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+            });
+        };
+        [self addSection:@"Sky Patcher" rows:@[tgToggle]];
+    }
 
     // Мои значки — the logged-in user picks which badges show on THEM and whose gradient
     // colours their nickname (every badge brings its own).

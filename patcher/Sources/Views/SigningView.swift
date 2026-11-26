@@ -11,13 +11,6 @@ struct SigningView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
-                HStack {
-                    Text(T("Подпись")).font(Font2.rounded(28, .bold)).foregroundColor(Palette.text)
-                    Spacer()
-                }
-                .padding(.top, 20)
-                .padding(.horizontal, 4)
-
                 if let id = model.identity, !replacing {
                     identityCard(id)
                 } else {
@@ -26,7 +19,8 @@ struct SigningView: View {
                 privacyNote
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 96)
+            .padding(.top, 8)
+            .padding(.bottom, 40)
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: model.identity)
         }
         .onChange(of: model.pendingP12) { f in if f != nil { error = nil; replacing = model.identity != nil } }
@@ -130,7 +124,7 @@ struct SigningView: View {
     }
 
     private var privacyNote: some View {
-        Label(T("Сертификат, ключ и пароль хранятся только в Keychain этого iPhone (без iCloud и бэкапов) и никуда не отправляются. На время подписи файлы лежат во временной папке с полной защитой данных и сразу стираются."),
+        Label(T("Сертификат, ключ и пароль хранятся только в Keychain этого iPhone и никуда не отправляются."),
               systemImage: "hand.raised.fill")
             .font(Font2.rounded(13)).foregroundColor(Palette.muted)
             .fixedSize(horizontal: false, vertical: true)

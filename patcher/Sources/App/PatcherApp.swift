@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 @main
 struct PatcherApp: App {
     @StateObject private var model = PatcherModel()
+    @StateObject private var account = AccountStore()
     @Environment(\.scenePhase) private var scenePhase
 
     init() { UpdateNotifier.register() }
@@ -13,76 +14,63 @@ struct PatcherApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(model)
+                .environmentObject(account)
                 .preferredColorScheme(.dark)
                 .tint(Palette.sky)
         }
         .onChange(of: scenePhase) { phase in
             if phase == .background { UpdateNotifier.schedule() }
+            if phase == .active { account.resumed() }
             // 1.2.0: iOS freezes a build ~30 s after the app leaves the screen; the log shows such a pause.
             if model.phase.isBusy { BuildLog.add("app \(phase == .active ? "active" : phase == .background ? "background" : "inactive")") }
         }
     }
 }
 
-enum Tab: Int, CaseIterable {
-    case patch, beta, signing, settings
-
-    var title: String {
-        switch self {
-        case .patch: return T("Патч")
-        case .beta: return T("Бета")
-        case .signing: return T("Подпись")
-        case .settings: return T("Настройки")
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .patch: return "wand.and.stars"
-        case .beta: return "flask.fill"
-        case .signing: return "signature"
-        case .settings: return "gearshape.fill"
-        }
-    }
+/// 1.3.0: screens pushed from the store's top bar (there is no tab bar any more, owner 26.11: «как в Margy Store»).
+enum Tab: Int, Hashable {
+    case patch      // SkyTok's product page
+    case beta
+    case signing    // the certificate
+    case settings
+    case account
 }
 
 struct RootView: View {
     @EnvironmentObject var model: PatcherModel
-    @State private var tab: Tab = .patch
-    @Namespace private var tabNS
+    @EnvironmentObject var account: AccountStore
+    /// The screen pushed over the store (nil = the store itself).
+    @State private var route: Tab?
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            Backdrop()
-            Group {
-                switch tab {
-                case .patch: PatchView(tab: $tab)
-                case .beta: BetaView()
-                case .signing: SigningView()
-                case .settings: SettingsView()
-                }
-            }
-            .transition(.opacity.combined(with: .move(edge: .bottom)).animation(.spring(response: 0.4, dampingFraction: 0.85)))
-            tabBar
+        NavigationView {
+            StoreView(route: $route)
         }
+        .navigationViewStyle(.stack)
         .task {
+            account.onBetaToken = { [weak m = model] token in try? await m?.enterBeta(token) }
             async let feed: Void = model.refresh()
             async let beta: Void = model.checkBeta()
-            _ = await (feed, beta)
+            async let products: Void = account.loadProducts()
+            async let me: Void = account.refresh()
+            _ = await (feed, beta, products, me)
             await UpdateNotifier.requestPermission()
             UpdateNotifier.schedule()
         }
         // In-app picking goes through DocumentPicker (UIKit); this handles Share / "Open in" from other apps.
         .onOpenURL { url in
-            if url.isFileURL { model.handleIncoming(url, expected: nil) }
+            if url.isFileURL { model.handleIncoming(url, expected: nil); return }
+            if account.handle(url) { route = .account; return }
+            // skytokpatcher://update from the mod's «Вышла версия»: straight to SkyTok's page.
+            if url.scheme == "skytokpatcher" { model.openTab = .patch }
         }
         .onChange(of: model.openTab) { t in
             guard let t else { return }
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { tab = t }
+            route = t
             model.openTab = nil
         }
         .onChange(of: model.betaRole) { role in
-            if role == nil && tab == .beta { withAnimation(.spring()) { tab = .patch } }
+            if role == nil && route == .beta { route = nil }
         }
         .alert(T("Бета-доступ закрыт"),
                isPresented: Binding(get: { model.betaNotice != nil }, set: { if !$0 { model.betaNotice = nil } }),
@@ -100,37 +88,7 @@ struct RootView: View {
                    Button(T("Всё равно установить")) { model.confirmTeamChange() }
                },
                message: {
-                   Text(T("Прошлую версию подписывала команда %@, сейчас — %@. iOS не обновит приложение поверх: установка сорвётся, пока не удалишь старое приложение (данные TikTok на телефоне пропадут). Чтобы сохранить данные, подпиши прежним сертификатом.", model.lastInstall?.teamID ?? "?", model.identity?.provision.teamID ?? "?"))
+                   Text(T("Прошлую версию подписывала команда %@, сейчас %@. Поверх она не встанет: придётся удалить старое приложение, и данные TikTok пропадут. Чтобы их сохранить, подпиши прежним сертификатом.", model.lastInstall?.teamID ?? "?", model.identity?.provision.teamID ?? "?"))
                })
-    }
-
-    private var tabBar: some View {
-        HStack(spacing: 4) {
-            ForEach(model.visibleTabs, id: \.self) { t in
-                Button {
-                    guard t != tab else { return }
-                    Haptics.selection()
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { tab = t }
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: t.icon).font(.system(size: 15, weight: .semibold))
-                        if t == tab { Text(t.title).font(Font2.rounded(14, .semibold)) }
-                    }
-                    .foregroundColor(t == tab ? Palette.onSky : Palette.muted)
-                    .padding(.horizontal, t == tab ? 16 : 14)
-                    .padding(.vertical, 12)
-                    .background {
-                        if t == tab {
-                            Capsule().fill(Palette.sky).matchedGeometryEffect(id: "tab", in: tabNS)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(6)
-        .background(Capsule().fill(.ultraThinMaterial))
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.08)))
-        .padding(.bottom, 8)
     }
 }

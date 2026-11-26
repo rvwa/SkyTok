@@ -48,7 +48,14 @@ enum UpdateNotifier {
 
     private static func tagVersion(_ tag: String) -> String { tag.hasPrefix("v") ? String(tag.dropFirst()) : tag }
 
+    /// 1.3.0: «Уведомлять о новых версиях» in Settings (on by default).
+    static var enabled: Bool {
+        get { UserDefaults.standard.object(forKey: "notify.updates") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "notify.updates") }
+    }
+
     static func backgroundCheck() async -> Bool {
+        guard enabled else { return true }
         guard let releases = try? await ReleaseFeed.fetch(), let latest = releases.first else { return false }
         let d = UserDefaults.standard
         let installed = d.data(forKey: "lastInstall")

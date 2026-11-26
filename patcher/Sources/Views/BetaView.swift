@@ -14,6 +14,9 @@ struct BetaView: View {
     @State private var showLog = false
     @State private var newName = ""
     @State private var confirmLeave = false
+    /// 1.3.0: the owner's three parts are separate pages instead of one long list.
+    enum Section: Int { case builds, versions, tokens }
+    @State private var section: Section = .builds
 
     private var isAdmin: Bool { model.betaRole == .admin }
 
@@ -21,15 +24,12 @@ struct BetaView: View {
         ScrollView {
             VStack(spacing: 14) {
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(T("Бета-обновления")).font(Font2.rounded(28, .bold)).foregroundColor(Palette.text)
-                        Text(isAdmin ? T("Владелец") : T("Тестер: %@", model.betaName ?? "—"))
-                            .font(Font2.rounded(14, .medium)).foregroundColor(Palette.muted)
-                    }
+                    Text(isAdmin ? T("Владелец") : T("Тестер: %@", model.betaName ?? "—"))
+                        .font(Font2.rounded(15, .medium)).foregroundColor(Palette.muted)
                     Spacer()
                     if model.betaLoading { ProgressView().tint(Palette.sky) }
                 }
-                .padding(.top, 20)
+                .padding(.top, 8)
                 .padding(.horizontal, 4)
 
                 if let err = model.betaError {
@@ -38,14 +38,24 @@ struct BetaView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .card(padding: 14)
                 }
-                releasesCard
-                if isAdmin { versionsCard }
-                if isAdmin { tokensCard }
+                if isAdmin {
+                    Picker("", selection: $section) {
+                        Text(T("Сборки")).tag(Section.builds)
+                        Text(T("Версии")).tag(Section.versions)
+                        Text(T("Токены")).tag(Section.tokens)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                switch isAdmin ? section : .builds {
+                case .builds: releasesCard
+                case .versions: versionsCard
+                case .tokens: tokensCard
+                }
                 Button(T("Выйти из бета-доступа")) { confirmLeave = true }
                     .buttonStyle(SecondaryButtonStyle(tint: Palette.muted))
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 96)
+            .padding(.bottom, 40)
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: model.betaTokens)
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: model.versionStatus)
         }
@@ -69,7 +79,7 @@ struct BetaView: View {
                },
                message: { sw in
                    Text(sw.revoke
-                        ? T("У всех, кто пользуется SkyTok %@, мод перестанет работать (TikTok останется обычным) и появится экран «Обновить». Вернуть можно кнопкой «Активировать».", sw.version)
+                        ? T("У всех на SkyTok %@ мод перестанет работать и попросит обновиться. Вернуть можно кнопкой «Активировать».", sw.version)
                         : T("SkyTok %@ снова заработает у всех, без новой сборки.", sw.version))
                })
         .alert(T("Отозвать токен?"),
@@ -204,7 +214,7 @@ struct BetaView: View {
                 Text(T("Версии мода")).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
                 Spacer()
             }
-            Text(T("Деактивированная версия у всех работает как обычный TikTok и просит обновиться. Срабатывает без новой сборки; мод проверяет это при запуске и каждые несколько часов."))
+            Text(T("Отключённая версия работает как обычный TikTok и просит обновиться."))
                 .font(Font2.rounded(12)).foregroundColor(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(model.switchableVersions, id: \.version) { item in
@@ -259,7 +269,7 @@ struct BetaView: View {
                 Text(T("Токены")).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
                 Spacer()
             }
-            Text(T("Токен открывает только скачивание бета-сборок и работает на одном устройстве: первое, где его ввели."))
+            Text(T("Токен работает на одном устройстве, на первом, где его ввели. Бету можно выдать и в боте: /beta @username."))
                 .font(Font2.rounded(12)).foregroundColor(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {

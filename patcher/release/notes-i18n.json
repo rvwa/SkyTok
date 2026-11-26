@@ -194,6 +194,11 @@
   "uk": "- У стрічці «Рекомендації» більше немає кнопок мода: настрій вибирається лише в меню мода (Оформлення → Вигляд → Настрій).",
   "be": "- У стужцы «Рэкамендацыі» больш няма кнопак мода: настрой выбіраецца толькі ў меню мода (Афармленне → Выгляд → Настрой)."
  },
+ "- В настройках «Кнопка Telegram в профиле»: можно скрыть её у всех.": {
+  "en": "- «Telegram button on profile» in settings: hide it for everyone.",
+  "uk": "- У налаштуваннях «Кнопка Telegram у профілі»: можна приховати її для всіх.",
+  "be": "- У наладах «Кнопка Telegram у профілі»: можна схаваць яе ад усіх."
+ },
  "- В пожертвования добавлен менеджер vitya.": {
   "en": "- Manager vitya added to donations.",
   "uk": "- До пожертв додано менеджера vitya.",
@@ -248,6 +253,11 @@
   "en": "- A footer at the bottom of the menu: version, TikTok version, author, licence.",
   "uk": "- Унизу меню — підпис: версія, версія TikTok, автор, ліцензія.",
   "be": "- Унізе меню — подпіс: версія, версія TikTok, аўтар, ліцэнзія."
+ },
+ "- Вход в Sky Patcher через твой аккаунт TikTok: SkyTok спрашивает, войти ли, и возвращает в патчер.": {
+  "en": "- Sign in to Sky Patcher with your TikTok account: SkyTok asks whether to sign in and sends you back to the patcher.",
+  "uk": "- Вхід у Sky Patcher через твій акаунт TikTok: SkyTok питає, чи увійти, і повертає в патчер.",
+  "be": "- Уваход у Sky Patcher праз твой акаўнт TikTok: SkyTok пытаецца, ці ўвайсці, і вяртае ў патчар."
  },
  "- Выбор анимации листания на живой мини-ленте.": {
   "en": "- Pick the scroll animation on a live mini feed.",
@@ -348,6 +358,11 @@
   "en": "- Badge cards open in the middle of the screen.",
   "uk": "- Картки бейджів відкриваються посередині екрана.",
   "be": "- Карткі бэйджаў адкрываюцца пасярэдзіне экрана."
+ },
+ "- Кнопка Telegram в профиле у тех, кто привязал Telegram в Sky Patcher.": {
+  "en": "- A Telegram button on the profiles of people who linked Telegram in Sky Patcher.",
+  "uk": "- Кнопка Telegram у профілі тих, хто прив'язав Telegram у Sky Patcher.",
+  "be": "- Кнопка Telegram у профілі тых, хто прывязаў Telegram у Sky Patcher."
  },
  "- Кнопка «Перевести все комментарии» сдвинута правее.": {
   "en": "- The “Translate all comments” button moved further right.",

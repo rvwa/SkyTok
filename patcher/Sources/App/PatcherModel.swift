@@ -234,7 +234,7 @@ final class PatcherModel: ObservableObject {
     /// The token the owner just created: shown once.
     @Published var createdToken: BetaAccess.Created?
 
-    var visibleTabs: [Tab] { betaRole == nil ? [.patch, .signing, .settings] : [.patch, .beta, .signing, .settings] }
+    var visibleTabs: [Tab] { betaRole == nil ? [.patch, .signing, .settings] : [.patch, .signing, .settings, .beta] }
 
     /// Checked on every launch: the tab appears only if the server accepts the token right now.
     func checkBeta() async {
@@ -508,7 +508,7 @@ final class PatcherModel: ObservableObject {
     var installBlocker: String? {
         if selectedRelease == nil { return T("Нет релиза мода") }
         if selectedRelease?.tiktokIPA == nil { return T("На сервере пока нет TikTok для этой версии") }
-        guard let identity else { return T("Добавь сертификат во вкладке «Подпись»") }
+        guard let identity else { return T("Добавь сертификат во вкладке «Сертификат»") }
         if identity.isExpired { return T("Профиль истёк — импортируй новый") }
         return nil
     }
@@ -657,6 +657,37 @@ final class PatcherModel: ObservableObject {
                 UserDefaults.standard.set(try? JSONEncoder().encode(f), forKey: "tiktokFile")
             }
         }
+    }
+
+    /// 1.3.0: «Хранить скачанный TikTok» (on by default): off = the IPA is deleted after each build.
+    @Published var keepTikTok = UserDefaults.standard.object(forKey: "keep.tiktok") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(keepTikTok, forKey: "keep.tiktok") }
+    }
+
+    /// What «Очистить скачанное» frees: the TikTok IPA and the downloaded mod packages.
+    func downloadedSize() -> Int64 {
+        let fm = FileManager.default
+        var total: Int64 = 0
+        for dir in [Self.inputDir, Self.modsDir] {
+            guard let e = fm.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else { continue }
+            for case let u as URL in e {
+                if u.lastPathComponent == "icon.png" { continue }
+                total += Int64((try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            }
+        }
+        return total
+    }
+
+    func clearDownloads() {
+        guard !phase.isBusy else { return }
+        removeTikTok()
+        try? FileManager.default.removeItem(at: Self.tiktokDownloadURL)
+        try? FileManager.default.removeItem(at: Self.modsDir)
+        Haptics.success()
+    }
+
+    private func dropTikTokIfNotKept() {
+        if !keepTikTok { removeTikTok() }
     }
 
     func removeTikTok() {
@@ -990,6 +1021,7 @@ final class PatcherModel: ObservableObject {
                 // завершаю». The result is now shown without an animated transition.
                 phase = .exported(output)
                 BuildLog.add("export ready")
+                dropTikTokIfNotKept()
                 Haptics.success()
                 endBackgroundWork()
                 return
@@ -1007,6 +1039,7 @@ final class PatcherModel: ObservableObject {
                 exportedForJailbreak = true
                 phase = .exported(output)
                 BuildLog.add("jailbreak build ready")
+                dropTikTokIfNotKept()
                 Haptics.success()
                 endBackgroundWork()
                 return
@@ -1144,6 +1177,7 @@ final class PatcherModel: ObservableObject {
                 case .finished:
                     self.interruptedGrace?.cancel()
                     withAnimation(.spring()) { self.phase = .installing }
+                    self.dropTikTokIfNotKept()
                     Haptics.success()
                     self.record(InstallRecord(tag: release.tagName, teamID: teamID, bundleID: bundleID, date: Date(),
                                               build: release.modBuild))
