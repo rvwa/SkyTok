@@ -11,7 +11,8 @@
 //                       like a catalog badge (also not with look-alike letters or invisible characters).
 //   DELETE /sec/<uid>   admins only: drops the uid's device binding (the next write binds again)
 //   /rebind/…           2.1.9: a new device asks for the binding, an admin moves it (see rebind())
-//   me.json also carries "frame" (the avatar frame a user wears for everyone) and "name" (handle).
+//   me.json also carries "frame" (the avatar frame a user wears for everyone) and "name" (handle), and (2.1.29)
+//   "ownerGrad": the creator badge's own two colours, set only by its holder.
 //   GET  /rec.json      public: recommended accounts {uid: {by, byName, reason, at}}
 //   PUT  /rec/<uid>     admins only (WRITE_TOKENS): {byName, reason}; DELETE removes it
 // The mod validates privileged grants itself (only `_owner` may grant owner/developer/custom), so this
@@ -175,6 +176,19 @@ async function putMe(request, env, uid) {
     if (!Array.isArray(body.order) || body.order.length > 30 || body.order.some((b) => typeof b !== "string" || b.length > 40))
       return json({ error: "bad order" }, 400);
     entry.order = body.order;
+  }
+  // 2.1.29 (owner: «свой выбираемый градиент для бейджа создателя»): the holder of the creator badge picks its two colours
+  // (["#RRGGBB", "#RRGGBB"]; null puts the catalog's back). Nobody else can colour it.
+  if ("ownerGrad" in body) {
+    if (body.ownerGrad === null) delete entry.ownerGrad;
+    else {
+      const held = await readDoc(env, KEY);
+      const has = held[uid] && Array.isArray(held[uid].badges) && held[uid].badges.includes("owner");
+      if (!has) return json({ error: "not your badge" }, 403);
+      const g = body.ownerGrad;
+      if (!Array.isArray(g) || g.length !== 2 || !g.every((x) => /^#[0-9A-Fa-f]{6}$/.test(String(x)))) return json({ error: "bad gradient" }, 400);
+      entry.ownerGrad = g.map((x) => String(x).toUpperCase());
+    }
   }
   if (body.custom && typeof body.custom === "object") {
     const badges = await readDoc(env, KEY);

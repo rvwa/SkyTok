@@ -566,6 +566,21 @@ static NSString *CLDHexOfColor(UIColor *c) {
     NSString *hex = key ? CLDHexOfColor(picked) : nil;
     self.pickedColor = nil;
     if (!hex) return;
+    if ([key isEqualToString:@"_ownerGrad"]) {   // 2.1.29: the creator badge's two colours
+        if (!self.gradFirst) {
+            self.gradFirst = [@"#" stringByAppendingString:hex];
+            __weak typeof(self) ws = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [ws pickColorForKey:@"_ownerGrad" title:CLDL(@"Второй цвет градиента")];
+            });
+            return;
+        }
+        NSArray *grad = @[self.gradFirst, [@"#" stringByAppendingString:hex]];
+        self.gradFirst = nil;
+        __weak typeof(self) ws = self;
+        CLDSocialPublishMe(@{@"ownerGrad": grad}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+        return;
+    }
     if ([key isEqualToString:@"_badgeGrad"] && self.gradBadge) {   // 2.1.4: the custom badge's own gradient
         if (!self.gradFirst) {
             self.gradFirst = [@"#" stringByAppendingString:hex];
@@ -2204,6 +2219,11 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         for (CLDBadgeDef *d in myDefs) if (d.custom && !d.external) hasCustom = YES;
         CLDRowView *customRow = hasCustom ? [self linkRow:@"seal" title:CLDL(@"Мой кастомный бейдж") subtitle:CLDL(@"название, описание и картинка — видят все")
                                                       tap:^{ [ws editMyCustom]; }] : nil;
+        // 2.1.29 (owner: «свой выбираемый градиент для бейджа создателя»): the creator's badge in two colours of their own
+        BOOL hasOwner = NO;
+        for (CLDBadgeDef *d in myDefs) if ([d.bid isEqualToString:@"owner"] && !d.external) hasOwner = YES;
+        CLDRowView *ownerRow = hasOwner ? [self linkRow:@"crown" title:CLDL(@"Градиент бейджа создателя") subtitle:CLDL(@"два своих цвета, видят все")
+                                                    tap:^{ [ws editOwnerGradient]; }] : nil;
         [self addSection:CLDL(@"Мои бейджи") rows:[[badgeRows arrayByAddingObjectsFromArray:@[
             [self valueRow:@"star.circle" title:CLDL(@"Значки")
                      value:[NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)shown, (unsigned long)myDefs.count]
@@ -2213,7 +2233,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             [self linkRow:@"arrow.up.arrow.down" title:CLDL(@"Порядок бейджей") subtitle:CLDL(@"перетащи значки в нужном порядке — видят все")
                       tap:^{ [ws pickMyOrder]; }],
             // 2.1.19: no device codes any more, the server takes the account's own writes from any device.
-        ]] arrayByAddingObjectsFromArray:customRow ? @[customRow] : @[]]];
+        ]] arrayByAddingObjectsFromArray:[(customRow ? @[customRow] : @[]) arrayByAddingObjectsFromArray:ownerRow ? @[ownerRow] : @[]]]];
     }
     // 2.1.17 (owner: «раздел «Мои бейджи» раздели на две части: Мои, Получить. Мои — настраивать бейджи, которые у тебя уже
     // есть; Получить — узнать, как получить каждый из бейджей; если какой-то у тебя уже есть, он помечается галочкой»).
@@ -3911,6 +3931,21 @@ extern NSInteger CLDBadgeFrameKind(NSString *bid);
         [vis addObject:@"_v"];
         CLDSocialPublishMe(@{@"order": vis}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
     });
+}
+
+// 2.1.29: the creator badge's gradient — two colours one after the other, or the catalog's back.
+- (void)editOwnerGradient {
+    __weak typeof(self) ws = self;
+    [CLDSheet showActionsFrom:self title:CLDL(@"Градиент бейджа создателя") subtitle:CLDL(@"Облачко, ник и частицы бейджа создателя в двух твоих цветах. Видят все.")
+                      actions:@[CLDL(@"Выбрать два цвета"), CLDL(@"Как было"), CLDL(@"Закрыть")]
+                      symbols:@[@"paintpalette", @"arrow.uturn.backward", @"xmark"] destructive:-1 onPick:^(NSInteger i) {
+        if (i == 0) {
+            ws.gradFirst = nil;
+            [ws whenNoSheet:^{ [ws pickColorForKey:@"_ownerGrad" title:CLDL(@"Первый цвет градиента")]; } tries:0];
+        } else if (i == 1) {
+            CLDSocialPublishMe(@{@"ownerGrad": NSNull.null}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+        }
+    }];
 }
 
 // The holder edits their own custom badge: name (never a catalog badge's), description, picture.

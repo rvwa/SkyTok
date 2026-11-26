@@ -894,6 +894,13 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
             d.c2 = (uint32_t)strtoul([g[1] UTF8String] + 1, NULL, 16);
         }
     }
+    // 2.1.29: the creator badge in the two colours its holder chose (server-checked to be theirs)
+    NSArray *og = [me[@"ownerGrad"] isKindOfClass:NSArray.class] ? me[@"ownerGrad"] : nil;
+    if (og.count == 2 && [og[0] isKindOfClass:NSString.class] && [og[1] isKindOfClass:NSString.class] && [og[0] length] == 7 && [og[1] length] == 7)
+        for (CLDBadgeDef *d in all) if ([d.bid isEqualToString:@"owner"] && !d.external) {
+            d.c1 = (uint32_t)strtoul([og[0] UTF8String] + 1, NULL, 16);
+            d.c2 = (uint32_t)strtoul([og[1] UTF8String] + 1, NULL, 16);
+        }
     // 0.45: the order the user chose for their badges.
     NSArray *order = [me[@"order"] isKindOfClass:NSArray.class] ? me[@"order"] : nil;
     if (order.count) {
