@@ -16,6 +16,7 @@
 #import "CLDTheme.h"
 #import "CLDLoc.h"
 #import "CLDSheet.h"
+#import "CLDPanel.h"
 #import "CLDLogger.h"
 #import "CLDDownloadHUD.h"
 
@@ -141,7 +142,7 @@ static void CLDRefreshInbox(void) {
 @implementation CLDFolderChip @end
 
 static const void *kChipsKey = &kChipsKey;        // on the filter row's list: NSMutableArray<CLDFolderChip *>
-static const void *kInsetKey = &kInsetKey;        // the right inset we added
+static const void *kInsetKey = &kInsetKey;        // 2.1.27: the left inset we added (room for the folders)
 
 static UIViewController *CLDHostVC(UIView *v) {
     for (UIResponder *r = v; r; r = r.nextResponder) if ([r isKindOfClass:UIViewController.class]) return (UIViewController *)r;
@@ -151,46 +152,33 @@ static UIViewController *CLDHostVC(UIView *v) {
 static void CLDFolderSheet(NSString *fid, UIView *from);
 static void CLDCompose(NSString *fid, UIView *from);
 
-// 2.1.17 (owner: «полностью скопируй папки у эталон»): at most 12 folders, as there; a folder made from a chat's menu
-// starts with that chat.
+// 2.1.27 (owner: «папки… интерфейс ты должен полностью у эталона взять»): the reference's windows (CLDPanel). A new
+// folder: its name (up to 24 letters, at most 12 folders), then it is a chip; made from a chat's menu, that chat is the
+// first in it.
+static void CLDTell(NSString *words) { [[CLDDownloadHUD showInKeyWindow] finishWithTitle:words subtitle:nil]; }
 static void CLDNewFolderWith(UIView *from, UIViewController *host, NSString *firstKey, NSString *firstName) {
-    UIViewController *vc = host ?: CLDHostVC(from);
-    if (!vc) return;
-    if (CLDFolders().count >= 12) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Папок может быть не больше 12")]; return; }
-    [CLDSheet showTextFieldFrom:vc title:CLDL(@"Новая папка") placeholder:CLDL(@"Название папки") text:nil onDone:^(NSString *text) {
-        NSString *name = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (!name.length) return;
-        NSString *fid = NSUUID.UUID.UUIDString;
+    (void)from; (void)host;
+    CLDPanel *panel = [CLDPanel withTitle:CLDL(@"Новая папка")];
+    UITextField *name = [panel field:CLDL(@"Название папки") text:nil];
+    __weak CLDPanel *wp = panel;
+    [panel primary:CLDL(@"Создать") keepOpen:YES tap:^{
+        NSString *text = [name.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!text.length) { [wp setError:CLDL(@"Введите название")]; return; }
+        if (CLDFolders().count >= 12) { [wp setError:CLDL(@"Папок может быть не больше 12")]; return; }
+        if (text.length > 24) text = [text substringToIndex:24];
         NSMutableArray *all = [CLDFolders() mutableCopy];
-        [all addObject:@{ @"id": fid, @"name": name, @"members": firstKey ? @[firstKey] : @[], @"names": firstKey ? @{ firstKey: firstName ?: @"" } : @{} }];
+        [all addObject:@{ @"id": NSUUID.UUID.UUIDString, @"name": text, @"members": firstKey ? @[firstKey] : @[], @"names": firstKey ? @{ firstKey: firstName ?: @"" } : @{} }];
         CLDSaveFolders(all);
-        if (firstKey) {
-            [[CLDDownloadHUD showInKeyWindow] finishWithTitle:[CLDL(@"Папка создана: ") stringByAppendingString:name] subtitle:nil];
-            CLDRefreshInbox();
-            return;
-        }
-        gOpenFolder = fid;
+        [wp close];
         CLDRefreshInbox();
-        // A new, empty folder: «add people» right away.
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDCompose(fid, gBar ?: from); });
+        CLDTell(firstKey ? [NSString stringWithFormat:@"%@%@»", CLDL(@"Добавлено в папку «"), text] : [CLDL(@"Папка создана: ") stringByAppendingString:text]);
     }];
+    [panel quiet:CLDL(@"Отмена") tap:nil];
+    [panel show];
 }
 static void CLDNewFolder(UIView *from) { CLDNewFolderWith(from, nil, nil, nil); }
-// 2.1.20: from the mod's menu too (Функции → Входящие), for when the chat menu's row is not there. The new folder is
-// filled from «Состав папки» the next time the Inbox is open.
-void CLDChatFolderCreate(UIViewController *host) {
-    if (CLDFolders().count >= 12) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Папок может быть не больше 12")]; return; }
-    [CLDSheet showTextFieldFrom:host title:CLDL(@"Новая папка") placeholder:CLDL(@"Название папки") text:nil onDone:^(NSString *text) {
-        NSString *name = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (!name.length) return;
-        if (name.length > 24) name = [name substringToIndex:24];
-        NSMutableArray *all = [CLDFolders() mutableCopy];
-        [all addObject:@{ @"id": NSUUID.UUID.UUIDString, @"name": name, @"members": @[], @"names": @{} }];
-        CLDSaveFolders(all);
-        [[CLDDownloadHUD showInKeyWindow] finishWithTitle:[CLDL(@"Папка создана: ") stringByAppendingString:name] subtitle:CLDL(@"чипом во «Входящих», чаты в неё добавляются долгим нажатием")];
-        CLDRefreshInbox();
-    }];
-}
+// 2.1.20: from the mod's menu too (Функции → Входящие), for when the chat menu's row is not there.
+void CLDChatFolderCreate(UIViewController *host) { CLDNewFolderWith(nil, host, nil, nil); }
 
 // «Добавить в папку» from a chat's long-press menu: the folders, each ticked when the chat is in it, and «Новая папка».
 static UIViewController *CLDTopVC(void) {
@@ -202,37 +190,32 @@ static UIViewController *CLDTopVC(void) {
     while (top.presentedViewController) top = top.presentedViewController;
     return top;
 }
+// Which folders a chat is in, each to be ticked or not; «Новая папка» under them.
 static void CLDFolderPick(NSString *key, NSString *name) {
-    UIViewController *vc = CLDTopVC();
-    if (!vc || !key) return;
+    if (!key) return;
     NSArray<NSDictionary *> *all = CLDFolders();
-    if (!all.count) { CLDNewFolderWith(nil, vc, key, name); return; }
-    NSMutableArray *titles = [NSMutableArray array], *syms = [NSMutableArray array];
+    CLDPanel *panel = [CLDPanel withTitle:CLDL(@"Добавить в папку")];
+    if (name.length) [panel subtitle:name];
     for (NSDictionary *f in all) {
-        BOOL in = [CLDMembers(f[@"id"]) containsObject:key];
-        [titles addObject:f[@"name"] ?: CLDL(@"Папка")];
-        [syms addObject:in ? @"checkmark.circle.fill" : @"circle"];
+        NSString *fid = f[@"id"], *fname = f[@"name"] ?: CLDL(@"Папка");
+        BOOL in = [CLDMembers(fid) containsObject:key];
+        [panel option:fname chosen:in stay:NO tap:^{
+            CLDUpdateFolder(fid, ^NSDictionary *(NSDictionary *o) {
+                NSMutableDictionary *m = [o mutableCopy];
+                NSMutableArray *mem = [([o[@"members"] isKindOfClass:NSArray.class] ? o[@"members"] : @[]) mutableCopy];
+                NSMutableDictionary *nn = [([o[@"names"] isKindOfClass:NSDictionary.class] ? o[@"names"] : @{}) mutableCopy];
+                if (in) { [mem removeObject:key]; [nn removeObjectForKey:key]; }
+                else { [mem addObject:key]; nn[key] = name ?: @""; }
+                m[@"members"] = mem; m[@"names"] = nn;
+                return m;
+            });
+            CLDRefreshInbox();
+            CLDTell([NSString stringWithFormat:@"%@%@»", in ? CLDL(@"Убрано из папки «") : CLDL(@"Добавлено в папку «"), fname]);
+        }];
     }
-    [titles addObject:CLDL(@"Новая папка")];
-    [syms addObject:@"folder.badge.plus"];
-    [CLDSheet showActionsFrom:vc title:CLDL(@"Добавить в папку") subtitle:name actions:titles symbols:syms destructive:-1 onPick:^(NSInteger i) {
-        if (i < 0) return;
-        if (i >= (NSInteger)all.count) { CLDNewFolderWith(nil, vc, key, name); return; }
-        NSDictionary *f = all[(NSUInteger)i];
-        __block BOOL added = NO;
-        CLDUpdateFolder(f[@"id"], ^NSDictionary *(NSDictionary *o) {
-            NSMutableDictionary *m = [o mutableCopy];
-            NSMutableArray *mem = [([o[@"members"] isKindOfClass:NSArray.class] ? o[@"members"] : @[]) mutableCopy];
-            NSMutableDictionary *nn = [([o[@"names"] isKindOfClass:NSDictionary.class] ? o[@"names"] : @{}) mutableCopy];
-            if ([mem containsObject:key]) { [mem removeObject:key]; [nn removeObjectForKey:key]; }
-            else { [mem addObject:key]; nn[key] = name ?: @""; added = YES; }
-            m[@"members"] = mem; m[@"names"] = nn;
-            return m;
-        });
-        NSString *t = [NSString stringWithFormat:@"%@%@»", added ? CLDL(@"Добавлено в папку «") : CLDL(@"Убрано из папки «"), f[@"name"] ?: @""];
-        [[CLDDownloadHUD showInKeyWindow] finishWithTitle:t subtitle:nil];
-        CLDRefreshInbox();
-    }];
+    [panel item:@"folder.badge.plus" title:CLDL(@"Новая папка") detail:nil tap:^{ CLDNewFolderWith(nil, nil, key, name); }];
+    [panel quiet:CLDL(@"Закрыть") tap:nil];
+    [panel show];
 }
 
 // One more entry in TikTok's own long-press menu of a chat, made of the same kind as TikTok's entries: a UIAction, or
@@ -386,19 +369,32 @@ static void CLDLayoutChips(UIView *bar) {
         [c addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:CLDChipTarget.class action:@selector(hold:)]];
         [chips addObject:c];
     }
-    // where they go: right after TikTok's first chip, with TikTok's own spacing
+    // 2.1.27 (owner's dump of 26.11: our chips lay over «Запросы» and «Основные» had gone off the left edge): TikTok's chip
+    // row lays its cells out again on its own and wiped the shift we gave them. TikTok's cells are not moved any more: the
+    // folders stand at the start of the row, right before «Основные», in room made by the row's left inset (TikTok's
+    // layout is untouched, and the row starts scrolled to them).
     CGRect firstFrame = CGRectMake(first.center.x - first.bounds.size.width / 2 - first.transform.tx, first.center.y - first.bounds.size.height / 2,
                                    first.bounds.size.width, first.bounds.size.height);
+    // the row's very first chip (it may be scrolled out of sight), from TikTok's own layout
+    @try {
+        NSIndexPath *ip0 = [NSIndexPath indexPathForItem:0 inSection:0];
+        UICollectionViewLayoutAttributes *a0 = [cv numberOfSections] > 0 && [cv numberOfItemsInSection:0] > 0 ? [cv.collectionViewLayout layoutAttributesForItemAtIndexPath:ip0] : nil;
+        if (a0 && a0.frame.size.width > 1) firstFrame = a0.frame;
+        (void)firstItem;
+    } @catch (__unused NSException *e) {}
     CGFloat gap = 8;
-    if (theirs.count >= 2) {
-        UICollectionViewCell *second = theirs[1];
-        CGFloat sx = second.center.x - second.bounds.size.width / 2 - second.transform.tx;
-        CGFloat g = sx - CGRectGetMaxX(firstFrame);
+    @try {
+        UICollectionViewLayoutAttributes *a1 = [cv numberOfItemsInSection:0] > 1 ? [cv.collectionViewLayout layoutAttributesForItemAtIndexPath:[NSIndexPath indexPathForItem:1 inSection:0]] : nil;
+        CGFloat g = a1 ? CGRectGetMinX(a1.frame) - CGRectGetMaxX(firstFrame) : -1;
         if (g >= 0 && g <= 24) gap = g;
-    }
+    } @catch (__unused NSException *e) {}
+    for (UICollectionViewCell *cell in cv.visibleCells)   // 2.1.20–2.1.26 shifted them: back where TikTok put them
+        if (!CGAffineTransformIsIdentity(cell.transform)) cell.transform = CGAffineTransformIdentity;
     UIColor *acc = CLDTheme.shared.accentBright;
-    CGFloat h = firstFrame.size.height ?: 32, y = firstFrame.origin.y, x = CGRectGetMaxX(firstFrame) + gap;
+    CGFloat h = firstFrame.size.height ?: 32, y = firstFrame.origin.y;
     if (!font) font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    NSMutableArray<NSNumber *> *widths = [NSMutableArray array];
+    CGFloat room = 0;
     for (NSUInteger i = 0; i < chips.count; i++) {
         CLDFolderChip *c = chips[i];
         c.folderID = folders[i][@"id"];
@@ -413,23 +409,26 @@ static void CLDLayoutChips(UIView *bar) {
         c.backgroundColor = bg;
         c.layer.cornerRadius = radius > 0 ? radius : h / 2;
         CGFloat w = MIN(180, ceil([c sizeThatFits:CGSizeMake(400, h)].width));
+        [widths addObject:@(w)];
+        room += w + gap;
+    }
+    // in the row's content space: left of TikTok's first chip
+    CGFloat x = firstFrame.origin.x - room;
+    for (NSUInteger i = 0; i < chips.count; i++) {
+        CLDFolderChip *c = chips[i];
         if (c.superview != cv) [cv addSubview:c];
-        c.frame = CGRectMake(x, y, w, h);
-        x += w + gap;
+        c.frame = CGRectMake(x, y, widths[i].doubleValue, h);
+        x += widths[i].doubleValue + gap;
+        [cv bringSubviewToFront:c];
     }
-    CGFloat shift = chips.count ? x - (CGRectGetMaxX(firstFrame) + gap) : 0;
-    for (UICollectionViewCell *cell in cv.visibleCells) {
-        NSInteger item = [cv indexPathForCell:cell].item;
-        CGAffineTransform t = item > firstItem && shift > 0 ? CGAffineTransformMakeTranslation(shift, 0) : CGAffineTransformIdentity;
-        if (!CGAffineTransformEqualToTransform(cell.transform, t)) cell.transform = t;
-    }
-    for (CLDFolderChip *c in chips) [cv bringSubviewToFront:c];
-    CGFloat ours = [objc_getAssociatedObject(cv, kInsetKey) doubleValue];
-    UIEdgeInsets in = cv.contentInset;
-    if (fabs(ours - shift) > 0.5) {
-        in.right += shift - ours;
+    CGFloat had = [objc_getAssociatedObject(cv, kInsetKey) doubleValue];
+    if (fabs(had - room) > 0.5) {
+        UIEdgeInsets in = cv.contentInset;
+        BOOL atStart = cv.contentOffset.x <= -in.left + 1;
+        in.left += room - had;
         cv.contentInset = in;
-        objc_setAssociatedObject(cv, kInsetKey, @(shift), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(cv, kInsetKey, @(room), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (atStart || room > had) cv.contentOffset = CGPointMake(-in.left, cv.contentOffset.y);
     }
 }
 
@@ -454,39 +453,77 @@ static void CLDLayoutChips(UIView *bar) {
 
 #pragma mark - sheets
 
+static void CLDRename(NSString *fid);
+static void CLDMembersPanel(NSString *fid);
+static void CLDComposeAll(NSString *fid, UIView *from);
+// A folder held down (or the open one tapped): what can be done with it.
 static void CLDFolderSheet(NSString *fid, UIView *from) {
     NSDictionary *f = CLDFolder(fid);
-    UIViewController *vc = CLDHostVC(from);
-    if (!f || !vc) return;
-    NSString *sub = [NSString stringWithFormat:CLDL(@"Чатов в папке: %lu"), (unsigned long)CLDMembers(fid).count];
-    [CLDSheet showActionsFrom:vc title:f[@"name"] subtitle:sub
-                      actions:@[CLDL(@"Переименовать"), CLDL(@"Состав папки"), CLDL(@"Удалить папку")]
-                      symbols:@[@"pencil", @"person.2", @"nosign"] destructive:2 onPick:^(NSInteger i) {
-        if (i == 0) {
-            [CLDSheet showTextFieldFrom:vc title:CLDL(@"Переименовать") placeholder:CLDL(@"Название папки") text:f[@"name"] onDone:^(NSString *text) {
-                NSString *name = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-                if (!name.length) return;
-                CLDUpdateFolder(fid, ^NSDictionary *(NSDictionary *o) { NSMutableDictionary *m = [o mutableCopy]; m[@"name"] = name; return m; });
-                [gBar setNeedsLayout];
-            }];
-        } else if (i == 1) {
-            CLDCompose(fid, from);
-        } else if (i == 2) {
-            [CLDSheet showConfirmFrom:vc title:[NSString stringWithFormat:CLDL(@"Удалить папку «%@»?"), f[@"name"]]
-                              message:CLDL(@"Чаты останутся на месте") confirmTitle:CLDL(@"Удалить папку") cancelTitle:CLDL(@"Отмена") onConfirm:^{
-                CLDUpdateFolder(fid, ^NSDictionary *(__unused NSDictionary *o) { return nil; });
-                if ([gOpenFolder isEqual:fid]) gOpenFolder = nil;
-                CLDRefreshInbox();
-            }];
-        }
+    if (!f) return;
+    CLDPanel *panel = [CLDPanel withTitle:f[@"name"]];
+    [panel subtitle:[NSString stringWithFormat:CLDL(@"Чатов в папке: %lu"), (unsigned long)CLDMembers(fid).count]];
+    [panel item:@"pencil" title:CLDL(@"Переименовать") detail:nil tap:^{ CLDRename(fid); }];
+    [panel item:@"person.2" title:CLDL(@"Состав папки") detail:nil tap:^{ CLDMembersPanel(fid); }];
+    [panel danger:@"trash" title:CLDL(@"Удалить папку") detail:CLDL(@"Чаты останутся на месте") tap:^{
+        CLDUpdateFolder(fid, ^NSDictionary *(__unused NSDictionary *o) { return nil; });
+        if ([gOpenFolder isEqual:fid]) gOpenFolder = nil;
+        CLDRefreshInbox();
     }];
+    [panel quiet:CLDL(@"Закрыть") tap:nil];
+    (void)from;
+    [panel show];
 }
-
-// «Состав папки»: every chat TikTok has shown in the Inbox (and the folder's own, if TikTok has not loaded them yet),
-// a switch each.
-static void CLDCompose(NSString *fid, UIView *from) {
+static void CLDRename(NSString *fid) {
     NSDictionary *f = CLDFolder(fid);
-    UIViewController *vc = CLDHostVC(from);
+    if (!f) return;
+    CLDPanel *panel = [CLDPanel withTitle:CLDL(@"Название папки")];
+    UITextField *name = [panel field:CLDL(@"Название папки") text:f[@"name"]];
+    __weak CLDPanel *wp = panel;
+    [panel primary:CLDL(@"Сохранить") keepOpen:YES tap:^{
+        NSString *text = [name.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!text.length) { [wp setError:CLDL(@"Введите название")]; return; }
+        if (text.length > 24) text = [text substringToIndex:24];
+        CLDUpdateFolder(fid, ^NSDictionary *(NSDictionary *o) { NSMutableDictionary *m = [o mutableCopy]; m[@"name"] = text; return m; });
+        [wp close];
+        [gBar setNeedsLayout];
+    }];
+    [panel quiet:CLDL(@"Отмена") tap:nil];
+    [panel show];
+}
+// «Состав папки»: the folder's chats, each ticked; a tap takes it out. 2.1.27: and «Добавить чаты» — the chats the Inbox
+// has shown, a switch each (for when TikTok's long-press menu has no «Добавить в папку» row).
+static void CLDMembersPanel(NSString *fid) {
+    NSDictionary *f = CLDFolder(fid);
+    if (!f) return;
+    NSArray<NSString *> *members = CLDMembers(fid);
+    NSDictionary *names = [f[@"names"] isKindOfClass:NSDictionary.class] ? f[@"names"] : @{};
+    CLDPanel *panel = [CLDPanel withTitle:f[@"name"]];
+    if (!members.count) [panel text:CLDL(@"В папке нет чатов. Удерживайте диалог в списке и выберите «Добавить в папку».")];
+    for (NSString *k in members) {
+        NSString *shown = gChats[k][@"name"] ?: names[k];
+        if (!shown.length) shown = k;
+        [panel option:shown chosen:YES stay:NO tap:^{
+            CLDUpdateFolder(fid, ^NSDictionary *(NSDictionary *o) {
+                NSMutableDictionary *m = [o mutableCopy];
+                NSMutableArray *mem = [([o[@"members"] isKindOfClass:NSArray.class] ? o[@"members"] : @[]) mutableCopy];
+                NSMutableDictionary *nn = [([o[@"names"] isKindOfClass:NSDictionary.class] ? o[@"names"] : @{}) mutableCopy];
+                [mem removeObject:k]; [nn removeObjectForKey:k];
+                m[@"members"] = mem; m[@"names"] = nn;
+                return m;
+            });
+            CLDRefreshInbox();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDMembersPanel(fid); });
+        }];
+    }
+    [panel item:@"person.badge.plus" title:CLDL(@"Добавить чаты") detail:CLDL(@"из тех, что уже видны во «Входящих»") tap:^{ CLDComposeAll(fid, gBar); }];
+    [panel quiet:CLDL(@"Закрыть") tap:nil];
+    [panel show];
+}
+static void CLDCompose(NSString *fid, UIView *from) { (void)from; CLDMembersPanel(fid); }
+// Every chat TikTok has shown in the Inbox, a switch each.
+static void CLDComposeAll(NSString *fid, UIView *from) {
+    NSDictionary *f = CLDFolder(fid);
+    UIViewController *vc = CLDHostVC(from) ?: CLDTopVC();
     if (!f || !vc) return;
     NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithArray:gChatOrder ?: @[]];
     NSDictionary *names = [f[@"names"] isKindOfClass:NSDictionary.class] ? f[@"names"] : @{};
@@ -506,7 +543,7 @@ static void CLDCompose(NSString *fid, UIView *from) {
         if (url.length) { __weak UIImageView *w = av; CLDBadgeImage(url, ^(UIImage *img) { w.image = img; }); }
         [leads addObject:av];
     }
-    [CLDSheet showSwitchListFrom:vc title:CLDL(@"Состав папки") subtitle:f[@"name"] items:items leads:leads states:states
+    [CLDSheet showSwitchListFrom:vc title:CLDL(@"Добавить чаты") subtitle:f[@"name"] items:items leads:leads states:states
                        emptyText:CLDL(@"Открой «Входящие» и пролистай чаты, они появятся здесь.") onToggle:^(NSInteger i, BOOL on) {
         if (i < 0 || i >= (NSInteger)keys.count) return;
         NSString *k = keys[(NSUInteger)i];

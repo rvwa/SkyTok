@@ -89,6 +89,7 @@ SkyTok_FILES = Tweak.x \
                   Features/Inbox/CLDMessageTime.x \
                   UI/Components/CLDInfoCard.m \
                   UI/Components/CLDColorPicker.m \
+                  UI/Components/CLDPanel.m \
                   Features/Video/CLDVideoMeta.x \
                   Features/Video/CLDRoundCovers.x \
                   Features/Inbox/CLDReadAll.x \
