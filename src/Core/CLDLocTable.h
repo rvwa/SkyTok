@@ -1205,4 +1205,7 @@ static const char *kCLDLocRows[][4] = {
     {"Движение", "Motion", "Рух", "Рух"},
     {"Репосты", "Reposts", "Репости", "Рэпосты"},
     {"Рамка аватара SkyTok. Её видят все, у кого стоит мод.", "A SkyTok avatar frame. Everyone with the mod sees it.", "Рамка аватара SkyTok. Її бачать усі, у кого встановлено мод.", "Рамка аватара SkyTok. Яе бачаць усе, у каго ўсталяваны мод."},
+    {"Сделал @nebeesny · GPL-3.0 с доп. условиями", "Made by @nebeesny · GPL-3.0 with additional terms", "Зробив @nebeesny · GPL-3.0 з дод. умовами", "Зрабіў @nebeesny · GPL-3.0 з дад. умовамі"},
+    {"Макс.", "Max", "Макс.", "Макс."},
+    {"Назад", "Back", "Назад", "Назад"},
 };

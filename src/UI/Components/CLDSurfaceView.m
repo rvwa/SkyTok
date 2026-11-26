@@ -42,6 +42,7 @@
 - (void)setElevated:(BOOL)elevated { _elevated = elevated; [self applyTheme]; }
 
 - (void)setLight:(BOOL)light { _light = light; [self applyTheme]; }
+- (void)setBare:(BOOL)bare { _bare = bare; [self applyTheme]; }
 
 - (void)dropGlass {
     [_glassFill removeFromSuperlayer]; _glassFill = nil;
@@ -119,6 +120,10 @@
             self.layer.shadowRadius = 10;
             self.layer.shadowOffset = CGSizeMake(0, 4);
         }
+    } else if (_bare) {
+        self.backgroundColor = UIColor.clearColor;
+        self.layer.borderWidth = 0;
+        self.layer.shadowOpacity = 0;
     } else {
         self.backgroundColor = t.surface;
         self.layer.borderWidth = 0;

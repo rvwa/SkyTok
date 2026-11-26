@@ -30,6 +30,20 @@ typedef NS_ENUM(NSInteger, CLDRowTrailing) {
 // 0.70: a small live picture of the setting (CLDMiniPreview), right before the value / chevron.
 @property (nonatomic, strong) UIView *preview;
 - (void)applyTheme;
+// 2.1.24 (owner: «меню как у эталона 1:1, Material 3»): in Material 3 a row is one tile of its list — its own fill, large
+// corners at the ends of the list and small ones inside, which spring round while the finger holds it.
+@property (nonatomic, strong) UIColor *tileFill;
+@property (nonatomic) CGFloat tileTop, tileBottom;
+// 2.1.24: a control under the row's name, the row's whole width (a choice made right in the list)
+@property (nonatomic, strong) UIView *below;
+- (CGFloat)preferredHeight;
+@end
+
+// 2.1.24: Material 3 segmented buttons — one outlined capsule, the chosen part filled with a check before its name.
+@interface CLDSegments : UIControl
+- (instancetype)initWithLabels:(NSArray<NSString *> *)labels chosen:(NSInteger)chosen;
+@property (nonatomic) NSInteger chosen;
+@property (nonatomic, copy) void (^onPick)(NSInteger i);
 @end
 
 // A tiny drawing (about 44×26 pt) for a row: `draw` paints it in the given rect, with the theme's

@@ -460,7 +460,7 @@ static NSArray<NSString *> *CLDDownloadChoices(NSString *key) {
     if ([key isEqualToString:@"download.fps"]) return @[CLDL(@"Как в видео"), CLDL(@"60 кадров, если есть"), CLDL(@"30 кадров")];
     return @[CLDL(@"Максимальный"), CLDL(@"Средний"), CLDL(@"Экономный")];
 }
-static NSString *CLDDownloadChoiceName(NSString *key, NSInteger i) {
+__attribute__((unused)) static NSString *CLDDownloadChoiceName(NSString *key, NSInteger i) {
     NSArray *c = CLDDownloadChoices(key);
     return c[(NSUInteger)MAX(0, MIN((NSInteger)c.count - 1, i))];
 }
@@ -877,13 +877,19 @@ static AVAudioPlayer *gMeow;
 }
 
 - (CLDSurfaceView *)cardWithRows:(NSArray<CLDRowView *> *)rows {
-    CLDSurfaceView *card = [[CLDSurfaceView alloc] initWithRadius:CLDTheme.shared.groupRadius];
-    card.elevated = YES;
+    CLDTheme *t = CLDTheme.shared;
+    // 2.1.24 (owner: «меню как у эталона 1:1»): Material 3 lists as the reference draws them — no card under them; every
+    // row is a tile of its own, 2 pt apart, the list's ends with corners of 16 and the inner ones of 4.
+    BOOL m3 = t.design == CLDDesignMaterial;
+    CLDSurfaceView *card = [[CLDSurfaceView alloc] initWithRadius:m3 ? 16 : t.groupRadius];
+    card.elevated = !m3;
     card.light = YES;   // 2.1.9: the menu's sections — Liquid Glass without a backdrop (see CLDSurfaceView)
+    card.bare = m3;
     card.translatesAutoresizingMaskIntoConstraints = NO;
 
     UIStackView *rowStack = [[UIStackView alloc] initWithArrangedSubviews:rows];
     rowStack.axis = UILayoutConstraintAxisVertical;
+    rowStack.spacing = m3 ? 2 : 0;
     rowStack.translatesAutoresizingMaskIntoConstraints = NO;
     [card.contentView addSubview:rowStack];
     [NSLayoutConstraint activateConstraints:@[
@@ -893,8 +899,14 @@ static AVAudioPlayer *gMeow;
         [rowStack.trailingAnchor constraintEqualToAnchor:card.contentView.trailingAnchor],
     ]];
     [rows enumerateObjectsUsingBlock:^(CLDRowView *row, NSUInteger i, BOOL *stop) {
-        [row.heightAnchor constraintEqualToConstant:CLDTheme.shared.rowHeight].active = YES;
-        row.showSeparator = (i > 0);
+        CGFloat h = [row respondsToSelector:@selector(preferredHeight)] ? [row preferredHeight] : t.rowHeight;
+        [row.heightAnchor constraintEqualToConstant:h].active = YES;
+        row.showSeparator = (i > 0) && !m3;
+        if (m3 && [row respondsToSelector:@selector(setTileFill:)]) {
+            row.tileFill = t.surface;
+            row.tileTop = i == 0 ? 16 : 4;
+            row.tileBottom = i + 1 == rows.count ? 16 : 4;
+        }
         [row addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(rowLongPressed:)]];
     }];
     return card;
@@ -1254,6 +1266,25 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     NSMutableArray *ordered = [NSMutableArray array];
     for (NSString *k in [CLDTileGrid orderedKeys:keys]) [ordered addObject:byKey[k]];
     _tiles = ordered;   // pages are numbered in the tiles' order
+    // 2.1.24 (owner: «меню как у эталона 1:1»): in Material 3 the home is the reference's list of sections — an icon, the
+    // name, what is inside — one tile each, in the order the tiles were put in.
+    if (CLDTheme.shared.design == CLDDesignMaterial) {
+        NSMutableArray<CLDRowView *> *rows = [NSMutableArray array];
+        __weak typeof(self) ws = self;
+        for (NSString *sec in ordered) {
+            NSArray *st = [self tileStyleFor:sec];
+            NSString *sym = st.firstObject, *what = st.lastObject;
+            NSString *plain = [sym hasSuffix:@".fill"] ? [sym substringToIndex:sym.length - 5] : sym;
+            if (![UIImage systemImageNamed:plain]) plain = sym;
+            NSString *sub = what.length ? [[what substringToIndex:1].uppercaseString stringByAppendingString:[what substringFromIndex:1]] : nil;
+            CLDRowView *r = [[CLDRowView alloc] initWithSymbol:plain title:[self tileNameFor:sec] subtitle:sub trailing:CLDTrailingNone];
+            __weak CLDRowView *wr = r;
+            r.onTap = ^{ [ws openSection:sec from:wr]; };
+            [rows addObject:r];
+        }
+        [self.stack addArrangedSubview:[self cardWithRows:rows]];
+        return;
+    }
     [self.stack addArrangedSubview:[self sectionLabel:CLDL(@"Разделы")]];
     CLDTileGrid *grid = [[CLDTileGrid alloc] initWithKeys:keys];
     __weak typeof(self) ws = self;
@@ -1297,6 +1328,15 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
 }
 - (void)endGridEditing { [_grid setEditing:NO animated:YES]; }
 
+// 2.1.24: a choice made right in its row (Material 3 segmented buttons under the name).
+- (CLDRowView *)choiceRow:(NSString *)symbol title:(NSString *)title key:(NSString *)key labels:(NSArray<NSString *> *)labels {
+    CLDRowView *r = [[CLDRowView alloc] initWithSymbol:symbol title:title subtitle:nil trailing:CLDTrailingNone];
+    NSInteger cur = MAX(0, MIN((NSInteger)labels.count - 1, [CLDSettings.shared integerForKey:key]));
+    CLDSegments *seg = [[CLDSegments alloc] initWithLabels:labels chosen:cur];
+    seg.onPick = ^(NSInteger i) { [CLDSettings.shared setInteger:i forKey:key]; };
+    r.below = seg;
+    return r;
+}
 - (void)pickDownloadChoice:(NSString *)key title:(NSString *)title {
     __weak typeof(self) ws = self;
     [CLDSheet showOptionsFrom:self title:title options:CLDDownloadChoices(key) swatches:nil
@@ -1360,14 +1400,17 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
 
 - (void)tileTapped:(CLDMenuTile *)tile {
     if (_grid.editing) return;   // editing the tiles: a tap does not open the section
+    [self openSection:tile.section from:tile];
+}
+- (void)openSection:(NSString *)section from:(UIView *)tile {
     [[UISelectionFeedbackGenerator new] selectionChanged];
-    if ([tile.section isEqualToString:CLDL(@"Разделы")]) { [self showMore]; return; }
-    if ([tile.section isEqualToString:CLDL(@"Огонёк")] && CLDStreakClosed()) { [self streakClosedTapped:tile]; return; }
+    if ([section isEqualToString:CLDL(@"Разделы")]) { [self showMore]; return; }
+    if ([section isEqualToString:CLDL(@"Огонёк")] && CLDStreakClosed()) { [self streakClosedTapped:tile]; return; }
     // 0.69: the admin panel is its own screen (search, filters, many people at once).
-    if ([tile.section hasPrefix:CLDL(@"Админ-панель")]) { [self.navigationController pushViewController:[CLDAdminViewController new] animated:YES]; return; }
+    if ([section hasPrefix:CLDL(@"Админ-панель")]) { [self.navigationController pushViewController:[CLDAdminViewController new] animated:YES]; return; }
     CLDSettingsViewController *pg = [CLDSettingsViewController new];
-    pg.page = tile.section;
-    pg.pageIndex = (NSInteger)[_tiles indexOfObject:tile.section] + 1;
+    pg.page = section;
+    pg.pageIndex = (NSInteger)[_tiles indexOfObject:section] + 1;
     pg.pageCount = (NSInteger)_tiles.count;
     pg.uiSnapshot = self.uiSnapshot;
     pg.contextAweme = self.contextAweme;
@@ -1558,6 +1601,21 @@ static const NSInteger kGroupTag = 7707;
     l.text = text.uppercaseString;
     l.font = [t bodyFontOfSize:12 weight:UIFontWeightBold];
     l.textColor = [t.accentBright colorWithAlphaComponent:0.85];
+    if (t.design == CLDDesignMaterial) {   // 2.1.24: the reference's titleSmall — as written, the accent lightened
+        l.text = text;
+        l.font = [t bodyFontOfSize:14 weight:UIFontWeightMedium];
+        CGFloat r = 0, g = 0, b = 0, a = 1, k = 0.45;
+        [t.accentBright getRed:&r green:&g blue:&b alpha:&a];
+        l.textColor = [UIColor colorWithRed:r + (1 - r) * k green:g + (1 - g) * k blue:b + (1 - b) * k alpha:1];
+        l.translatesAutoresizingMaskIntoConstraints = NO;
+        [wrap addSubview:l];
+        [NSLayoutConstraint activateConstraints:@[
+            [l.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:16],
+            [l.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:4],
+            [l.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor],
+        ]];
+        return wrap;
+    }
     l.translatesAutoresizingMaskIntoConstraints = NO;
     [wrap addSubview:l];
     [NSLayoutConstraint activateConstraints:@[
@@ -1574,7 +1632,11 @@ static const NSInteger kGroupTag = 7707;
     NSString *name = nil;
     void (^flush)(void) = ^{
         if (!chunk.count) return;
-        if (name.length) [self.stack addArrangedSubview:[self groupLabel:name]];
+        if (name.length) {
+            UIView *label = [self groupLabel:name];
+            [self.stack addArrangedSubview:label];
+            if (CLDTheme.shared.design == CLDDesignMaterial) [self.stack setCustomSpacing:8 afterView:label];
+        }
         [self.stack addArrangedSubview:[self cardWithRows:[chunk copy]]];
         [chunk removeAllObjects];
     };
@@ -1590,8 +1652,64 @@ static const NSInteger kGroupTag = 7707;
 }
 
 // The page's own header (owner's reference, photo 13): «3 / 7» in a pill, the big title.
+// 2.1.24: Material 3 pages open as the reference's do — a round back button, the page's name large on the left, what is
+// inside it under the name.
+- (UIView *)m3PageHeader {
+    CLDTheme *t = CLDTheme.shared;
+    self.navigationItem.hidesBackButton = YES;
+    UIStackView *col = [UIStackView new];
+    col.axis = UILayoutConstraintAxisVertical;
+    col.spacing = 12;
+    UIStackView *row = [UIStackView new];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 12;
+    UIButton *back = [UIButton buttonWithType:UIButtonTypeSystem];
+    [back setImage:[UIImage systemImageNamed:@"arrow.left" withConfiguration:
+                    [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium]] forState:UIControlStateNormal];
+    back.tintColor = t.textPrimary;
+    back.backgroundColor = t.surface;
+    back.layer.cornerRadius = 20;
+    back.accessibilityLabel = CLDL(@"Назад");
+    [back.widthAnchor constraintEqualToConstant:40].active = YES;
+    [back.heightAnchor constraintEqualToConstant:40].active = YES;
+    [back addTarget:self action:@selector(donePage) forControlEvents:UIControlEventTouchUpInside];
+    UILabel *title = [UILabel new];
+    title.text = [self.page hasPrefix:@"fn:"] ? [self.page substringFromIndex:3] : [self tileNameFor:self.page];
+    title.font = [t displayFontOfSize:24 weight:UIFontWeightRegular];
+    title.textColor = t.textPrimary;
+    title.numberOfLines = 2;
+    title.adjustsFontSizeToFitWidth = YES;
+    title.minimumScaleFactor = 0.7;
+    title.accessibilityTraits = UIAccessibilityTraitHeader;
+    [row addArrangedSubview:back];
+    [row addArrangedSubview:title];
+    [col addArrangedSubview:row];
+    NSString *what = [self tileStyleFor:self.page].lastObject;
+    if (what.length && ![self.page hasPrefix:@"fn:"]) {
+        UILabel *sub = [UILabel new];
+        sub.text = [what substringToIndex:1].uppercaseString.length ? [[what substringToIndex:1].uppercaseString stringByAppendingString:[what substringFromIndex:1]] : what;
+        sub.font = [t bodyFontOfSize:14 weight:UIFontWeightRegular];
+        sub.textColor = t.textMuted;
+        sub.numberOfLines = 0;
+        UIView *pad = [UIView new];
+        sub.translatesAutoresizingMaskIntoConstraints = NO;
+        [pad addSubview:sub];
+        [NSLayoutConstraint activateConstraints:@[
+            [sub.leadingAnchor constraintEqualToAnchor:pad.leadingAnchor constant:8],
+            [sub.trailingAnchor constraintEqualToAnchor:pad.trailingAnchor constant:-8],
+            [sub.topAnchor constraintEqualToAnchor:pad.topAnchor],
+            [sub.bottomAnchor constraintEqualToAnchor:pad.bottomAnchor],
+        ]];
+        [col addArrangedSubview:pad];
+    }
+    return col;
+}
+
 - (UIView *)pageHeader {
     CLDTheme *t = CLDTheme.shared;
+    if (t.design == CLDDesignMaterial) return [self m3PageHeader];
+    self.navigationItem.hidesBackButton = NO;
     UIStackView *st = [UIStackView new];
     st.axis = UILayoutConstraintAxisVertical;
     st.alignment = UIStackViewAlignmentCenter;
@@ -2026,9 +2144,10 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self fn:[self toggleRow:@"arrow.down.circle" title:CLDL(@"Загрузки") subtitle:CLDL(@"Поделиться → Скачать: видео или аудио") key:kFlagDownloads]
              key:kFlagDownloads options:@[
             [self groupRow:CLDL(@"Качество видео")],
-            [self valueRow:@"rectangle.expand.vertical" title:CLDL(@"Разрешение") value:CLDDownloadChoiceName(@"download.res", [CLDSettings.shared integerForKey:@"download.res"]) tap:^{ [ws pickDownloadChoice:@"download.res" title:CLDL(@"Разрешение")]; }],
-            [self valueRow:@"speedometer" title:CLDL(@"Частота кадров") value:CLDDownloadChoiceName(@"download.fps", [CLDSettings.shared integerForKey:@"download.fps"]) tap:^{ [ws pickDownloadChoice:@"download.fps" title:CLDL(@"Частота кадров")]; }],
-            [self valueRow:@"gauge.with.dots.needle.50percent" title:CLDL(@"Битрейт") value:CLDDownloadChoiceName(@"download.bitrate", [CLDSettings.shared integerForKey:@"download.bitrate"]) tap:^{ [ws pickDownloadChoice:@"download.bitrate" title:CLDL(@"Битрейт")]; }],
+            // 2.1.24 (owner: «например, битрейт выбор прямо без отдельного окна»): chosen right in the list
+            [self choiceRow:@"rectangle.expand.vertical" title:CLDL(@"Разрешение") key:@"download.res" labels:@[CLDL(@"Макс."), @"1080p", @"720p", @"540p"]],
+            [self choiceRow:@"speedometer" title:CLDL(@"Частота кадров") key:@"download.fps" labels:@[CLDL(@"Как в видео"), @"60", @"30"]],
+            [self choiceRow:@"gauge.with.dots.needle.50percent" title:CLDL(@"Битрейт") key:@"download.bitrate" labels:@[CLDL(@"Макс."), CLDL(@"Средний"), CLDL(@"Экономный")]],
         ]],
         [self toggleRow:@"rays" title:CLDL(@"Ambient-режим") subtitle:CLDL(@"чёрные поля вокруг видео светятся его цветами, как в YouTube") key:@"video.ambient"],
         // 2.1.6 (owner: «анти-HDR: HDR-видео показывается как обычное, без бешеной яркости»).
@@ -2434,7 +2553,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         UIView *pins = [self pinnedArea];
         if (pins) [self.stack insertArrangedSubview:pins atIndex:0];
     }
-    if (self.page) [self.stack addArrangedSubview:[self doneButton]];
+    if (self.page && CLDTheme.shared.design != CLDDesignMaterial) [self.stack addArrangedSubview:[self doneButton]];   // M3: the round back button
     if (!CLDFold(self.search.text ?: @"").length) [self.stack addArrangedSubview:[self signatureFooter]];
     [self applySearch];   // a rebuild while searching keeps the filter
 }
@@ -2450,6 +2569,11 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     l.text = [NSString stringWithFormat:CLDL(@"%@ (%@) · TikTok %@ · сделал @nebeesny · Защищено GPL-3 с доп. условиями"),
               CLDUpdateName(), CLDVersionString(), CLD_TIKTOK_VERSION];
     l.alpha = 0.9;
+    if (t.design == CLDDesignMaterial) {   // 2.1.24: two quiet lines under the last list, as in the reference
+        l.font = [t bodyFontOfSize:12 weight:UIFontWeightRegular];
+        l.text = [NSString stringWithFormat:@"%@ (%@) · TikTok %@\n%@", CLDUpdateName(), CLDVersionString(), CLD_TIKTOK_VERSION,
+                  CLDL(@"Сделал @nebeesny · GPL-3.0 с доп. условиями")];
+    }
     return l;
 }
 

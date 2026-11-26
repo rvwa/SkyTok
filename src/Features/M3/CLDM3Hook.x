@@ -166,6 +166,89 @@ static UITabBarController *CLDTabController(UIView *bar) {
 }
 
 // 0 home, 1 friends / following, 2 inbox, 3 profile, 4 shop, 5 explore, -1 unknown.
+#import "CLDTabGlyphs.h"
+// 2.1.24: an SVG path (the commands Material Symbols use: M L H V C S Q T Z, either case) traced into a template picture.
+static UIImage *CLDSVGImage(const char *d, CGFloat size) {
+    static NSCache<NSString *, UIImage *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; });
+    NSString *key = [NSString stringWithFormat:@"%p|%.1f", d, size];
+    UIImage *hit = [cache objectForKey:key];
+    if (hit) return hit;
+    UIBezierPath *p = [UIBezierPath bezierPath];
+    p.usesEvenOddFillRule = NO;
+    __block const char *c = d;
+    char cmd = 0, last = 0;
+    CGFloat x = 0, y = 0, sx = 0, sy = 0, qx = 0, qy = 0, cx2 = 0, cy2 = 0, k = size / 960.0;
+    CGPoint (^pt)(CGFloat, CGFloat) = ^CGPoint(CGFloat px, CGFloat py) { return CGPointMake(px * k, (py + 960) * k); };
+    BOOL (^num)(CGFloat *) = ^BOOL(CGFloat *out) {
+        while (*c == ' ' || *c == ',') c++;
+        if (!(*c == '-' || *c == '+' || *c == '.' || (*c >= '0' && *c <= '9'))) return NO;
+        char *end = NULL;
+        // a second dot starts the next number («5.5.5» is 5.5 and .5): strtod stops there by itself
+        double v = strtod(c, &end);
+        if (end == c) return NO;
+        c = end; *out = (CGFloat)v;
+        return YES;
+    };
+    while (*c) {
+        while (*c == ' ' || *c == ',') c++;
+        if (!*c) break;
+        if ((*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z')) { cmd = *c++; }
+        else if (!cmd) break;
+        BOOL rel = cmd >= 'a';
+        char C = rel ? cmd - 32 : cmd;
+        CGFloat a1, a2, a3, a4, a5, a6;
+        if (C == 'Z') { [p closePath]; x = sx; y = sy; last = 'Z'; continue; }
+        if (C == 'M' || C == 'L' || C == 'T') {
+            if (!num(&a1) || !num(&a2)) break;
+            if (rel) { a1 += x; a2 += y; }
+            if (C == 'M') { [p moveToPoint:pt(a1, a2)]; sx = a1; sy = a2; cmd = rel ? 'l' : 'L'; }
+            else if (C == 'L') [p addLineToPoint:pt(a1, a2)];
+            else {
+                if (last == 'Q' || last == 'T') { qx = 2 * x - qx; qy = 2 * y - qy; } else { qx = x; qy = y; }
+                [p addQuadCurveToPoint:pt(a1, a2) controlPoint:pt(qx, qy)];
+            }
+            x = a1; y = a2; last = C == 'M' ? 'L' : C;
+        } else if (C == 'H' || C == 'V') {
+            if (!num(&a1)) break;
+            if (C == 'H') x = rel ? x + a1 : a1; else y = rel ? y + a1 : a1;
+            [p addLineToPoint:pt(x, y)];
+            last = C;
+        } else if (C == 'Q') {
+            if (!num(&a1) || !num(&a2) || !num(&a3) || !num(&a4)) break;
+            if (rel) { a1 += x; a2 += y; a3 += x; a4 += y; }
+            [p addQuadCurveToPoint:pt(a3, a4) controlPoint:pt(a1, a2)];
+            qx = a1; qy = a2; x = a3; y = a4; last = 'Q';
+        } else if (C == 'C' || C == 'S') {
+            if (C == 'C') { if (!num(&a1) || !num(&a2)) break; }
+            if (!num(&a3) || !num(&a4) || !num(&a5) || !num(&a6)) break;
+            if (C == 'S') {
+                if (last == 'C' || last == 'S') { a1 = 2 * x - cx2; a2 = 2 * y - cy2; } else { a1 = x; a2 = y; }
+                if (rel) { a3 += x; a4 += y; a5 += x; a6 += y; }
+            } else if (rel) { a1 += x; a2 += y; a3 += x; a4 += y; a5 += x; a6 += y; }
+            [p addCurveToPoint:pt(a5, a6) controlPoint1:pt(a1, a2) controlPoint2:pt(a3, a4)];
+            cx2 = a3; cy2 = a4; x = a5; y = a6; last = C;
+        } else { c++; }   // a command these icons never use
+    }
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size) format:fmt] imageWithActions:^(__unused UIGraphicsImageRendererContext *rc) {
+        [UIColor.blackColor setFill];
+        [p fill];
+    }];
+    img = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    if (img) [cache setObject:img forKey:key];
+    return img;
+}
+// The reference's tab icons for home / friends / inbox / profile (filled when the tab is open); nil for the others.
+static UIImage *CLDTabGlyph(NSInteger role, BOOL on, CGFloat size) {
+    const char *on4[4] = { kTabHomeOn, kTabFriendsOn, kTabInboxOn, kTabProfileOn };
+    const char *off4[4] = { kTabHomeOff, kTabFriendsOff, kTabInboxOff, kTabProfileOff };
+    if (role < 0 || role > 3) return nil;
+    return CLDSVGImage(on ? on4[role] : off4[role], size);
+}
+
 static NSInteger CLDTabRole(NSString *t) {
     NSString *s = t.lowercaseString;
     NSArray *keys = @[@[@"глав", @"home"], @[@"друз", @"friend", @"подпис", @"follow"], @[@"вход", @"inbox"],
@@ -1596,10 +1679,21 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
             it.icon.tintColor = design == 1 ? (_glassLight ? UIColor.whiteColor : UIColor.blackColor) : design == 2 ? th.bg : CLDTone(0.60, 0.16);
             it.pill.backgroundColor = design == 1 ? (_glassLight ? [UIColor colorWithWhite:0.08 alpha:0.92] : [UIColor colorWithWhite:1 alpha:0.94])
                                     : design == 2 ? th.textPrimary : CLDTone(0.12, 0.94);
+            // 2.1.24: Liquid Glass — the reference's «+»: the key in the glyphs' ink with the accent showing at its two sides
+            CALayer *edge = nil;
+            for (CALayer *l in it.pill.layer.sublayers) if ([l.name isEqualToString:@"cld.plusEdge"]) edge = l;
+            if (design == 1) {
+                if (!edge) { edge = [CALayer layer]; edge.name = @"cld.plusEdge"; [it.pill.layer insertSublayer:edge atIndex:0]; }
+                CGFloat r = 0, g = 0, bl = 0, a = 1, ik = _glassLight ? 0 : 1;
+                [th.accentBright getRed:&r green:&g blue:&bl alpha:&a];
+                edge.backgroundColor = [UIColor colorWithRed:r + (ik - r) * 0.4 green:g + (ik - g) * 0.4 blue:bl + (ik - bl) * 0.4 alpha:1].CGColor;
+            } else [edge removeFromSuperlayer];
         } else if (it.avatar) {
             it.icon.image = gAvatar;
         } else {
-            it.icon.image = CLDSymbol(role >= 0 ? (on ? filled : outline)[role] : @"circle", 22, UIImageSymbolWeightRegular);
+            // 2.1.24: Material 3 and Liquid Glass draw the reference's own tab icons (Material Symbols); Nothing keeps its own
+            UIImage *g = design != 2 ? CLDTabGlyph(role, on, 24) : nil;
+            it.icon.image = g ?: CLDSymbol(role >= 0 ? (on ? filled : outline)[role] : @"circle", 22, UIImageSymbolWeightRegular);
             it.icon.tintColor = on ? selIconC : iconC;
         }
         // Unread count from TikTok's own button.
@@ -1692,7 +1786,8 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
     NSUInteger n = 0;
     for (CLDM3Item *it in _items) if (!it.plus || plusMode == 0) n++;
     if (!n) return;
-    CGFloat pad = 6, h = b.size.height, slot = (b.size.width - pad * 2) / n;
+    // 2.1.24 (the reference's glass bar): 4 pt inside the capsule, an icon of 24, 2 pt, the name in 10.5 pt
+    CGFloat pad = 4, h = b.size.height, slot = (b.size.width - pad * 2) / n;
     CGFloat iconS = 24, gap = 2, labelH = 13, top = floor((h - (iconS + gap + labelH)) / 2.0);
     CGFloat x = pad;
     for (CLDM3Item *it in _items) {
@@ -1703,9 +1798,16 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         if (gone) { it.frame = CGRectMake(x, 0, 0, h); continue; }
         it.frame = CGRectMake(x, 0, slot, h);
         if (it.plus) {
-            CGFloat pw = MIN(slot - 14, 50), ph = MIN(32, h - 18);
+            // 2.1.24: the reference's key — 40 × 30 in ink, radius 11, the accent 4 pt out at each side (48 wide in all)
+            CGFloat pw = MIN(slot - 12, 40), ph = MIN(30, h - 18);
             it.pill.frame = CGRectMake((slot - pw) / 2.0, (h - ph) / 2.0, pw, ph);
-            it.pill.layer.cornerRadius = ph * 0.34;
+            it.pill.layer.cornerRadius = 11;
+            it.pill.clipsToBounds = NO;
+            for (CALayer *l in it.pill.layer.sublayers) if ([l.name isEqualToString:@"cld.plusEdge"]) {
+                l.frame = CGRectInset(it.pill.bounds, -4, 0);
+                l.cornerRadius = 11;
+                l.zPosition = -1;
+            }
             it.pill.alpha = 1;
             it.icon.frame = CGRectMake((slot - 20) / 2.0, (h - 20) / 2.0, 20, 20);
             it.label.frame = CGRectZero;
@@ -2069,6 +2171,9 @@ static void CLDStepAside(UIView *bar) {
         // Capsule height trimmed 60 → 54 (owner, 0.33: "a bit shorter"); pad/icon/pill below
         // scale off capH, so the proportions hold and nothing clips.
         CGFloat capH = indicator ? 54 : MIN(54, bb.size.height - 6);
+        // 2.1.24 (owner: «LG таббар как у эталона 1:1»): Liquid Glass floats as the reference's — 58 tall, 18 pt from the edges
+        BOOL glassBar = CLDBarDesign() == 1;
+        if (glassBar) capH = indicator ? 58 : MIN(58, bb.size.height - 6);
         // «Друзья» (owner 0.42, photo 6): there TikTok makes its bar see-through and lays the
         // video's caption down into the bar's lower part — a full capsule covered it. With the
         // bar's own background gone the capsule is slimmer and hugs the top edge.
@@ -2080,7 +2185,8 @@ static void CLDStepAside(UIView *bar) {
         }
         // The Friends feed (and with «Liquid Glass» the home feed too, full-screen since 0.105) is lifted above the capsule.
         gBarSeeThrough = seeThrough;
-        cap.frame = CGRectMake(12, indicator ? 5 : (bb.size.height - capH) / 2.0, bb.size.width - 24, capH);
+        CGFloat capSide = glassBar ? 18 : 12;
+        cap.frame = CGRectMake(capSide, indicator ? (glassBar ? 3 : 5) : (bb.size.height - capH) / 2.0, bb.size.width - capSide * 2, capH);
         CLDQuietStockCapsule(bar, cap);
         CLDBareBar(bar, CLDBarDesign() == 1);
         [cap sync:NO];
