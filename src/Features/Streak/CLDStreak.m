@@ -1558,6 +1558,11 @@ static NSString *CLDConfiguredText(NSString *raw) {
     NSTimeInterval remindAt = CLDTime(model, @"remindAtTime") ?: CLDTime(model, @"remindTime") ?:
                               CLDTime(model, @"expireTimeForStreakRemind");
     NSTimeInterval activeStart = CLDTime(model, @"activeStartTime") ?: CLDTime(model, @"startTime");
+    // 2.1.23 (owner's journal of 26.11: two grey streaks «Сегодня уже писал» with my last message from the day before):
+    // TikTok keeps the PREVIOUS streak day as [activeStartTime, activeBeforeTime) and the day to write in as
+    // [activeBeforeTime, endAtTime). Once activeBeforeTime has passed, the current day starts there.
+    NSTimeInterval activeBefore = CLDTime(model, @"activeBeforeTime");
+    if (activeBefore > activeStart && activeBefore <= NSDate.date.timeIntervalSince1970) activeStart = activeBefore;
     NSTimeInterval selfTS = CLDTime(model, @"selfTimestamp");
     NSTimeInterval peerTS = CLDTime(model, @"peerTimestamp") ?: CLDTime(model, @"otherTimestamp");
 

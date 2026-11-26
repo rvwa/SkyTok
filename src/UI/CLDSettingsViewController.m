@@ -2852,6 +2852,10 @@ static NSString *CLDFold(NSString *s) {
 - (NSString *)myGradientName {
     if (!CLDRegistry.shared.nickGradientOn) return CLDL(@"выключен");
     CLDUserStyle *st = [CLDRegistry.shared styleForUID:[CLDRegistry.shared currentUID]];
+    // 2.1.23: the badge picked last is the answer (matching colours lagged behind and two badges could share them)
+    NSString *pick = [CLDRegistry.shared pickedGradient];
+    for (CLDBadgeDef *d in [CLDRegistry.shared badgeDefsForUID:[CLDRegistry.shared currentUID]])
+        if (pick && [d.bid isEqualToString:pick] && st.hasNickColor && d.c1 == st.nickHex && d.c2 == st.nickHex2) return d.title;
     for (CLDBadgeDef *d in [CLDRegistry.shared badgeDefsForUID:[CLDRegistry.shared currentUID]])
         if (st.hasNickColor && d.c1 == st.nickHex && d.c2 == st.nickHex2) return d.title;
     return @"—";
@@ -2873,6 +2877,8 @@ static NSString *CLDFold(NSString *s) {
         [CLDRegistry.shared setPickedGradient:defs[i].bid];
         [CLDRegistry.shared setNickGradientOn:YES];
         [ws rebuild];
+        // 2.1.23: the nicknames on screen and the open profile take the new gradient now, not on their next redraw
+        [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
     }];
 }
 

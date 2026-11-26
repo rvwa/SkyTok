@@ -723,6 +723,145 @@ static BOOL CLDOnOwnProfileScreen(UIView *v) {
         if ([r isKindOfClass:UIViewController.class] && [NSStringFromClass(r.class) containsString:@"ProfileHome"]) return YES;
     return NO;
 }
+// 2.1.23 (owner: «если нету нового вида профиля, сделай рек и рамку как на фото 5»): without the new profile look the
+// recommendation and the frame are plates across the profile, under its bio: a soft tinted card with a thin edge of the
+// same tone, a title and the words under it (green «Рекомендуемый» with the reason, red «Не рекомендуемый», the frame
+// with its own picture). TikTok's bio block is measured with room for them (TTKProfileBIOComponent below). When the
+// profile has no bio block to make room in, the recommendation stays a badge (CLDBadgeHook asks CLDPlatedUIDs).
+static const void *kBioPlatesKey = &kBioPlatesKey;   // on the bio view: the height of the plates at its foot
+NSMutableSet<NSString *> *CLDPlatedUIDs(void) {
+    static NSMutableSet<NSString *> *set;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ set = [NSMutableSet set]; });
+    return set;
+}
+static UIFont *CLDPlateTitleFont(void) { return [CLDTheme.shared bodyFontOfSize:15 weight:UIFontWeightMedium]; }
+static UIFont *CLDPlateBodyFont(void) { return [CLDTheme.shared bodyFontOfSize:13 weight:UIFontWeightRegular]; }
+static const CGFloat kPlatePadX = 14, kPlatePadY = 11, kPlatePic = 40, kPlateGap = 8, kPlateTop = 10, kPlateBottom = 6;
+static NSArray<NSString *> *CLDPlateKinds(NSString *uid) {
+    if (!uid.length) return @[];
+    NSMutableArray *k = [NSMutableArray array];
+    NSDictionary *rec = CLDSocialRec(uid);
+    if (rec) [k addObject:CLDSocialRecIsBad(rec) ? @"bad" : @"rec"];
+    if ([CLDRegistry.shared frameIDForUID:uid].length) [k addObject:@"frame"];
+    return k;
+}
+static NSString *CLDFrameName(NSString *fid) {
+    return [fid isEqualToString:@"rays"] || !fid.length ? CLDL(@"Ангельское свечение") : fid;
+}
+static NSString *CLDPlateTitle(NSString *kind, NSString *uid) {
+    if ([kind isEqualToString:@"frame"]) return CLDFrameName([CLDRegistry.shared frameIDForUID:uid]);
+    return [kind isEqualToString:@"bad"] ? CLDL(@"Не рекомендуемый") : CLDL(@"Рекомендуемый");
+}
+static NSString *CLDPlateBody(NSString *kind, NSString *uid) {
+    if ([kind isEqualToString:@"frame"]) return CLDL(@"Рамка аватара SkyTok. Её видят все, у кого стоит мод.");
+    NSString *reason = CLDRecReason(CLDSocialRec(uid));
+    BOOL bad = [kind isEqualToString:@"bad"];
+    if (reason.length)
+        return [NSString stringWithFormat:bad ? CLDL(@"Администрация SkyTok отметила этот аккаунт как плохой. Причина: «%@».")
+                                              : CLDL(@"Администрация SkyTok отметила этот аккаунт как хороший. Причина: «%@»."), reason];
+    return bad ? CLDL(@"Администрация SkyTok отметила этот аккаунт как плохой.") : CLDL(@"Администрация SkyTok отметила этот аккаунт как хороший.");
+}
+static uint32_t CLDPlateTone(NSString *kind) {
+    if ([kind isEqualToString:@"bad"]) return 0xE5484D;
+    if ([kind isEqualToString:@"frame"]) return 0xD9A441;
+    return 0x2EAD5B;
+}
+static CGFloat CLDPlateTextX(NSString *kind) { return [kind isEqualToString:@"frame"] ? kPlatePadX + kPlatePic + 12 : kPlatePadX; }
+static CGFloat CLDPlateBodyH(NSString *body, CGFloat w) {
+    UIFont *f = CLDPlateBodyFont();
+    CGFloat h = ceil([body boundingRectWithSize:CGSizeMake(MAX(20, w), CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin
+                                     attributes:@{NSFontAttributeName: f} context:nil].size.height);
+    return MIN(h, ceil(f.lineHeight * 4));   // four lines at most
+}
+static CGFloat CLDPlateHeight(NSString *kind, NSString *uid, CGFloat W) {
+    CGFloat tw = W - CLDPlateTextX(kind) - kPlatePadX;
+    CGFloat h = kPlatePadY + ceil(CLDPlateTitleFont().lineHeight) + 3 + CLDPlateBodyH(CLDPlateBody(kind, uid), tw) + kPlatePadY;
+    if ([kind isEqualToString:@"frame"]) h = MAX(h, kPlatePadY * 2 + kPlatePic);
+    return h;
+}
+static CGFloat CLDPlatesHeight(NSArray<NSString *> *kinds, NSString *uid, CGFloat W) {
+    if (!kinds.count || W < 120) return 0;
+    CGFloat h = kPlateTop + kPlateBottom + kPlateGap * (kinds.count - 1);
+    for (NSString *k in kinds) h += CLDPlateHeight(k, uid, W);
+    return h;
+}
+static UIColor *CLDHexColor(uint32_t c, CGFloat a) {
+    return [UIColor colorWithRed:((c >> 16) & 0xFF) / 255.0 green:((c >> 8) & 0xFF) / 255.0 blue:(c & 0xFF) / 255.0 alpha:a];
+}
+
+@interface CLDProfilePlate : UIView
+@property (nonatomic, copy) NSString *kind, *uid;
+@property (nonatomic, strong) UIImageView *pic;
+@property (nonatomic, strong) UILabel *title, *body;
+@end
+@implementation CLDProfilePlate
+- (instancetype)init {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        self.layer.cornerRadius = 16;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.layer.borderWidth = 1;
+        _pic = [UIImageView new];
+        _pic.contentMode = UIViewContentModeScaleAspectFit;
+        _title = [UILabel new];
+        _title.font = CLDPlateTitleFont();
+        _title.textColor = UIColor.labelColor;
+        _body = [UILabel new];
+        _body.font = CLDPlateBodyFont();
+        _body.numberOfLines = 4;
+        _body.lineBreakMode = NSLineBreakByTruncatingTail;
+        for (UIView *v in @[_pic, _title, _body]) [self addSubview:v];
+    }
+    return self;
+}
+- (void)fillKind:(NSString *)kind uid:(NSString *)uid {
+    self.kind = kind; self.uid = uid;
+    uint32_t tone = CLDPlateTone(kind);
+    self.backgroundColor = CLDHexColor(tone, 0.16);
+    self.layer.borderColor = CLDHexColor(tone, 0.38).CGColor;
+    BOOL frame = [kind isEqualToString:@"frame"];
+    _pic.image = frame ? CLDAvatarFramePreview(200) : nil;
+    _pic.hidden = !frame || !_pic.image;
+    NSString *t = CLDPlateTitle(kind, uid);
+    _title.text = frame ? t : [([kind isEqualToString:@"bad"] ? @"⛔ " : @"✅ ") stringByAppendingString:t];
+    _body.text = CLDPlateBody(kind, uid);
+    _body.textColor = [UIColor.labelColor colorWithAlphaComponent:0.8];
+    [self setNeedsLayout];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat W = self.bounds.size.width, x = _pic.hidden && ![_kind isEqualToString:@"frame"] ? kPlatePadX : CLDPlateTextX(_kind), tw = W - x - kPlatePadX;
+    CGFloat th = ceil(_title.font.lineHeight), bh = CLDPlateBodyH(_body.text ?: @"", tw);
+    CGFloat block = th + 3 + bh, y = MAX(kPlatePadY, (self.bounds.size.height - block) / 2);
+    _pic.frame = CGRectMake(kPlatePadX, (self.bounds.size.height - kPlatePic) / 2, kPlatePic, kPlatePic);
+    _title.frame = CGRectMake(x, y, tw, th);
+    _body.frame = CGRectMake(x, y + th + 3, tw, bh);
+}
+@end
+
+static const void *kPlatesViewsKey = &kPlatesViewsKey;
+// Lays the plates into the room at the bio's foot (the old profile look). YES when it did.
+static BOOL CLDLayoutPlates(UIView *bioRow, NSString *uid) {
+    CGFloat room = [objc_getAssociatedObject(bioRow, kBioPlatesKey) doubleValue];
+    NSMutableArray<CLDProfilePlate *> *views = objc_getAssociatedObject(bioRow, kPlatesViewsKey);
+    NSArray<NSString *> *kinds = room > 1 ? CLDPlateKinds(uid) : @[];
+    if (!views && kinds.count) { views = [NSMutableArray array]; objc_setAssociatedObject(bioRow, kPlatesViewsKey, views, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    while (views.count > kinds.count) { [views.lastObject removeFromSuperview]; [views removeLastObject]; }
+    if (!kinds.count) return NO;
+    while (views.count < kinds.count) [views addObject:[CLDProfilePlate new]];
+    CGFloat W = bioRow.bounds.size.width - 32, y = bioRow.bounds.size.height - room + kPlateTop;
+    for (NSUInteger i = 0; i < kinds.count; i++) {
+        CLDProfilePlate *p = views[i];
+        if (![p.kind isEqualToString:kinds[i]] || ![p.uid isEqualToString:uid] || !p.title.text.length) [p fillKind:kinds[i] uid:uid];
+        CGFloat h = CLDPlateHeight(kinds[i], uid, W);
+        if (p.superview != bioRow) [bioRow addSubview:p];
+        p.frame = CGRectMake(16, y, W, h);
+        [bioRow bringSubviewToFront:p];
+        y += h + kPlateGap;
+    }
+    return YES;
+}
+
 static void CLDLayoutCapsules(UIView *header) {
     UIView *bioRow = CLDFindBioRow(header);
     NSString *uid = objc_getAssociatedObject(bioRow, kBioUIDKey) ?: CLDHeaderUID(header);
@@ -741,7 +880,8 @@ static void CLDLayoutCapsules(UIView *header) {
     BOOL newLook = [CLDSettings.shared boolForKey:@"feature.m3Profile"];
     if (newLook && uid && CLDSocialRec(uid)) [kinds addObject:CLDSocialRecIsBad(CLDSocialRec(uid)) ? @"bad" : @"rec"];
     // 2.1.12 (owner: «не отображается капсула с названием твоей рамки»): every frame the account wears, not only «rays».
-    if (uid && [CLDRegistry.shared frameIDForUID:uid].length) [kinds addObject:@"frame"];
+    BOOL plated = !newLook && bioRow && CLDLayoutPlates(bioRow, uid);
+    if (uid && !plated && [CLDRegistry.shared frameIDForUID:uid].length) [kinds addObject:@"frame"];
     if (uid && CLDTelegramFor(uid)) [kinds addObject:@"tg"];
     NSMutableArray<CLDProfileCapsule *> *caps = objc_getAssociatedObject(header, kCapsulesKey);
     if (!caps) { caps = [NSMutableArray array]; objc_setAssociatedObject(header, kCapsulesKey, caps, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
@@ -814,7 +954,7 @@ static void CLDLayoutCapsules(UIView *header) {
         }
     }
     CGFloat bioGap = [objc_getAssociatedObject(bioRow, kBioGapKey) doubleValue];
-    if (bioRow && [objc_getAssociatedObject(bioRow, kBioRowKey) doubleValue] > bioGap + 1) {
+    if (newLook && bioRow && [objc_getAssociatedObject(bioRow, kBioRowKey) doubleValue] > bioGap + 1) {
         CGFloat bh = 28, bx = 16, by = bioRow.bounds.size.height - bioGap - kCapRowH + (kCapRowH - bh) / 2, bend = bioRow.bounds.size.width - 16;
         for (CLDProfileCapsule *c in caps) {
             c.label.font = [CLDTheme.shared bodyFontOfSize:13 weight:UIFontWeightMedium];
@@ -1004,7 +1144,16 @@ static BOOL gInBioMeasure;
         // row at the bio's foot.
         BOOL caps = look && !mine && CLDCapsuleCount(uid) > 0;
         objc_setAssociatedObject(v, kBioUIDKey, uid, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        CGFloat gap = look ? kBioGapH : 0, foot = (caps ? kCapRowH : 0) + gap;
+        // 2.1.23: the old look's plates (recommendation, frame) at the bio's foot
+        BOOL oldLook = ![CLDSettings.shared boolForKey:@"feature.m3Profile"] && h > 4;
+        CGFloat plateW = (v.bounds.size.width > 100 ? v.bounds.size.width : UIScreen.mainScreen.bounds.size.width) - 32;
+        CGFloat plates = oldLook ? CLDPlatesHeight(CLDPlateKinds(uid), uid, plateW) : 0;
+        objc_setAssociatedObject(v, kBioPlatesKey, plates > 0 ? @(plates) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (plates > 0 && CLDSocialRec(uid) && ![CLDPlatedUIDs() containsObject:uid]) {
+            [CLDPlatedUIDs() addObject:uid];   // the recommendation is a plate here now: the profile's badge row drops it
+            dispatch_async(dispatch_get_main_queue(), ^{ [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil]; });
+        }
+        CGFloat gap = look ? kBioGapH : 0, foot = (caps ? kCapRowH : 0) + gap + plates;
         objc_setAssociatedObject(v, kBioRowKey, foot > 0 ? @(foot) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v, kBioGapKey, gap > 0 ? @(gap) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v, kBioBtnKey, mine ? @(kBtnRowH) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

@@ -43,6 +43,18 @@ static NSString *CLDLabelText(UIView *l) {
     return @"";
 }
 
+// 2.1.23 (owner: «градиенты часто не переливаются»): a label that had not drawn its text yet gave an empty mask, and after
+// two such tries the flow stayed invisible for good. A mask counts only when it has letters in it (a 32×8 look is enough).
+static BOOL CLDHasInk(CGImageRef img) {
+    uint8_t px[32 * 8] = {0};
+    CGContextRef c = CGBitmapContextCreate(px, 32, 8, 8, 32, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
+    if (!c) return YES;
+    CGContextDrawImage(c, CGRectMake(0, 0, 32, 8), img);
+    CGContextRelease(c);
+    for (int i = 0; i < 32 * 8; i++) if (px[i] > 24) return YES;
+    return NO;
+}
+
 // The mask: the label as drawn right now (letters opaque, the rest clear), without the band itself.
 static BOOL CLDSheenMask(UIView *label, CALayer *box) {
     CGSize sz = label.bounds.size;
@@ -55,7 +67,7 @@ static BOOL CLDSheenMask(UIView *label, CALayer *box) {
         [label.layer renderInContext:c.CGContext];
     }];
     box.hidden = wasHidden;
-    if (!img.CGImage) return NO;
+    if (!img.CGImage || !CLDHasInk(img.CGImage)) return NO;   // 2.1.23: not drawn yet — tried again next pass
     CALayer *m = box.mask ?: [CALayer layer];
     m.frame = box.bounds;
     m.contents = (__bridge id)img.CGImage;
@@ -76,7 +88,11 @@ static void CLDSheenPass(UIView *label) {
     NSInteger tries = [objc_getAssociatedObject(label, kSheenTriesKey) integerValue];
     // A label that draws itself later (YYLabel) may give an empty picture at first: drawn again on the next two passes.
     if (![key isEqualToString:objc_getAssociatedObject(label, kSheenTextKey)] || tries < 2) {
-        if (!CLDSheenMask(label, box)) { [CATransaction commit]; return; }
+        if (!CLDSheenMask(label, box)) {
+            objc_setAssociatedObject(label, kSheenTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);   // not a try: asked again
+            [CATransaction commit];
+            return;
+        }
         objc_setAssociatedObject(label, kSheenTextKey, key, OBJC_ASSOCIATION_COPY_NONATOMIC);
         objc_setAssociatedObject(label, kSheenTriesKey, @(tries + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -139,7 +155,17 @@ void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops) {
     for (int k = 0; k < 3; k++) [strip addObjectsFromArray:cycle];
     [strip addObject:cycle.firstObject];
     if (![band.colors isEqualToArray:strip]) band.colors = strip;
+    BOOL fresh = ![gSheenLabels containsObject:label];
     [gSheenLabels addObject:label];
+    // 2.1.23: a nickname that just appeared flows right away, not only on the next shared pass (up to 4 s later).
+    if (fresh && CLDFXAllowed()) {
+        __weak UIView *wl = label;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIView *l = wl;
+            CALayer *b = l ? objc_getAssociatedObject(l, kSheenBoxKey) : nil;
+            if (b && ![b.sublayers.firstObject animationForKey:@"cld.sheen"]) CLDSheenPass(l);
+        });
+    }
     if (!gSheenTimer) {
         gSheenTimer = [NSTimer timerWithTimeInterval:4.2 repeats:YES block:^(__unused NSTimer *t) { CLDSheenTick(); }];
         gSheenTimer.tolerance = 0.6;

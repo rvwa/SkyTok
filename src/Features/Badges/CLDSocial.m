@@ -239,7 +239,21 @@ void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *ms
             NSMutableDictionary *all = [gMe mutableCopy] ?: [NSMutableDictionary dictionary];
             NSMutableDictionary *mine = [all[uid] isKindOfClass:NSDictionary.class] ? [all[uid] mutableCopy] : [NSMutableDictionary dictionary];
             [fields enumerateKeysAndObjectsUsingBlock:^(id k, id v, __unused BOOL *stop) {
-                if ([k isEqual:@"custom"]) return;   // pictures get their URL from the server
+                if ([k isEqual:@"custom"]) {
+                    // 2.1.23 (owner: «выбор градиента кастомного бейджа не обновляется в окне, профиль обновляется
+                    // медленно»): the name, the words and the gradient are known here at once; only a picture waits for
+                    // its URL from the server.
+                    if (![v isKindOfClass:NSDictionary.class]) return;
+                    NSMutableDictionary *cs = [mine[@"custom"] isKindOfClass:NSDictionary.class] ? [mine[@"custom"] mutableCopy] : [NSMutableDictionary dictionary];
+                    [(NSDictionary *)v enumerateKeysAndObjectsUsingBlock:^(id bid, id edit, __unused BOOL *st) {
+                        if (![edit isKindOfClass:NSDictionary.class]) return;
+                        NSMutableDictionary *c = [cs[bid] isKindOfClass:NSDictionary.class] ? [cs[bid] mutableCopy] : [NSMutableDictionary dictionary];
+                        for (NSString *f in @[@"title", @"desc", @"grad"]) if (edit[f]) c[f] = edit[f];
+                        cs[bid] = c;
+                    }];
+                    mine[@"custom"] = cs;
+                    return;
+                }
                 if (v == NSNull.null) [mine removeObjectForKey:k]; else mine[k] = v;
             }];
             all[uid] = mine;

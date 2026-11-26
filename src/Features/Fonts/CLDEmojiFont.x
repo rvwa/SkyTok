@@ -734,6 +734,79 @@ static void CLDRefontField(id fr) {
     %orig;
 }
 %end
+// 2.1.23 (owner: «в комментах таббар эмодзи вставляет эмодзи тиктоковские, а не эмодзи шрифта»): the emoji bar over the
+// comment field (TTKCommentEmoticonsBar) hands its delegate TikTok's official emoji, a picture. With an emoji font
+// chosen, a tap on an emoji types the emoji itself into the field (drawn in the font), and the bar's buttons show the
+// font's drawing.
+static NSString *CLDBarElementText(id el) {
+    if ([el isKindOfClass:NSString.class]) return el;
+    for (NSString *k in @[@"emoji", @"text", @"emojiText", @"content", @"systemEmoji"]) {
+        @try { id v = [el valueForKey:k]; if ([v isKindOfClass:NSString.class] && [v length]) return v; } @catch (__unused NSException *e) {}
+    }
+    return nil;
+}
+static NSString *CLDBarEmojiAt(id bar, NSUInteger i) {
+    NSArray *els = nil;
+    @try { els = [bar valueForKey:@"elements"]; } @catch (__unused NSException *e) {}
+    if (![els isKindOfClass:NSArray.class] || i >= els.count) return nil;
+    NSString *t = CLDBarElementText(els[i]);
+    return t && CLDSeqIsEmoji(t) ? t : nil;
+}
+static NSUInteger CLDBarIndexOf(id bar, UIView *v) {
+    NSArray *buttons = nil;
+    @try { buttons = [bar valueForKey:@"buttons"]; } @catch (__unused NSException *e) {}
+    if (![buttons isKindOfClass:NSArray.class]) return NSNotFound;
+    for (UIView *x = v; x && x != bar; x = x.superview) {
+        NSUInteger i = [buttons indexOfObjectIdenticalTo:x];
+        if (i != NSNotFound) return i;
+    }
+    return NSNotFound;
+}
+static void CLDBarRepaint(id bar) {
+    NSArray *buttons = nil;
+    @try { buttons = [bar valueForKey:@"buttons"]; } @catch (__unused NSException *e) {}
+    if (![buttons isKindOfClass:NSArray.class]) return;
+    for (NSUInteger i = 0; i < buttons.count; i++) {
+        NSString *t = CLDBarEmojiAt(bar, i);
+        UIView *b = buttons[i];
+        if (!t || ![b isKindOfClass:UIView.class]) continue;
+        NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:b];
+        for (int n = 0; q.count && n < 12; n++) {
+            UIView *x = q.firstObject; [q removeObjectAtIndex:0];
+            if ([x isKindOfClass:UIImageView.class] && x.bounds.size.width > 4) {
+                UIImageView *iv = (UIImageView *)x;
+                if (objc_getAssociatedObject(iv, kSingleDoneKey) == iv.image && iv.image) break;   // ours already
+                UIImage *mine = CLDEmojiPicture(t, iv.bounds.size);
+                if (mine) { iv.image = mine; objc_setAssociatedObject(iv, kSingleDoneKey, mine, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+                break;
+            }
+            [q addObjectsFromArray:x.subviews];
+        }
+    }
+}
+%hook TTKCommentEmoticonsBar
+- (void)onTapAction:(id)sender {
+    UIView *v = [sender isKindOfClass:UIGestureRecognizer.class] ? ((UIGestureRecognizer *)sender).view : ([sender isKindOfClass:UIView.class] ? sender : nil);
+    NSUInteger i = v ? CLDBarIndexOf(self, v) : NSNotFound;
+    NSString *t = i != NSNotFound ? CLDBarEmojiAt(self, i) : nil;
+    UIResponder<UITextInput> *fr = nil;
+    if (t) { @try { fr = CLDFocusedTextInput(); } @catch (__unused NSException *e) {} }
+    if (!fr) { %orig; return; }
+    [fr insertText:t];
+    @try { CLDRefontField(fr); } @catch (__unused NSException *e) {}
+    NSArray *buttons = [(id)self valueForKey:@"buttons"];
+    UIView *b = i < buttons.count ? buttons[i] : v;
+    [UIView animateWithDuration:0.1 animations:^{ b.transform = CGAffineTransformMakeScale(0.85, 0.85); } completion:^(__unused BOOL f) {
+        [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.5 initialSpringVelocity:0.8 options:UIViewAnimationOptionAllowUserInteraction
+                         animations:^{ b.transform = CGAffineTransformIdentity; } completion:nil];
+    }];
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+}
+- (void)layoutSubviews {
+    %orig;
+    @try { CLDBarRepaint(self); } @catch (__unused NSException *e) {}
+}
+%end
 // DMs: the quick reaction row's emoji views — the primary font is ours, not only its cascade.
 %hook AWEIMQuickEmojiReactionView
 - (UIView *)p_emojiViewWithText:(NSString *)text index:(NSInteger)i {

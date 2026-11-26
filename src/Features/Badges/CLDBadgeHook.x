@@ -100,6 +100,36 @@ static BOOL CLDSameName(NSString *a, NSString *b) {
     return [y hasPrefix:x] && y.length - x.length <= 2;
 }
 
+// 2.1.23 (owner: «сделай градиент ника более насыщенным»): every nick colour is painted a little richer — saturation up
+// by about a quarter, greys and near-whites left alone (they have no hue to lift). Plain maths, no UIColor (UIColor
+// factories go through the accent tint).
+static uint32_t CLDRich(uint32_t c) {
+    CGFloat r = ((c >> 16) & 0xFF) / 255.0, g = ((c >> 8) & 0xFF) / 255.0, b = (c & 0xFF) / 255.0;
+    CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b)), d = mx - mn;
+    if (mx <= 0 || d < 0.04) return c & 0xFFFFFF;
+    CGFloat s = d / mx, h;
+    if (mx == r) h = fmod((g - b) / d, 6.0);
+    else if (mx == g) h = (b - r) / d + 2.0;
+    else h = (r - g) / d + 4.0;
+    if (h < 0) h += 6.0;
+    s = MIN(1.0, s * 1.28 + 0.04);
+    CGFloat v = MIN(1.0, mx * 1.03), C = v * s, X = C * (1 - fabs(fmod(h, 2.0) - 1)), m = v - C, R = 0, G = 0, B = 0;
+    switch ((int)floor(h) % 6) {
+        case 0: R = C; G = X; break;
+        case 1: R = X; G = C; break;
+        case 2: G = C; B = X; break;
+        case 3: G = X; B = C; break;
+        case 4: R = X; B = C; break;
+        default: R = C; B = X; break;
+    }
+    return ((uint32_t)lround((R + m) * 255) << 16) | ((uint32_t)lround((G + m) * 255) << 8) | (uint32_t)lround((B + m) * 255);
+}
+static NSArray<NSNumber *> *CLDRichStops(NSArray<NSNumber *> *stops) {
+    NSMutableArray *out = [NSMutableArray arrayWithCapacity:stops.count];
+    for (NSNumber *n in stops) [out addObject:@(CLDRich(n.unsignedIntValue))];
+    return out;
+}
+
 // 2.1.7: the reference's nicks with three to five colours — every stop evenly across the text, the last one held to the end,
 // with the same soft sheen as our two-colour paint (a lighter band where neighbouring colours meet is left out: with
 // many colours it would wash them out).
@@ -112,6 +142,7 @@ static UIColor *CLDGradientStopsColor(CGSize size, NSArray<NSNumber *> *stops) {
     NSString *key = [NSString stringWithFormat:@"%.0fx%.0f|%@", size.width, size.height, [stops componentsJoinedByString:@","]];
     UIColor *hit = [cache objectForKey:key];
     if (hit) return hit;
+    stops = CLDRichStops(stops);
     size_t n = MIN(stops.count, (NSUInteger)8);
     CGFloat comps[32], locs[8];
     for (size_t i = 0; i < n; i++) {
@@ -149,6 +180,7 @@ static UIColor *CLDGradientColor(CGSize size, uint32_t c1, uint32_t c2) {
     // label wider than its measured text (a reused cell, a later text) showed the gradient again and
     // again. The picture now reaches far past the text, the last colour held to its end.
     CGFloat textW = size.width;
+    c1 = CLDRich(c1); c2 = CLDRich(c2);
     UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size.width + 600, size.height)];
     UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         // 0.69 (owner: «добавь красный цвет ника» — it was there, but showed in the accent colour):
@@ -168,7 +200,8 @@ static UIColor *CLDGradientColor(CGSize size, uint32_t c1, uint32_t c2) {
             CGGradientRelease(g);
         } else {
             CGFloat m[3];
-            for (int i = 0; i < 3; i++) m[i] = MIN(1.0, (comps[i] + comps[4 + i]) / 2.0 * 0.6 + 0.4);   // the sheen
+            // 2.1.23: the sheen between the colours is lifted less (it washed the gradient out)
+            for (int i = 0; i < 3; i++) m[i] = MIN(1.0, (comps[i] + comps[4 + i]) / 2.0 * 0.82 + 0.18);
             CGFloat c5[16] = { comps[0], comps[1], comps[2], 1,   m[0], m[1], m[2], 1,
                                comps[4], comps[5], comps[6], 1,   comps[4] * 0.85, comps[5] * 0.85, comps[6] * 0.85, 1 };
             CGFloat locs[4] = {0.0, 0.42, 0.72, 1.0};
@@ -273,8 +306,8 @@ static void CLDApplyNickTo(UIView *label, CLDUserStyle *style) {
     if (![label isKindOfClass:UIView.class] || ![label respondsToSelector:@selector(setTextColor:)]) return;
     @try { CLDNickGlow(label, style); } @catch (__unused NSException *e) {}
     // 2.1.19: the nickname's own colours flow (no white band); a two-colour nick flows between its two colours.
-    NSArray<NSNumber *> *flow = style.nickStops.count > 2 ? style.nickStops
-                              : @[@(style.nickHex), @(style.nickHex2 ?: style.nickHex)];
+    NSArray<NSNumber *> *flow = CLDRichStops(style.nickStops.count > 2 ? style.nickStops
+                              : @[@(style.nickHex), @(style.nickHex2 ?: style.nickHex)]);
     @try { CLDNickSheen(label, style.hasNickColor && style.nickGradient, flow); } @catch (__unused NSException *e) {}
     UIColor *orig = objc_getAssociatedObject(label, kOrigColorKey);
     objc_setAssociatedObject(label, kNickStyleKey, style.hasNickColor ? style : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -925,11 +958,14 @@ static void CLDBadgeLayoutAuthorButton(UIView *button) {
 // opens the card: why, and who recommended. Only in the profile header.
 NSDictionary *CLDSocialRec(NSString *uid);
 BOOL CLDSocialRecIsBad(NSDictionary *rec);
+NSMutableSet<NSString *> *CLDPlatedUIDs(void);   // CLDRecPlaque.x
 static CLDUserStyle *CLDStyleWithRec(CLDUserStyle *style, NSString *uid) {
     // 2.1.4 (owner: «рекомендованный аккаунт — не бейджем, а только в профиле, капсулой»): CLDRecPlaque.x.
     // 2.1.19 (owner: «если у человека нету нового вида профиля, то плашка рекомендовано и не рекомендовано должна
     // отображаться как бейдж»): without the new profile look it is a badge in the profile's badge row again.
     if ([CLDSettings.shared boolForKey:@"feature.m3Profile"]) return style;
+    // 2.1.23: a profile with room for plates shows the recommendation as a plate under the bio (CLDRecPlaque.x)
+    if (uid && [CLDPlatedUIDs() containsObject:uid]) return style;
     NSDictionary *rec = uid ? CLDSocialRec(uid) : nil;
     if (!rec) return style;
     BOOL bad = CLDSocialRecIsBad(rec);

@@ -123,8 +123,51 @@ static UIImage *CLDDrawnGlyph(NSString *name, CGFloat pointSize) {
     return img;
 }
 
+// 2.1.22 (owner: «переделай все иконки бейджей, они должны быть как у маргиТ, бейдж создателя: нотка с короной … но с
+// облачком!»): SkyTok's own badges are clouds — a soft cloud filled with the badge's gradient, its sign cut out of it.
+// The creator's is a note with a crown. Custom badges keep their own pictures.
+static UIImage *CLDCloudGlyph(NSString *symbol, CGFloat pointSize, BOOL owner) {
+    static NSCache<NSString *, UIImage *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; });
+    NSString *key = [NSString stringWithFormat:@"cloud|%@|%d|%.0f", symbol, owner, pointSize];
+    UIImage *hit = [cache objectForKey:key];
+    if (hit) return hit;
+    CGFloat S = pointSize * 1.15;
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(S, S) format:fmt] imageWithActions:^(__unused UIGraphicsImageRendererContext *rc) {
+        [UIColor.blackColor setFill];
+        UIBezierPath *cloud = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(S * 0.08, S * 0.52, S * 0.84, S * 0.32) cornerRadius:S * 0.16];
+        [cloud appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(S * 0.10, S * 0.38, S * 0.40, S * 0.40)]];
+        [cloud appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(S * 0.27, S * 0.16, S * 0.50, S * 0.50)]];
+        [cloud appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(S * 0.54, S * 0.36, S * 0.36, S * 0.36)]];
+        cloud.usesEvenOddFillRule = NO;
+        [cloud fill];
+        void (^cut)(NSString *, CGFloat, CGPoint) = ^(NSString *name, CGFloat size, CGPoint at) {
+            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:size weight:UIImageSymbolWeightBlack];
+            UIImage *g = [UIImage systemImageNamed:name withConfiguration:cfg];
+            if (!g) return;
+            CGSize z = g.size;
+            [g drawInRect:CGRectMake(at.x - z.width / 2, at.y - z.height / 2, z.width, z.height) blendMode:kCGBlendModeDestinationOut alpha:1];
+        };
+        if (owner) {
+            cut(@"music.note", S * 0.30, CGPointMake(S * 0.50, S * 0.60));
+            cut(@"crown.fill", S * 0.15, CGPointMake(S * 0.53, S * 0.33));
+        } else cut(symbol, S * 0.28, CGPointMake(S * 0.50, S * 0.56));
+    }];
+    img = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    if (img) [cache setObject:img forKey:key];
+    return img;
+}
+
 UIImage *CLDBadgeSymbol(CLDBadgeDef *def, CGFloat pointSize) {
     NSString *name = def.symbol ?: @"seal.fill";
+    if (!def.custom && !def.external && def.bid.length && ![name hasPrefix:@"cld:custom"] && ![name isEqualToString:@"cld:tester"]) {
+        NSString *sign = [name isEqualToString:@"cld:helper"] ? @"gearshape.fill" : name;
+        if ([sign hasSuffix:@".circle.fill"]) sign = [sign stringByReplacingOccurrencesOfString:@".circle.fill" withString:@""];
+        return CLDCloudGlyph(sign, pointSize, [def.bid isEqualToString:@"owner"]);
+    }
     if ([name isEqualToString:@"cld:helper"] || [name isEqualToString:@"cld:custom"]) return CLDDrawnGlyph(name, pointSize);
     if ([name isEqualToString:@"cld:tester"]) {
         static UIImage *tester;
@@ -193,11 +236,19 @@ static CAGradientLayer *CLDChipGradient(CLDBadgeDef *d) {
 }
 
 void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
+// 2.1.22 (owner: «сделай, что бейджи листаются, но только если их, например, «6+»»): a row with more badges than room
+// fills the room and scrolls sideways under a finger (the chips sit in a clipping strip, so the particles above the row
+// are not cut off); «+N» is left only for a room too small for two badges.
+@interface CLDBadgeView () <UIGestureRecognizerDelegate>
+@end
 @implementation CLDBadgeView {
     NSArray<CLDBadgeDef *> *_defs;
     NSMutableArray<UIView *> *_chips;
     UILabel *_more;          // "+N"
     NSUInteger _visible;     // chips laid out (the rest is counted in _more)
+    UIView *_strip;          // 2.1.22: holds the chips, clips them while the row scrolls
+    CGFloat _scroll, _panFrom;
+    BOOL _scrolls, _panning;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -209,8 +260,15 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
         _more.backgroundColor = [UIColor colorWithWhite:0.45 alpha:0.9];
         _more.clipsToBounds = YES;
         _more.hidden = YES;
+        _strip = [UIView new];
+        _strip.clipsToBounds = YES;
+        _strip.userInteractionEnabled = NO;
+        [self addSubview:_strip];
         [self addSubview:_more];
         [self addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(cldTap:)]];
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(cldPan:)];
+        pan.delegate = self;
+        [self addGestureRecognizer:pan];
     }
     return self;
 }
@@ -240,7 +298,7 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
         chip.isAccessibilityElement = YES;
         chip.accessibilityLabel = def.title;
         chip.accessibilityTraits = UIAccessibilityTraitButton;
-        [self insertSubview:chip belowSubview:_more];
+        [_strip addSubview:chip];
         [_chips addObject:chip];
     }
     [self setNeedsLayout];
@@ -251,18 +309,17 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
     CGFloat step = h + CLDGap(h);
     CGFloat all = n ? n * step - CLDGap(h) : 0;
     if (all <= maxW) return n;
-    // Not all fit: the main badge + a "+N" chip (the full set is in the profile) — never a
-    // half-cut row. Even that does not fit: "+N" only.
-    return maxW >= 2 * step - CLDGap(h) ? 1 : 0;
+    // Not all fit: with room for two or more the row scrolls (all chips, 2.1.22); with less, «+N» only.
+    return maxW >= 2 * step - CLDGap(h) ? n : 0;
 }
 
 - (CGFloat)widthForHeight:(CGFloat)h maxWidth:(CGFloat)maxW {
     NSUInteger n = _defs.count;
     if (!n || h <= 0) return 0;
     NSUInteger k = [self fitCount:h maxWidth:maxW];
-    if (k == n) return n * (h + CLDGap(h)) - CLDGap(h);
-    if (k == 0) return maxW >= h ? h : 0;   // only "+N"
-    return (k + 1) * (h + CLDGap(h)) - CLDGap(h);
+    CGFloat all = n * (h + CLDGap(h)) - CLDGap(h);
+    if (k == n) return MIN(all, floor(maxW));   // all of them, or as many as the room shows (the rest scrolls)
+    return maxW >= h ? h : 0;   // only "+N"
 }
 
 - (CGFloat)widthForHeight:(CGFloat)h { return [self widthForHeight:h maxWidth:CGFLOAT_MAX]; }
@@ -272,14 +329,22 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
     CGFloat h = self.bounds.size.height;
     if (h <= 0) return;
     _visible = [self fitCount:h maxWidth:self.bounds.size.width + 0.5];
-    CGFloat x = 0, g = floor(h * 0.58);
+    CGFloat allW = _defs.count * (h + CLDGap(h)) - CLDGap(h);
+    _scrolls = _visible == _defs.count && allW > self.bounds.size.width + 0.5;
+    if (!_scrolls) _scroll = 0;
+    else if (!_panning) _scroll = MAX(0, MIN(_scroll, allW - self.bounds.size.width));
+    // the strip reaches a little above and below the row: the bigger pictures of other mods' badges are not cut
+    CGFloat pad = round(h * 0.2);
+    _strip.frame = CGRectInset(self.bounds, 0, -pad);
+    _strip.clipsToBounds = _scrolls;
+    CGFloat x = -_scroll, g = floor(h * 0.58);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     for (NSUInteger i = 0; i < _chips.count; i++) {
         UIView *chip = _chips[i];
         chip.hidden = i >= _visible;
         if (chip.hidden) continue;
-        chip.frame = CGRectMake(x, 0, h, h);
+        chip.frame = CGRectMake(x, pad, h, h);
         // 0.45 redesign (owner, photo 14): no circle — the badge IS its glyph, filled with the
         // badge's gradient (a picture badge shows its picture with soft corners).
         chip.layer.cornerRadius = 0;
@@ -325,6 +390,30 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
     }
 }
 
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if (![g isKindOfClass:UIPanGestureRecognizer.class]) return YES;
+    if (!_scrolls) return NO;
+    CGPoint v = [(UIPanGestureRecognizer *)g velocityInView:self];
+    return fabs(v.x) > fabs(v.y) * 1.2;   // sideways only: a list keeps its vertical scroll
+}
+- (void)cldPan:(UIPanGestureRecognizer *)p {
+    CGFloat h = self.bounds.size.height;
+    CGFloat allW = _defs.count * (h + CLDGap(h)) - CLDGap(h), room = MAX(0, allW - self.bounds.size.width);
+    if (p.state == UIGestureRecognizerStateBegan) { _panFrom = _scroll; _panning = YES; }
+    CGFloat want = _panFrom - [p translationInView:self].x;
+    if (want < 0) want = -sqrt(-want) * 2;                 // a little give past the ends
+    else if (want > room) want = room + sqrt(want - room) * 2;
+    _scroll = want;
+    if (p.state == UIGestureRecognizerStateEnded || p.state == UIGestureRecognizerStateCancelled) {
+        _scroll = MAX(0, MIN(room, want));
+        _panning = NO;
+        [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:0
+                         animations:^{ [self layoutSubviews]; } completion:nil];
+        return;
+    }
+    [self layoutSubviews];
+}
+
 // Taps on a small row are easy to miss: the hit area grows to at least 32 pt high.
 - (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)e {
     CGFloat dy = MAX(0, (32 - self.bounds.size.height) / 2.0);
@@ -334,7 +423,7 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
 - (void)cldTap:(UITapGestureRecognizer *)t {
     if (!_defs.count) return;
     CGFloat x = [t locationInView:self].x, h = self.bounds.size.height;
-    NSUInteger i = (NSUInteger)MAX(0, floor(x / (h + CLDGap(h))));
+    NSUInteger i = (NSUInteger)MAX(0, floor((x + _scroll) / (h + CLDGap(h))));
     [CLDBadgeCard showBadges:_defs startingAt:MIN(i, _defs.count - 1)];
 }
 
@@ -547,9 +636,10 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
     UIImageView *probe = [UIImageView new];
     CLDSetGlyph(probe, d);
     UIImage *pic = probe.image;
-    if (pic && probe.tag != 2) {   // a glyph: drawn in the badge's own gradient
+    if (pic && probe.tag != 2) {   // a glyph: drawn in the badge's own gradient, as big as the popup shows it
+        pic = CLDBadgeSymbol(d, 96) ?: pic;
         UIColor *c1 = [CLDTheme colorFromHex:d.c1], *c2 = [CLDTheme colorFromHex:d.c2];
-        CGSize sz = CGSizeMake(48, 48);
+        CGSize sz = CGSizeMake(96, 96);
         pic = [[[UIGraphicsImageRenderer alloc] initWithSize:sz] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
             CGContextRef c = ctx.CGContext;
             UIImage *m = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
