@@ -7,7 +7,8 @@
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 P="$(cd "$HERE/.." && pwd)"
-IPA="${1:-$HOME/Загрузки/TikTok_v47.8.0.ipa}"
+IPA="${1:-$HOME/work/TikTok_v47.9.0.ipa}"
+TKVER="${TKVER:-47.9.0}"   # the version inside that IPA
 MODZIP="$(ls -t "$P"/release/out/skytok-mod-*.zip 2>/dev/null | head -1)"
 OTOOL="$HOME/patcher-deps/swift-tc/linux/iphone/bin/otool"
 W="${TMPDIR:-/tmp}/skytok-tests"; rm -rf "$W"; mkdir -p "$W"
@@ -96,9 +97,9 @@ python3 -I "$HERE/verify_signature.py" "$APP" | sed 's/^/  /'; [ "${PIPESTATUS[0
 
 echo "== case 2b: IPA version read without unpacking (shown after import)"
 "$W/patch-test" --info "$IPA" > "$W/log2b"
-check "original TikTok: bundle + version" 'grep -q "^info rc=0 bundle=com.zhiliaoapp.musically version=47.8.0$" "$W/log2b"'
+check "original TikTok: bundle + version" "grep -q '^info rc=0 bundle=com.zhiliaoapp.musically version=$TKVER\$' '$W/log2b'"
 "$W/patch-test" --info "$W/out2.ipa" > "$W/log2c"
-check "patched IPA: own bundle id" 'grep -q "^info rc=0 bundle=com.example.skytok version=47.8.0$" "$W/log2c"'
+check "patched IPA: own bundle id" "grep -q '^info rc=0 bundle=com.example.skytok version=$TKVER\$' '$W/log2c'"
 check "not a zip -> rc=-1" '! "$W/patch-test" --info "$W/log2b" | grep -q "rc=0"'
 
 echo "== case 2c: export with widgets and share extension kept (ad-hoc)"

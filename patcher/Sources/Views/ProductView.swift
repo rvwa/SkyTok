@@ -259,27 +259,37 @@ struct ProductView: View {
 
     // MARK: What's new / versions
 
+    /// Owner 26.11: «чендж лог по кнопке раскрывается» — the whole list is hidden until the header is tapped.
     @ViewBuilder private var whatsNew: some View {
         if let r = model.selectedRelease, !r.localizedNotes.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(T("Что нового")).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
-                    Spacer()
-                    Text(Format.date(r.publishedAt)).font(Font2.rounded(13)).foregroundColor(Palette.muted)
+            VStack(alignment: .leading, spacing: 10) {
+                Button {
+                    Haptics.selection()
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.86)) { notesExpanded.toggle() }
+                } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(T("Что нового")).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
+                            Text([r.title, Format.date(r.publishedAt)].joined(separator: " · "))
+                                .font(Font2.rounded(13)).foregroundColor(Palette.muted).lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 14, weight: .semibold)).foregroundColor(Palette.sky)
+                            .rotationEffect(.degrees(notesExpanded ? 180 : 0))
+                    }
+                    .contentShape(Rectangle())
                 }
-                Text(r.title).font(Font2.rounded(14, .medium)).foregroundColor(Palette.text)
-                Text(r.localizedNotes).font(Font2.rounded(14)).foregroundColor(Palette.muted)
-                    .lineLimit(notesExpanded ? nil : 4).fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                HStack(spacing: 16) {
-                    Button {
-                        Haptics.selection()
-                        withAnimation(.spring()) { notesExpanded.toggle() }
-                    } label: { Text(notesExpanded ? T("Свернуть") : T("Ещё")) }
-                    CopyNotesButton(text: r.localizedNotes)
-                }
-                .font(Font2.rounded(13, .semibold)).foregroundColor(Palette.sky)
                 .buttonStyle(.plain)
+                if notesExpanded {
+                    Text(r.localizedNotes).font(Font2.rounded(14)).foregroundColor(Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .transition(.opacity)
+                    CopyNotesButton(text: r.localizedNotes)
+                        .font(Font2.rounded(13, .semibold)).foregroundColor(Palette.sky)
+                        .buttonStyle(.plain)
+                }
             }
             .card()
         }
@@ -425,7 +435,7 @@ struct DownloadSheet: View {
                     method(.export, icon: "doc.zipper", title: T("IPA без подписи"),
                            detail: T("Для AltStore, SideStore, eSign, Feather или TrollStore."), blocker: model.exportBlocker)
                     method(.jailbreak, icon: "terminal.fill", title: T("Джейлбрейк"),
-                           detail: T("Для Dopamine: TrollStore или AppSync."), blocker: model.jailbreakBlocker)
+                           detail: T("Для Dopamine: патчер ставит мод сам, без TrollStore и без ошибки 175."), blocker: model.jailbreakBlocker)
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 30)

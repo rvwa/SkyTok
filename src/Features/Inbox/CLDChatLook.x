@@ -83,6 +83,14 @@ static void CLDClearPlates(UIView *b) {
     }
 }
 
+// A sticker or a picture message: an image view of 60 pt or more inside.
+static BOOL CLDHoldsPicture(UIView *v, int depth) {
+    for (UIView *c in v.subviews) {
+        if ([c isKindOfClass:UIImageView.class] && c.bounds.size.width >= 60 && c.bounds.size.height >= 60) return YES;
+        if (depth > 0 && CLDHoldsPicture(c, depth - 1)) return YES;
+    }
+    return NO;
+}
 static void CLDChatLookApply(UIViewController *vc) {
     UIView *root = vc.view;
     if (!root.window) return;
@@ -144,8 +152,11 @@ static void CLDChatLookApply(UIViewController *vc) {
             if (fl.scrollDirection == UICollectionViewScrollDirectionHorizontal) { [chips addObject:v]; continue; }
         }
         // message bubbles (inside a message cell, never the page-wide wallpaper / background views): rounder corners
+        // 2.1.22 (owner: «стикеры закругляются, даже если функция вырублена»): a bubble that holds a sticker or a picture
+        // keeps its corners unless «Круглые стикеры» is on.
         if ([cls containsString:@"Bubble"] && ![cls containsString:@"Background"] && ![cls containsString:@"Wallpaper"]
-            && f.size.width > 40 && f.size.height > 24 && f.size.width < W * 0.9 && f.size.height < H * 0.6) {
+            && f.size.width > 40 && f.size.height > 24 && f.size.width < W * 0.9 && f.size.height < H * 0.6
+            && ([CLDSettings.shared boolForKey:@"stickers.round"] || !CLDHoldsPicture(v, 4))) {
             CLDRestyle(v, nil, MIN(22, f.size.height / 2));
             v.layer.masksToBounds = YES;
         }

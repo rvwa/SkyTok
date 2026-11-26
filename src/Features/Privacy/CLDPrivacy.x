@@ -11,6 +11,7 @@
 //    Stored as salted SHA-256 hashes only.
 //  • «Чаты под паролем» (privacy.lockedChats, @handles): opening such a chat asks the same password first.
 #import <UIKit/UIKit.h>
+#import <Security/Security.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -87,13 +88,52 @@ static NSString *CLDHash(NSString *text) {
     return h;
 }
 
-BOOL CLDLockIsSet(void) { return [[NSUserDefaults.standardUserDefaults stringForKey:@"cld.lock.pass"] length] > 0; }
+// 2.1.22 (owner: «в меню после перезахода, даже если у тебя стоит пароль, написано, что его нету»): the lock lived only in
+// the app's defaults. Its five values are now also kept in the Keychain; when the defaults come back without them the
+// copy is put back first, so the menu and the lock read the same thing.
+static NSArray<NSString *> *CLDLockKeys(void) { return @[@"cld.lock.salt", @"cld.lock.pass", @"cld.lock.kind", @"cld.lock.len", @"cld.lock.word"]; }
+static NSDictionary *CLDLockKeychainQuery(void) {
+    return @{ (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+              (__bridge id)kSecAttrService: @"skytok.lock", (__bridge id)kSecAttrAccount: @"lock" };
+}
+static void CLDLockMirrorSave(void) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSMutableDictionary *m = [NSMutableDictionary dictionary];
+    for (NSString *k in CLDLockKeys()) { id v = [d objectForKey:k]; if (v) m[k] = v; }
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:m format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    SecItemDelete((__bridge CFDictionaryRef)CLDLockKeychainQuery());
+    if (!m[@"cld.lock.pass"] || !data) return;
+    NSMutableDictionary *add = [CLDLockKeychainQuery() mutableCopy];
+    add[(__bridge id)kSecValueData] = data;
+    add[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+    SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+}
+static void CLDLockMirrorRestore(void) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    static BOOL mirrored;
+    if ([[d stringForKey:@"cld.lock.pass"] length]) { if (!mirrored) { mirrored = YES; CLDLockMirrorSave(); } return; }   // a lock set before 2.1.22
+    NSMutableDictionary *q = [CLDLockKeychainQuery() mutableCopy];
+    q[(__bridge id)kSecReturnData] = @YES;
+    q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
+    CFTypeRef out = NULL;
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &out) != errSecSuccess || !out) return;
+    NSData *data = (__bridge_transfer NSData *)out;
+    NSDictionary *m = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil];
+    if (![m isKindOfClass:NSDictionary.class] || ![m[@"cld.lock.pass"] length]) return;
+    for (NSString *k in CLDLockKeys()) if (m[k]) [d setObject:m[k] forKey:k];
+    CLDLog(@"lock: put back from the Keychain copy");
+}
+BOOL CLDLockIsSet(void) {
+    CLDLockMirrorRestore();
+    return [[NSUserDefaults.standardUserDefaults stringForKey:@"cld.lock.pass"] length] > 0;
+}
 void CLDLockSet(NSString *password, NSString *codeWord) {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     if (!password.length) {
         [d removeObjectForKey:@"cld.lock.pass"];
         [d removeObjectForKey:@"cld.lock.word"];
         [CLDSettings.shared setBool:NO forKey:@"privacy.lock"];
+        CLDLockMirrorSave();
         return;
     }
     [d setObject:CLDHash(password) forKey:@"cld.lock.pass"];
@@ -105,8 +145,10 @@ void CLDLockSet(NSString *password, NSString *codeWord) {
     NSString *w = [codeWord.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (w.length) [d setObject:CLDHash(w) forKey:@"cld.lock.word"];
     [CLDSettings.shared setBool:YES forKey:@"privacy.lock"];
+    [d synchronize];
+    CLDLockMirrorSave();
 }
-static BOOL CLDCheckPass(NSString *p) { return p.length && [CLDHash(p) isEqualToString:[NSUserDefaults.standardUserDefaults stringForKey:@"cld.lock.pass"]]; }
+static BOOL CLDCheckPass(NSString *p) { CLDLockMirrorRestore(); return p.length && [CLDHash(p) isEqualToString:[NSUserDefaults.standardUserDefaults stringForKey:@"cld.lock.pass"]]; }
 static BOOL CLDCheckWord(NSString *w) {
     w = [w.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSString *stored = [NSUserDefaults.standardUserDefaults stringForKey:@"cld.lock.word"];

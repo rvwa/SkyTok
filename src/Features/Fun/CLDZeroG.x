@@ -235,12 +235,36 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
 
 // One shake = one toggle (began/ended and both routes below are debounced). Landing works
 // even after the switch was turned off mid-float.
+// 2.1.22 (owner: «Невесомость врубается после каждого шороха»): iOS calls a light jolt a shake too. It now takes a real
+// shake: the strongest jolt of the last 0.8 s must reach 2 g (the phone's own accelerometer, read at 30 Hz only while
+// «Невесомость» is on).
+static CMMotionManager *gShakeMeter;
+static double gShakePeak;
+static CFTimeInterval gShakePeakAt;
+static void CLDShakeMeter(BOOL on) {
+    if (on && !gShakeMeter) {
+        gShakeMeter = [CMMotionManager new];
+        if (!gShakeMeter.accelerometerAvailable) return;
+        gShakeMeter.accelerometerUpdateInterval = 1.0 / 30;
+        [gShakeMeter startAccelerometerUpdatesToQueue:NSOperationQueue.mainQueue withHandler:^(CMAccelerometerData *d, __unused NSError *e) {
+            if (!d) return;
+            double g = sqrt(d.acceleration.x * d.acceleration.x + d.acceleration.y * d.acceleration.y + d.acceleration.z * d.acceleration.z);
+            CFTimeInterval now = CACurrentMediaTime();
+            if (g > gShakePeak || now - gShakePeakAt > 0.8) { gShakePeak = g; gShakePeakAt = now; }
+        }];
+    } else if (!on && gShakeMeter) {
+        [gShakeMeter stopAccelerometerUpdates];
+        gShakeMeter = nil;
+    }
+}
+
 static void CLDZeroGShake(void) {
     static CFTimeInterval lastToggle;
     CFTimeInterval now = CACurrentMediaTime();
     if (now - lastToggle < 1.2) return;
     @try {
         if (![CLDZeroG.shared floating] && ![CLDSettings.shared boolForKey:@"fun.zeroG"]) return;
+        if (gShakeMeter && (gShakePeak < 2.0 || now - gShakePeakAt > 0.8)) return;   // a light jolt, not a shake
         lastToggle = now;
         [CLDZeroG.shared toggle];
     } @catch (__unused NSException *e) {}
@@ -281,4 +305,13 @@ BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;
     %init;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CLDShakeMeter([CLDSettings.shared boolForKey:@"fun.zeroG"]);
+        [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *n) { CLDShakeMeter([CLDSettings.shared boolForKey:@"fun.zeroG"]); }];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *n) { CLDShakeMeter(NO); }];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *n) { CLDShakeMeter([CLDSettings.shared boolForKey:@"fun.zeroG"]); }];
+    });
 }

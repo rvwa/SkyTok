@@ -1,6 +1,7 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 //
-// «Моушен блюр» (fun.motionBlur). 2.1.17 (owner: «моушен блюр полностью переделай и возьми с эталон»): rebuilt on the reference's
+// «Моушен блюр» (fun.motionBlur). 2.1.22 (owner: «откати моушен блюр до версии 2.1.18»): this is the 2.1.18 file again.
+// 2.1.17 (owner: «моушен блюр полностью переделай и возьми с the reference»): rebuilt on the reference's
 // mechanism. Whatever scrolls is blurred along the way it moves, as much as it moves: the feed going to the next video
 // is smeared up and down, a row sideways. Each frame a list says how far it moved since the last one; that distance is
 // the blur, in its own direction — up at once with the speed, down softly as it stops (×0.72 a frame, gone under 0.6 pt).
@@ -33,8 +34,6 @@ static const CGFloat kSqueeze = 4;                // how much longer the blur is
 @property (nonatomic) CGFloat blurX, blurY, shown;
 @property (nonatomic) BOOL vertical;
 @property (nonatomic) CFTimeInterval idleSince;
-@property (nonatomic) CGFloat speedX, speedY;   // 2.1.19: the motion per frame, smoothed
-@property (nonatomic) BOOL comments;            // 2.1.19: a comment list (no stretch, only its visible part)
 @end
 @implementation CLDMotionVeil
 + (Class)layerClass {
@@ -61,27 +60,15 @@ static const CGFloat kSqueeze = 4;                // how much longer the blur is
 }
 - (BOOL)live { return [self.layer isKindOfClass:NSClassFromString(@"CABackdropLayer")] && self.layer.filters.count; }
 // Over the list's frame, squeezed along the motion (see above), the blur radius in the squeezed space.
-// 2.1.19 (owner: «в комментах при моушен блюре чёрные полосы могут появляться»): the blur reached past the list's
-// visible part (under the sheet's header and input bar, where nothing is drawn) and smeared that black in. The veil now
-// covers only what of the list its container shows, and in comments it is not stretched along the motion.
 - (void)placeOver:(UIScrollView *)sv radius:(CGFloat)r vertical:(BOOL)vertical {
     CGRect f = sv.frame;
-    UIView *sup = sv.superview;
-    if (sup.clipsToBounds || self.comments) f = CGRectIntersection(f, sup.bounds);
-    if (self.comments && sv.window) {
-        CGRect inWin = [sup convertRect:f toView:nil];
-        inWin = CGRectIntersection(inWin, sv.window.bounds);
-        f = CGRectIsNull(inWin) ? CGRectZero : [sup convertRect:inWin fromView:nil];
-    }
-    if (CGRectIsNull(f) || f.size.width < 20 || f.size.height < 20) { self.hidden = YES; return; }
-    CGFloat squeeze = self.comments ? 1 : kSqueeze;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.transform = CGAffineTransformIdentity;
-    self.bounds = CGRectMake(0, 0, vertical ? f.size.width : f.size.width / squeeze, vertical ? f.size.height / squeeze : f.size.height);
+    self.bounds = CGRectMake(0, 0, vertical ? f.size.width : f.size.width / kSqueeze, vertical ? f.size.height / kSqueeze : f.size.height);
     self.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
-    self.transform = vertical ? CGAffineTransformMakeScale(1, squeeze) : CGAffineTransformMakeScale(squeeze, 1);
-    @try { [self.layer setValue:@(r / squeeze) forKeyPath:@"filters.blur.inputRadius"]; } @catch (__unused NSException *e) {}
+    self.transform = vertical ? CGAffineTransformMakeScale(1, kSqueeze) : CGAffineTransformMakeScale(kSqueeze, 1);
+    @try { [self.layer setValue:@(r / kSqueeze) forKeyPath:@"filters.blur.inputRadius"]; } @catch (__unused NSException *e) {}
     self.hidden = r < 0.6;
     [CATransaction commit];
 }
@@ -114,23 +101,17 @@ static CGPoint CLDShownOffset(UIScrollView *sv) {
         if (!gOn || !sv || !sv.window || !sv.superview || sv.hidden || NSProcessInfo.processInfo.lowPowerModeEnabled) { CLDDropVeil(v); continue; }
         CGPoint o = CLDShownOffset(sv);
         if (!v.known) { v.last = o; v.known = YES; continue; }
-        // 2.1.19 (owner: «моушен блюр сделай прям как в эталон, не дерганный»): the distance per frame is measured in
-        // points per 60 Hz frame (at 120 Hz a frame moves half as far) and smoothed over a few frames, so uneven frames
-        // of the glide no longer make the blur pulse. Then as before: up with the speed, down softly as it stops.
-        CFTimeInterval dt = l.targetTimestamp - l.timestamp;
-        CGFloat perFrame = dt > 0.001 ? (1.0 / 60.0) / dt : 1;
-        CGFloat dx = fabs(o.x - v.last.x) * perFrame, dy = fabs(o.y - v.last.y) * perFrame;
+        CGFloat dx = fabs(o.x - v.last.x), dy = fabs(o.y - v.last.y);
         v.last = o;
-        v.speedX = v.speedX * 0.55 + dx * 0.45;
-        v.speedY = v.speedY * 0.55 + dy * 0.45;
-        v.blurX = MAX(MIN(kMost, v.speedX * kGain), v.blurX * kFade);
-        v.blurY = MAX(MIN(kMost, v.speedY * kGain), v.blurY * kFade);
+        // up at once with the speed, down softly as it stops
+        v.blurX = MAX(MIN(kMost, dx * kGain), v.blurX * kFade);
+        v.blurY = MAX(MIN(kMost, dy * kGain), v.blurY * kFade);
         if (v.blurX < 0.6) v.blurX = 0;
         if (v.blurY < 0.6) v.blurY = 0;
         BOOL vertical = v.blurY >= v.blurX;
         CGFloat r = MAX(v.blurX, v.blurY);
         if (v.superview != sv.superview) [sv.superview insertSubview:v aboveSubview:sv];
-        if (fabs(r - v.shown) >= 0.3 || vertical != v.vertical || v.comments || !CGPointEqualToPoint(v.center, CGPointMake(CGRectGetMidX(sv.frame), CGRectGetMidY(sv.frame)))) {
+        if (fabs(r - v.shown) >= 0.3 || vertical != v.vertical || !CGPointEqualToPoint(v.center, CGPointMake(CGRectGetMidX(sv.frame), CGRectGetMidY(sv.frame)))) {
             v.shown = r;
             v.vertical = vertical;
             [v placeOver:sv radius:r vertical:vertical];
@@ -181,8 +162,6 @@ static void CLDBlurNoteOffset(UIScrollView *sv) {
     if (![veil live]) return;
     veil.source = sv;
     veil.hidden = YES;
-    id dl = [sv respondsToSelector:@selector(delegate)] ? sv.delegate : nil;
-    veil.comments = dl && [NSStringFromClass([dl class]) containsString:@"Comment"];
     [sv.superview insertSubview:veil aboveSubview:sv];
     objc_setAssociatedObject(sv, kVeilKey, veil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!gVeils) gVeils = [NSHashTable hashTableWithOptions:NSPointerFunctionsStrongMemory];

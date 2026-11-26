@@ -995,6 +995,7 @@ static NSString *CLDLoose(NSString *s) {
     return out.lowercaseString;
 }
 
+static __weak UIViewController *gLastProfileVC;   // 2.1.22: the profile on screen, scanned again when the lists arrive
 static void CLDBadgeProfile(UIViewController *vc) {
     // Layout runs on every scroll frame; the header scan is throttled to ~4×/s — except in the profile's first 1.5 s,
     // when TikTok is still filling the header in (2.1.6, owner: «цвета ника первые полсекунды в профиле просто не
@@ -1010,8 +1011,26 @@ static void CLDBadgeProfile(UIViewController *vc) {
 
     id user = CLDValue(vc, @"user");
     if (!user || !vc.isViewLoaded || !vc.view.window) return;
+    gLastProfileVC = vc;
     [CLDRegistry.shared noteViewedUser:user];   // "grant to the profile I just opened" in the owner panel
     CLDUserStyle *style = CLDStyleFor(user);
+    // 2.1.22 (owner's dump 26.11: own profile without its badges): the badge lists were not loaded yet when the profile
+    // opened, there was no style, and with no layout pass after that the badges never came. A profile with no style yet
+    // is looked at again for a while (every second, 15 times), and again whenever the lists arrive (observers below).
+    if (!style) {
+        static const void *kNoStyleTries = &kNoStyleTries;
+        NSInteger t = [objc_getAssociatedObject(vc, kNoStyleTries) integerValue];
+        if (t < 15) {
+            objc_setAssociatedObject(vc, kNoStyleTries, @(t + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            __weak UIViewController *wvc = vc;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                UIViewController *s2 = wvc;
+                if (!s2.view.window) return;
+                objc_setAssociatedObject(s2, kScanKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                @try { CLDBadgeProfile(s2); } @catch (__unused NSException *e) {}
+            });
+        }
+    }
     NSString *nick = CLDValue(user, @"nickname");
     NSString *handle = [CLDRegistry.shared usernameFromUser:user];
 
@@ -1448,6 +1467,12 @@ __attribute__((constructor)) static void CLDBadgeSweepInit(void) {
     if (CLDModDisabled()) return;   // 2.1.1 version gate
     static CFTimeInterval last;
     void (^sweep)(NSNotification *) = ^(__unused NSNotification *n) {
+        // 2.1.22: the profile on screen gets its badges as soon as the lists are known (not only on its next layout)
+        UIViewController *pvc = gLastProfileVC;
+        if (pvc.view.window) {
+            objc_setAssociatedObject(pvc, kScanKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            @try { CLDBadgeProfile(pvc); } @catch (__unused NSException *e) {}
+        }
         CFTimeInterval now = CACurrentMediaTime();
         if (now - last < 0.6) return;   // at most every 0.6 s
         last = now;

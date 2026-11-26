@@ -50,7 +50,11 @@ struct ProgressCard: View {
         }
     }
 
-    // 1.0.17: the jailbreak build — signed like the fakesign script, TrollStore skips its own re-sign (no 175).
+    // 1.0.17: the jailbreak build — signed per binary like the fakesign script, so no re-signing is needed.
+    // 1.3.0 (owner 26.11: «без перехода вообще ни в какие приложения, пусть патчер своим скриптом подписывает»): the
+    // patcher installs it itself through iOS's own installer (installd + AppSync Unified) — no hand-off to TrollStore,
+    // so TrollStore's whole-bundle `ldid -s` on the ~900 MB binary (error 175) never runs. TrollStore stays as a fallback.
+    @State private var showTrollStore = false
     private func jailbreakReady(_ url: URL) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Color.clear.frame(height: 0).onAppear { BuildLog.add("result card shown (jailbreak)") }
@@ -62,22 +66,39 @@ struct ProgressCard: View {
                         .font(Font2.rounded(13)).foregroundColor(Palette.muted).lineLimit(1).truncationMode(.middle)
                 }
             }
-            Text(T("Поставь через TrollStore или AppSync."))
+            Text(T("Патчер уже подписал каждый файл сам. Он поставит мод прямо отсюда, без TrollStore: переподписи не будет, значит и ошибки 175."))
                 .font(Font2.rounded(13)).foregroundColor(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
-            Button { sharing = true } label: {
-                Label(T("Открыть в TrollStore"), systemImage: "square.and.arrow.up")
+            Button { model.installJailbreakViaAppSync() } label: {
+                Label(T("Установить"), systemImage: "arrow.down.app.fill")
             }
             .buttonStyle(PrimaryButtonStyle(enabled: true))
-            .sheet(isPresented: $sharing) { ShareSheet(items: [url]) }
-            Text(T("В списке приложений выбери TrollStore."))
+            Text(T("Нужен джейлбрейк с AppSync Unified (Dopamine). iOS поставит уже подписанное приложение, не переподписывая его."))
                 .font(Font2.rounded(12)).foregroundColor(Palette.muted)
-            HStack {
-                Button { model.installJailbreakViaAppSync() } label: { Label(T("Через AppSync"), systemImage: "arrow.down.app") }
-                    .buttonStyle(SecondaryButtonStyle())
-                Button(T("Готово")) { model.dismissResult() }
-                    .buttonStyle(SecondaryButtonStyle(tint: Palette.muted))
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                Haptics.selection()
+                withAnimation(.spring()) { showTrollStore.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(T("Поставить через TrollStore"))
+                    Image(systemName: showTrollStore ? "chevron.up" : "chevron.down")
+                }
+                .font(Font2.rounded(13, .semibold)).foregroundColor(Palette.sky)
             }
+            .buttonStyle(.plain)
+            if showTrollStore {
+                Text(T("Если TrollStore всё же выдаёт 175, ставь без него кнопкой «Установить» выше."))
+                    .font(Font2.rounded(12)).foregroundColor(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button { sharing = true } label: {
+                    Label(T("Открыть в TrollStore"), systemImage: "square.and.arrow.up")
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                .sheet(isPresented: $sharing) { ShareSheet(items: [url]) }
+            }
+            Button(T("Готово")) { model.dismissResult() }
+                .buttonStyle(SecondaryButtonStyle(tint: Palette.muted))
         }
     }
 

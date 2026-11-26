@@ -19,6 +19,28 @@
 @property (nonatomic, strong) NSMutableArray<NSString *> *videoFallbacks;   // 2.1.1: next URLs if a file has no sound
 @end
 
+// UIImageWriteToSavedPhotosAlbum with its answer.
+@interface CLDImageSaver : NSObject
+@property (nonatomic, copy) void (^done)(BOOL saved);
++ (void)save:(UIImage *)img done:(void (^)(BOOL saved))done;
+@end
+@implementation CLDImageSaver
+static NSMutableSet *gSavers;
++ (void)save:(UIImage *)img done:(void (^)(BOOL saved))done {
+    CLDImageSaver *s = [CLDImageSaver new];
+    s.done = done;
+    if (!gSavers) gSavers = [NSMutableSet set];
+    [gSavers addObject:s];
+    UIImageWriteToSavedPhotosAlbum(img, s, @selector(image:didFinishSavingWithError:contextInfo:), NULL);
+}
+- (void)image:(UIImage *)image didFinishSavingWithError:(NSError *)error contextInfo:(void *)ctx {
+    if (error) CLDLog(@"photos: plain save failed too (%@)", error.localizedDescription);
+    void (^d)(BOOL) = self.done;
+    [gSavers removeObject:self];
+    if (d) d(error == nil);
+}
+@end
+
 @implementation CLDDownloader
 
 + (instancetype)shared {
@@ -261,12 +283,15 @@ static NSInteger CLDGearHeight(NSString *gear) {
             dispatch_async(dispatch_get_main_queue(), ^{ [self fetchPhoto:i + 1 of:photos saved:saved + (ok ? 1 : 0)]; });
         };
         if (!img) { next(NO); return; }
+        // 2.1.22 (owner: «скачал фото, написало, что сохранилось в галерею, хотя ничего не случилось»): the UIKit fallback
+        // was counted as saved without asking whether it was. Now a picture counts only when Photos says it is saved; the
+        // fallback reports its own result.
         [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
             [PHAssetChangeRequest creationRequestForAssetFromImage:img];
         } completionHandler:^(BOOL ok, NSError *err) {
             if (ok) { next(YES); return; }
-            CLDLog(@"photos: image save failed (%@) — UIKit fallback", err.localizedDescription);
-            dispatch_async(dispatch_get_main_queue(), ^{ UIImageWriteToSavedPhotosAlbum(img, nil, NULL, NULL); next(YES); });
+            CLDLog(@"photos: image save failed (%@), trying the plain way", err.localizedDescription);
+            dispatch_async(dispatch_get_main_queue(), ^{ [CLDImageSaver save:img done:^(BOOL saved) { next(saved); }]; });
         }];
     }];
 }

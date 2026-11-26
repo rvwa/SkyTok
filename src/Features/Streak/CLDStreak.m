@@ -1717,7 +1717,12 @@ static NSString *CLDConfiguredText(NSString *raw) {
         return entry;
     }
 
-    if (selfWrote) {
+    // 2.1.22 (owner's journal 26.11: two grey flames, status 2, both marked «Сегодня уже писал» while the last own message
+    // lay in the PREVIOUS window of the streak, before `before`): as in the reference, TikTok's own word decides — a
+    // grey flame (status 2) is sent to, once per streak day (the ledger above), whatever our reading of the message times
+    // says. That reading only decides when TikTok gives no status.
+    BOOL tikTokGrey = tkStatus && tkStatus.integerValue == 2;
+    if (selfWrote && !tikTokGrey) {
         entry.status = CLDStreakDialogStatusAlreadyWroteToday;
         entry.statusTitle = @"Сегодня уже писал · Ожидается ответ";
         entry.statusDetail = @"Вы уже отправили сообщение в текущем дне серии. Ожидание ответа собеседника не вызывает повторных отправок";

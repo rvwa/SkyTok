@@ -1201,4 +1201,7 @@ static const char *kCLDLocRows[][4] = {
     {"Сначала войди в TikTok.", "Sign in to TikTok first.", "Спершу увійди в TikTok.", "Спачатку ўвайдзі ў TikTok."},
     {"Этот код входа уже использован. Начни вход в Sky Patcher заново.", "This sign-in code was already used. Start signing in to Sky Patcher again.", "Цей код входу вже використано. Почни вхід у Sky Patcher заново.", "Гэты код уваходу ўжо выкарыстаны. Пачні ўваход у Sky Patcher нанова."},
     {"видят все; Telegram привязывается в Sky Patcher", "everyone sees it; link Telegram in Sky Patcher", "бачать усі; Telegram прив'язується в Sky Patcher", "бачаць усе; Telegram прывязваецца ў Sky Patcher"},
+    {"Смифно", "Смифно", "Смифно", "Смифно"},
+    {"Движение", "Motion", "Рух", "Рух"},
+    {"Репосты", "Reposts", "Репости", "Рэпосты"},
 };

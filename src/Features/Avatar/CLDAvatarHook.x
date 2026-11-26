@@ -1438,13 +1438,21 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             // действия она пропадает»): a layout pass that cannot tell whose picture this is (the picture still loading,
             // a placeholder) no longer takes the glow off. It goes only when the user is known and has none, or when
             // the picture is a different one than the glow was put on.
+            // 2.1.22 (owner: «рамка иногда отображается даже у того, у кого её нет»): a reused avatar view got someone else's
+            // picture before its user was known, and the glow stayed. It now stays only while the very same picture is
+            // shown (or the same file): any other picture with no known user takes it off.
             static const void *kAngelFileKey = &kAngelFileKey;
+            static const void *kAngelPicKey = &kAngelPicKey;
+            UIImage *shown = [iv isKindOfClass:UIImageView.class] ? iv.image : nil;
             if (uid) {
                 CLDAngelSet(target, ok);
                 objc_setAssociatedObject(target, kAngelFileKey, ok ? file : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                objc_setAssociatedObject(target, kAngelPicKey, ok && shown ? [NSValue valueWithNonretainedObject:shown] : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             } else if (objc_getAssociatedObject(target, kAngelKey)) {
                 NSString *had = objc_getAssociatedObject(target, kAngelFileKey);
-                if (file && had && ![file isEqualToString:had]) CLDAngelSet(target, NO);
+                NSValue *pic = objc_getAssociatedObject(target, kAngelPicKey);
+                BOOL samePicture = (file && had && [file isEqualToString:had]) || (shown && pic.nonretainedObjectValue == shown);
+                if (!samePicture) { CLDAngelSet(target, NO); objc_setAssociatedObject(target, kAngelPicKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
                 else CLDAngelFollow(target);
             }
             // The overlays and badge rings of older versions come off.

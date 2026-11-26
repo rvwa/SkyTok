@@ -1114,7 +1114,7 @@ static AVAudioPlayer *gMeow;
         CLDL(@"Аватар"):            @[@"person.crop.circle.fill", CLDL(@"форма, обводка, кольца")],
         CLDL(@"Иконка приложения"): @[@"app.badge.fill", CLDL(@"иконка на экране «Домой»")],
         CLDL(@"Шрифт"):             @[@"textformat", CLDL(@"семейство и размер")],
-        CLDL(@"смехуятинка🤝🤣🥶"): @[@"sparkles", CLDL(@"конаты, лаги, скримеры, аварийка")],
+        CLDL(@"Смифно"): @[@"sparkles", CLDL(@"конаты, лаги, скримеры, аварийка")],
         CLDL(@"Скрытие интерфейса"): @[@"eye.slash.circle.fill", CLDL(@"Tako, вкладки сверху")],
         CLDL(@"Пожертвования"):      @[@"heart.fill", CLDL(@"поддержать создателя и разработчика")],
         CLDL(@"Мои бейджи"):        @[@"star.circle.fill", CLDL(@"бейджи и градиент ника")],
@@ -1231,7 +1231,7 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void);
 static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     // 2.1.5 (owner: «самое главное — сверху, менее востребованное — снизу»). The merged small sections (Мой ник, Анимация
     // печати, Иконка приложения, Регион, Скрытие интерфейса) are no longer tiles of their own.
-    return @[@"Функции", @"Оформление", @"Приватность", @"Огонёк", @"Мои бейджи", @"Аватар", @"Шрифт", @"смехуятинка🤝🤣🥶",
+    return @[@"Функции", @"Оформление", @"Приватность", @"Огонёк", @"Мои бейджи", @"Аватар", @"Шрифт", @"Смифно",
              @"Пожертвования", @"Настройки мода"];
 }
 - (NSString *)tileKeyFor:(NSString *)section {
@@ -1873,7 +1873,12 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         nickRow = nil;   // placed
         // 2.1.17: on the page itself the two parts carry headings, «Мои» and «Получить»
         if ([self.page isEqualToString:CLDL(@"Мои бейджи")]) [self.stack addArrangedSubview:[self sectionLabel:CLDL(@"Мои")]];
-        [self addSection:CLDL(@"Мои бейджи") rows:[badgeRows arrayByAddingObjectsFromArray:@[
+        // 2.1.22 (owner: «если у тебя нету кастом бейджа, убери вкладку с его настройкой»)
+        BOOL hasCustom = NO;
+        for (CLDBadgeDef *d in myDefs) if (d.custom && !d.external) hasCustom = YES;
+        CLDRowView *customRow = hasCustom ? [self linkRow:@"seal" title:CLDL(@"Мой кастомный бейдж") subtitle:CLDL(@"название, описание и картинка — видят все")
+                                                      tap:^{ [ws editMyCustom]; }] : nil;
+        [self addSection:CLDL(@"Мои бейджи") rows:[[badgeRows arrayByAddingObjectsFromArray:@[
             [self valueRow:@"star.circle" title:CLDL(@"Значки")
                      value:[NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)shown, (unsigned long)myDefs.count]
                        tap:^{ [ws pickMyBadges]; }],
@@ -1881,12 +1886,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             [self valueRow:@"paintbrush" title:CLDL(@"Градиент") value:[self myGradientName] tap:^{ [ws pickMyGradient]; }],
             [self linkRow:@"arrow.up.arrow.down" title:CLDL(@"Порядок бейджей") subtitle:CLDL(@"перетащи значки в нужном порядке — видят все")
                       tap:^{ [ws pickMyOrder]; }],
-            [self linkRow:@"seal" title:CLDL(@"Мой кастомный бейдж") subtitle:CLDL(@"название, описание и картинка — видят все")
-                      tap:^{ [ws editMyCustom]; }],
-            // 2.1.19 (owner: «убери задумку, что на каждом устройстве свой код для значков и т. д., сделай просто: если ты на
-            // аккаунте в TikTok, ты с ним что угодно делать можешь»): no device codes any more, the server takes the
-            // account's own writes from any device.
-        ]]];
+            // 2.1.19: no device codes any more, the server takes the account's own writes from any device.
+        ]] arrayByAddingObjectsFromArray:customRow ? @[customRow] : @[]]];
     }
     // 2.1.17 (owner: «раздел «Мои бейджи» раздели на две части: Мои, Получить. Мои — настраивать бейджи, которые у тебя уже
     // есть; Получить — узнать, как получить каждый из бейджей; если какой-то у тебя уже есть, он помечается галочкой»).
@@ -2336,15 +2337,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     NSInteger screamAt = MAX(0, MIN(2, [CLDSettings.shared integerForKey:@"screamer.often"]));
     CLDRowView *screamToggle = [self toggleRow:@"exclamationmark.triangle.fill" title:CLDL(@"Скримеры")
                                       subtitle:CLDL(@"в случайный момент на весь экран выскакивает коната с громким звуком") key:@"fun.screamer"];
-    screamToggle.preview = [CLDMiniPreview previewWithDraw:^(CGContextRef ctx, CGRect rect) {
-        UIImage *k = CLDScreamerPreviewImage();
-        CGContextSetFillColorWithColor(ctx, UIColor.blackColor.CGColor);
-        CGContextFillRect(ctx, rect);
-        if (!k.size.width) return;
-        CGFloat sc = MIN(rect.size.width / k.size.width, rect.size.height / k.size.height) * 0.9;
-        CGSize z = CGSizeMake(k.size.width * sc, k.size.height * sc);
-        [k drawInRect:CGRectMake(CGRectGetMidX(rect) - z.width / 2, CGRectGetMidY(rect) - z.height / 2, z.width, z.height)];
-    }];
+    // 2.1.22 (owner: «там фотки скримера и аварийки убери»): no picture in the row.
     CLDRowView *screamRow = [self fn:screamToggle key:@"fun.screamer" options:@[
         [self groupRow:CLDL(@"Скримеры")],
         [self valueRow:@"clock" title:CLDL(@"Как часто") value:screamOften[(NSUInteger)screamAt] tap:^{
@@ -2365,13 +2358,6 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     // 2.1.20 (owner: «добавь функцию аварийки … с другим фото, там две вариации, белая тема / чёрная тема»)
     CLDRowView *alarmToggle = [self toggleRow:@"light.beacon.max.fill" title:CLDL(@"Аварийка")
                                      subtitle:CLDL(@"раз в пару минут посреди экрана «экстренное обновление», крестик через 5 секунд") key:@"fun.avariyka"];
-    alarmToggle.preview = [CLDMiniPreview previewWithDraw:^(CGContextRef ctx, CGRect rect) {
-        UIImage *k = CLDAvariykaPreviewImage();
-        if (!k.size.width) return;
-        CGFloat sc = MIN(rect.size.width / k.size.width, rect.size.height / k.size.height);
-        CGSize z = CGSizeMake(k.size.width * sc, k.size.height * sc);
-        [k drawInRect:CGRectMake(CGRectGetMidX(rect) - z.width / 2, CGRectGetMidY(rect) - z.height / 2, z.width, z.height)];
-    }];
     CLDRowView *alarmRow = [self fn:alarmToggle key:@"fun.avariyka" options:@[
         [self groupRow:CLDL(@"Аварийка")],
         [self linkRow:@"play.circle" title:CLDL(@"Показать сейчас") subtitle:CLDL(@"предпросмотр: так она и выскочит") tap:^{
@@ -2379,9 +2365,12 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         }],
     ]];
 
-    [self addSection:CLDL(@"смехуятинка🤝🤣🥶") rows:@[
-        [self toggleRow:@"sparkles" title:CLDL(@"Невесомость") subtitle:CLDL(@"встряхни — интерфейс поплывёт, ещё раз — вернётся") key:@"fun.zeroG"],
-        fxPress, pro, dots,
+    // 2.1.22 (owner: «переименуй его в Смифно, убери смайлики; какого хуя антиукачивание в смехуятинке, моушен блюр тоже не
+    // там должен быть, удалить репосты, анимация лайка, про моушен, желейные кнопки»): only the jokes stay in «Смифно»; the
+    // motion settings go to «Оформление → Движение», deleting reposts to «Функции → Репосты».
+    [self addSection:CLDL(@"Оформление") rows:@[
+        [self groupRow:CLDL(@"Движение")],
+        fxPress,
         [self valueRow:@"heart.fill" title:CLDL(@"Анимация лайка") value:[self nameIn:@[CLDL(@"Печенье"), CLDL(@"Летит в кнопку")] at:[CLDSettings.shared integerForKey:@"like.anim"]] tap:^{
             [CLDSheet showOptionsFrom:ws title:CLDL(@"Анимация лайка") options:@[CLDL(@"Печенье — сердце в кнопке становится печеньем"), CLDL(@"Летит в кнопку — двойной тап, сердце летит к лайку")] swatches:nil
                              selected:[CLDSettings.shared integerForKey:@"like.anim"] onPick:^(NSInteger i) {
@@ -2389,15 +2378,19 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                 [ws rebuild];
             }];
         }],
+        [self toggleRow:@"wind" title:CLDL(@"Моушен блюр") subtitle:CLDL(@"размытие в движении при быстрой прокрутке") key:@"fun.motionBlur"],
+        pro, dots,
+    ]];
+    [self addSection:CLDL(@"Функции") rows:@[
+        [self groupRow:CLDL(@"Репосты")],
         [self linkRow:@"arrow.2.squarepath" title:CLDL(@"Удалить репосты") subtitle:CLDL(@"по очереди, с двойным подтверждением; можно остановить")
                   tap:^{ CLDDeleteAllReposts(ws); }],
+    ]];
+    [self addSection:CLDL(@"Смифно") rows:@[
+        [self toggleRow:@"sparkles" title:CLDL(@"Невесомость") subtitle:CLDL(@"встряхни — интерфейс поплывёт, ещё раз — вернётся") key:@"fun.zeroG"],
         [self toggleRow:@"hare" title:CLDL(@"Конаты") subtitle:CLDL(@"прыгают по экрану, прячутся, когда печатаешь") key:@"feature.konata"],
         [self linkRow:@"slider.horizontal.3" title:CLDL(@"Настройки конат") subtitle:CLDL(@"сколько, где ходят, касания, размер, звук, картинка")
                   tap:^{ CLDKonataShowSettings(ws); }],
-        [self toggleRow:@"wind" title:CLDL(@"Моушен блюр") subtitle:CLDL(@"размытие в движении при быстрой прокрутке") key:@"fun.motionBlur"],
-        // 2.1.19 (owner: «добавь такие функции как: Лаги … которые работают только в разделе рекомендации; «скримеры» — в
-        // рандомное время на весь экран резко вылазит коната с громким звуком … можно настроить, как часто … предпросмотр,
-        // можно поставить свою фотку / звук»).
         [self toggleRow:@"tortoise" title:CLDL(@"Лаги") subtitle:CLDL(@"бешеные лаги, только в «Рекомендациях»") key:@"fun.lags"],
         screamRow,
         alarmRow,

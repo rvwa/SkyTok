@@ -430,9 +430,9 @@ static void CLDAlarmTick(void) {
         return;
     }
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (!gNextAlarm) { gNextAlarm = now + CLDPrankBetween(60, 150); return; }
+    if (!gNextAlarm) { gNextAlarm = now + CLDPrankBetween(25, 60); return; }   // 2.1.22 (owner: «аварийки сделай чаще»)
     if (now < gNextAlarm || gAlarmWindow || gScreamWindow) return;
-    gNextAlarm = now + CLDPrankBetween(75, 180);
+    gNextAlarm = now + CLDPrankBetween(35, 90);
     CLDAvariykaShowNow();
 }
 
