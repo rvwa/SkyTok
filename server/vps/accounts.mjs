@@ -124,7 +124,10 @@ function styleFor(uid, docs) {
                     img: typeof c.img === "string" && c.img.startsWith("/img/") ? c.img : undefined, at });
       } else if (CATALOG[bid]) {
         const [title, symbol, c1, c2] = CATALOG[bid];
-        list.push({ id: bid, title, symbol, c: [hex(c1), hex(c2)], at });
+        // 2.1.29: the creator picks the colours of his own badge (me.json "ownerGrad").
+        const og = bid === "owner" && Array.isArray(me.ownerGrad) && me.ownerGrad.length === 2 ? me.ownerGrad.map(parseHex) : null;
+        const c = og && og[0] !== null && og[1] !== null ? [hex(og[0]), hex(og[1])] : [hex(c1), hex(c2)];
+        list.push({ id: bid, title, symbol, c, at });
       }
     }
   }
@@ -142,12 +145,19 @@ function styleFor(uid, docs) {
     });
     if (order.includes("_v")) badges = badges.filter((b) => order.includes(b.id));
   }
-  // Nick: the gradient of the badge granted last; a plain colour of their own wins only with the gradient off.
+  // Nick, as the mod shows it to its owner (CLDRegistry styleForUID, «mine»): the gradient of the badge they picked in
+  // the mod (me.json "gp", 2.1.30), else of the badge granted last; gradient off ("grad": false) = no gradient, then
+  // their own plain colour if they set one.
   let nick = null;
-  const newest = list.reduce((n, b) => (!n || b.at >= n.at ? b : n), null);
-  if (newest) nick = newest.c;
+  const gradOff = me.grad === false;
+  if (!gradOff) {
+    const picked = typeof me.gp === "string" && me.gp ? list.find((b) => b.id === me.gp) : null;
+    const newest = list.reduce((n, b) => (!n || b.at >= n.at ? b : n), null);
+    const g = picked || newest;
+    if (g) nick = g.c;
+  }
   const color = parseHex(me.color);
-  if (color !== null && (!newest || me.grad === false)) nick = [hex(color), hex(color)];
+  if (color !== null && !nick) nick = [hex(color), hex(color)];
   return { nick, badges: badges.map(({ at, ...b }) => b) };
 }
 

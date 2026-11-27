@@ -346,6 +346,13 @@ static void CLDSocialSyncSelf(void) {
     id sentName = [CLDSettings.shared objectForKey:@"social.nameSent"];
     NSString *frameKey = [NSString stringWithFormat:@"%@:%ld", uid, (long)frame];
     if (![sentFrame isEqual:frameKey] && (frame > 0 || sentFrame)) f[@"frame"] = @(frame);
+    // 2.1.42 (owner 27.11, for the patcher): the badge whose gradient the nick shows («badges.gradPick»), so the patcher
+    // shows the same gradient. Compared with what the server's me.json holds (not with a «sent» mark): a server that did
+    // not keep it yet gets it again at the next launch.
+    NSString *gp = [CLDRegistry.shared pickedGradient] ?: @"";
+    id onServer = CLDSocialMe(uid)[@"gp"];
+    NSString *serverGP = [onServer isKindOfClass:NSString.class] ? onServer : @"";
+    if (![gp isEqualToString:serverGP]) f[@"gp"] = gp.length ? gp : (id)NSNull.null;
     NSString *nameKey = name.length ? [NSString stringWithFormat:@"%@:%@", uid, name] : nil;
     if (nameKey && ![sentName isEqual:nameKey] && (CLDSocialMe(uid) || f.count)) f[@"name"] = name;
     if (!f.count) return;
@@ -367,12 +374,18 @@ __attribute__((constructor)) static void CLDSocialStart(void) {
             if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) CLDSocialRefresh();
         }];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDSocialSyncSelf(); });
+        // 2.1.42: what waited for the account to be verified (frame, handle, picked gradient) goes out once it is
+        [NSNotificationCenter.defaultCenter addObserverForName:@"CLDVerifyChanged" object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *n) { CLDSocialSyncSelf(); }];
         [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(__unused NSNotification *n) {
             static NSInteger last = -1;
+            static NSString *lastGP;
             NSInteger fr = [CLDSettings.shared integerForKey:@"avatar.frame"];
-            if (fr == last) return;
+            NSString *gp = [CLDRegistry.shared pickedGradient] ?: @"";   // 2.1.42: a picked gradient goes out too
+            if (fr == last && [gp isEqualToString:lastGP ?: @""]) return;
             last = fr;
+            lastGP = gp;
             CLDSocialSyncSelf();
         }];
     });

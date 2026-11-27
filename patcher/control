@@ -1,6 +1,6 @@
 Package: com.skytok.patcher
 Name: Skytok Patcher
-Version: 1.3.2
+Version: 1.3.3
 Architecture: iphoneos-arm
 Description: Installs and updates the Skytok mod into TikTok on the iPhone itself.
 Author: nebeesny

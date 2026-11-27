@@ -657,6 +657,16 @@ final class PatcherModel: ObservableObject {
         Haptics.success()
     }
 
+    /// Free space on the phone (what iOS would give an app for important data), nil if unknown.
+    func freeSpace() -> Int64? {
+        let v = try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return v?.volumeAvailableCapacityForImportantUsage
+    }
+
+    /// 1.3.3 (owner's TrollStore log 27.11: ldid «target.sputn(data, writ) == writ» → 175): TrollStore copies the IPA,
+    /// unpacks it and writes a re-signed copy of the 900 MB binary; a write that runs out of space is that assert.
+    static let trollStoreNeeds: Int64 = 3_000_000_000
+
     private func dropTikTokIfNotKept() {
         if !keepTikTok { removeTikTok() }
     }
@@ -1046,7 +1056,9 @@ final class PatcherModel: ObservableObject {
         phase = .waitingForInstaller
         let link = "itms-services://?action=download-manifest&url="
             + (manifest.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")
+        BuildLog.add("install: opening itms-services")
         guard let url = URL(string: link), await UIApplication.shared.open(url) else {
+            BuildLog.add("install: iOS refused the itms-services link")
             throw PatchError.failed(T("iOS не открыл ссылку установки (itms-services)."))
         }
     }
@@ -1054,6 +1066,7 @@ final class PatcherModel: ObservableObject {
     /// «Установить через AppSync» on the jailbreak result card.
     func installJailbreakViaAppSync() {
         guard let b = jailbreakBuild, FileManager.default.fileExists(atPath: b.url.path) else { return }
+        BuildLog.add("install (jailbreak, AppSync): \(b.url.lastPathComponent)")
         Haptics.tap()
         beginBackgroundWork()
         Task { @MainActor in
@@ -1141,11 +1154,18 @@ final class PatcherModel: ObservableObject {
                 guard let self else { return }
                 switch event {
                 case .requested:
+                    BuildLog.add("install: iOS asked for the IPA")
                     self.interruptedGrace?.cancel()
                     withAnimation(.spring()) { self.phase = .transferring(sent: 0, total: 0) }
                 case .progress(let sent, let total):
+                    // 1.3.3: every quarter of the file goes to the log (where an install stops is the first question).
+                    if total > 0 {
+                        let q = Int(sent * 4 / total)
+                        if q > self.loggedQuarter { self.loggedQuarter = q; BuildLog.add("install: sent \(q * 25)% (\(sent)/\(total))") }
+                    }
                     self.phase = .transferring(sent: sent, total: total)
                 case .finished:
+                    BuildLog.add("install: IPA handed to iOS, installd takes it from here")
                     self.interruptedGrace?.cancel()
                     withAnimation(.spring()) { self.phase = .installing }
                     self.dropTikTokIfNotKept()
@@ -1154,13 +1174,17 @@ final class PatcherModel: ObservableObject {
                                               build: release.modBuild))
                     self.scheduleServerStop(after: 90)
                 case .interrupted(let sent, let total, let why):
+                    BuildLog.add("install: iOS dropped the download at \(sent)/\(total): \(why)")
                     self.installerHungUp(sent: sent, total: total, why: why, bundleID: bundleID)
                 case .failed(let why):
+                    BuildLog.add("install: server failed: \(why)")
                     self.fail(why)
                     self.stopServer()
                 }
             }
         }
+        loggedQuarter = 0
+        BuildLog.add("install: serving \(file.lastPathComponent) on 127.0.0.1, waiting for iOS")
         // If iOS never asks for the file (user tapped "Cancel" on the prompt), stop serving eventually.
         scheduleServerStop(after: 600)
     }
@@ -1186,6 +1210,8 @@ final class PatcherModel: ObservableObject {
         }
     }
 
+    private var loggedQuarter = 0
+
     private func scheduleServerStop(after seconds: UInt64) {
         serverIdleStop?.cancel()
         serverIdleStop = Task { [weak self] in
@@ -1194,7 +1220,10 @@ final class PatcherModel: ObservableObject {
             await MainActor.run {
                 guard let self else { return }
                 self.server.stop()
-                if self.phase == .waitingForInstaller { self.phase = .idle }
+                if self.phase == .waitingForInstaller {
+                    BuildLog.add("install: iOS never asked for the IPA, server stopped")
+                    self.phase = .idle
+                }
                 self.endBackgroundWork()
             }
         }

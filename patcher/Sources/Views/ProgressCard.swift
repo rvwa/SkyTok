@@ -91,6 +91,21 @@ struct ProgressCard: View {
                 Text(T("Если TrollStore всё же выдаёт 175, ставь без него кнопкой «Установить» выше."))
                     .font(Font2.rounded(12)).foregroundColor(Palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
+                // 1.3.3: TrollStore's 175 in the owner's log was a write that ran out of space.
+                if let free = model.freeSpace() {
+                    let low = free < PatcherModel.trollStoreNeeds
+                    Label(low ? T("Свободно %@. TrollStore нужно около 3 ГБ, иначе он падает с 175.", Format.bytes(free))
+                              : T("Свободно %@, TrollStore хватит.", Format.bytes(free)),
+                          systemImage: low ? "exclamationmark.triangle.fill" : "checkmark.circle")
+                        .font(Font2.rounded(12, .medium)).foregroundColor(low ? Palette.warning : Palette.success)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if low && model.downloadedSize() > 0 {
+                        Button { model.clearDownloads() } label: {
+                            Label(T("Удалить скачанный TikTok (%@)", Format.bytes(model.downloadedSize())), systemImage: "trash")
+                        }
+                        .buttonStyle(SecondaryButtonStyle(tint: Palette.warning))
+                    }
+                }
                 Button { sharing = true } label: {
                     Label(T("Открыть в TrollStore"), systemImage: "square.and.arrow.up")
                 }

@@ -350,5 +350,8 @@ extension Strings {
         "Установить": "Install",
         "Переустановить": "Reinstall",
         "Эта версия отключена: мод в ней не работает.": "This version is switched off: the mod doesn't work in it.",
+        "Свободно %@, TrollStore хватит.": "%@ free, enough for TrollStore.",
+        "Свободно %@. TrollStore нужно около 3 ГБ, иначе он падает с 175.": "%@ free. TrollStore needs about 3 GB, otherwise it fails with 175.",
+        "Удалить скачанный TikTok (%@)": "Delete the downloaded TikTok (%@)",
 ]
 }

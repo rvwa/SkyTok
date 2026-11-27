@@ -11,8 +11,9 @@
 //                       like a catalog badge (also not with look-alike letters or invisible characters).
 //   DELETE /sec/<uid>   admins only: drops the uid's device binding (the next write binds again)
 //   /rebind/…           2.1.9: a new device asks for the binding, an admin moves it (see rebind())
-//   me.json also carries "frame" (the avatar frame a user wears for everyone) and "name" (handle), and (2.1.29)
-//   "ownerGrad": the creator badge's own two colours, set only by its holder.
+//   me.json also carries "frame" (the avatar frame a user wears for everyone) and "name" (handle), (2.1.29)
+//   "ownerGrad": the creator badge's own two colours, set only by its holder, and (2.1.42) "gp": the badge whose gradient
+//   the nick shows.
 //   GET  /rec.json      public: recommended accounts {uid: {by, byName, reason, at}}
 //   PUT  /rec/<uid>     admins only (WRITE_TOKENS): {byName, reason}; DELETE removes it
 //   /verify…            2.1.40: account verification by a comment (verify.js); with it turned on, PUT /me needs its token
@@ -177,6 +178,14 @@ async function putMe(request, env, uid) {
     const n = String(body.name || "").toLowerCase();
     if (!/^[a-z0-9._]{1,40}$/.test(n)) return json({ error: "bad name" }, 400);
     entry.name = n;
+  }
+  // 2.1.42 (owner 27.11, through the patcher): which of the user's badges colours the nick (the mod's «badges.gradPick»), so
+  // the patcher shows the gradient picked in the mod; null / "" clears it. Which badges a user holds is the mod's and the
+  // patcher's business (the creator's own badge is not listed per uid), so it is taken as it comes.
+  if ("gp" in body) {
+    if (body.gp === null || body.gp === "") delete entry.gp;
+    else if (typeof body.gp === "string" && body.gp.length <= 40 && !INVISIBLE.test(body.gp) && body.gp.trim() === body.gp) entry.gp = body.gp;
+    else return json({ error: "bad gp" }, 400);
   }
   if ("order" in body) {
     if (!Array.isArray(body.order) || body.order.length > 30 || body.order.some((b) => typeof b !== "string" || b.length > 40))

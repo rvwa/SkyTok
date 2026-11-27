@@ -327,7 +327,11 @@ final class AccountStore: ObservableObject {
     func resumed() {
         if pending != nil { Task { await claim() } }
         if linkingTelegram { linkingTelegram = false; Task { await refresh() } }
+        // 1.3.3: back from SkyTok after changing the nick colour or gradient there: show it here too.
+        else if user != nil, Date().timeIntervalSince(lastRefresh) > 15 { Task { await refresh() } }
     }
+
+    private var lastRefresh = Date.distantPast
 
     private func poll() {
         pollTask?.cancel()
@@ -371,6 +375,7 @@ final class AccountStore: ObservableObject {
 
     func refresh() async {
         guard AccountAPI.session != nil else { return }
+        lastRefresh = Date()
         do {
             struct Me: Decodable { let user: AccountUser; let owner: Bool; let betaPending: Bool }
             let (d, _) = try await AccountAPI.call("GET", "/account/me", auth: true)
