@@ -592,7 +592,8 @@ static Class gLensPortalCls;
                 id sat = ((id (*)(id, SEL, id))objc_msgSend)(F, make, @"colorSaturate");
                 // 2.1.13 (owner: «материал стекла как у эталон, 1 в 1»): its live glass blurs only lightly (≈3 dp), the
                 // colours as they are; the edge band bends what is under it (CLDBarRefraction).
-                [blur setValue:@4 forKey:@"inputRadius"];
+                // 2.1.37: under Apple's glass (iOS 26+) the blur is a frosted one, as Telegram's glass bar
+                [blur setValue:@(CLDTheme.hasNativeGlass ? 10 : 4) forKey:@"inputRadius"];
                 [blur setValue:@YES forKey:@"inputNormalizeEdges"];
                 [sat setValue:@1.0 forKey:@"inputAmount"];
                 if (blur && sat) {
@@ -1079,17 +1080,20 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
             // 2.1.36 (owner: «ликвид глас ужасен, сделай, чтобы невозможно было отличить от маргиТ»): the reference draws
             // Telegram's glass shader, which copies Apple's liquid glass; on iOS 26+ the bar IS Apple's glass (no home-made
             // live blur, no drawn rim). Older iOS keeps the 2.1.12 path.
-            _liveBG = CLDTheme.hasNativeGlass ? nil : [[CLDLiveBlur alloc] initWithFrame:CGRectZero];
+            // 2.1.37 (owner: «формы норм, но это просто чёрная штука, а должно быть размытие, стекло, рассеивание»): Apple's
+            // glass alone over a dark video showed almost nothing of it. As Telegram's glass bar (blur3): what is under the
+            // bar blurred live, a tint over it, and the glass itself (Apple's, clear: its lensing and lit rim) on top.
+            _liveBG = [[CLDLiveBlur alloc] initWithFrame:CGRectZero];
             _liveBG.clipsToBounds = YES;
             _liveBG.layer.cornerCurve = kCACornerCurveContinuous;
             _liveTint = [UIView new];
             _liveTint.userInteractionEnabled = NO;
             _liveTint.layer.cornerCurve = kCACornerCurveContinuous;
-            if (!_liveBG.live) {
-                // No live blur on this iOS: the system's clear glass / thinnest material, as before. 2.1.36: Apple's
-                // regular glass (the reference's bar is a frosted, tinted glass, not a clear one).
-                _liveBG = nil;
-                _glassBG = [[UIVisualEffectView alloc] initWithEffect:[CLDTheme glassEffectTint:nil clear:!CLDTheme.hasNativeGlass interactive:NO]];
+            if (!_liveBG.live || CLDTheme.hasNativeGlass) {
+                // No live blur on this iOS: the system's clear glass / thinnest material, as before. 2.1.37: on iOS 26+
+                // Apple's clear glass lies OVER the live blur (both kept).
+                if (!_liveBG.live) _liveBG = nil;
+                _glassBG = [[UIVisualEffectView alloc] initWithEffect:[CLDTheme glassEffectTint:nil clear:YES interactive:NO]];
                 _glassBG.userInteractionEnabled = NO;
                 _glassBG.clipsToBounds = YES;
                 _glassBG.layer.cornerCurve = kCACornerCurveContinuous;
@@ -1102,8 +1106,9 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
         if (!_edge && !CLDTheme.hasNativeGlass) _edge = [[CLDBarEdge alloc] initWithFrame:CGRectZero];
         if (bg.superview != self) [self insertSubview:bg atIndex:0];
         if (_liveTint.superview != self) [self insertSubview:_liveTint aboveSubview:bg];
+        if (_liveBG && _glassBG && _glassBG.superview != self) [self insertSubview:_glassBG aboveSubview:_liveTint];
         if (_edge && _edge.superview != self) [self insertSubview:_edge aboveSubview:_liveTint];
-        if (_selPill.superview != self) [self insertSubview:_selPill aboveSubview:_edge ?: _liveTint];
+        if (_selPill.superview != self) [self insertSubview:_selPill aboveSubview:_edge ?: (_liveBG && _glassBG ? (UIView *)_glassBG : _liveTint)];
     } else {
         [self endDrop];
         [_liveBG removeFromSuperview];
@@ -1139,6 +1144,7 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
         v.frame = b;
         v.layer.cornerRadius = self.layer.cornerRadius;
     }
+    if (_liveBG && _glassBG) { _glassBG.frame = b; _glassBG.layer.cornerRadius = self.layer.cornerRadius; }
     _edge.frame = b;
     [_edge updateForBar:self page:CLDTabController(self.tabBar).selectedViewController.view];
     if (_dropLink) return;   // in motion: the drop's own tick places it
@@ -1644,7 +1650,9 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
             if (_glassBG && !CLDTheme.hasNativeGlass)
                 _glassBG.effect = [UIBlurEffect effectWithStyle:light ? UIBlurEffectStyleSystemUltraThinMaterialLight : UIBlurEffectStyleSystemUltraThinMaterialDark];
             // 2.1.12 (the reference's look): a faint tint over the live blur, the resting drop a little lighter (darker on light).
-            _liveTint.backgroundColor = CLDTheme.hasNativeGlass ? UIColor.clearColor : light ? [UIColor colorWithWhite:0.93 alpha:0.18] : [UIColor colorWithWhite:0.07 alpha:0.18];
+            // 2.1.37: Telegram tints its glass with the page's colour; lighter here, so the blur under it shows
+            _liveTint.backgroundColor = CLDTheme.hasNativeGlass ? (light ? [UIColor colorWithWhite:0.95 alpha:0.38] : [UIColor colorWithWhite:0.08 alpha:0.30])
+                                                                : light ? [UIColor colorWithWhite:0.93 alpha:0.18] : [UIColor colorWithWhite:0.07 alpha:0.18];
             _selPill.backgroundColor = light ? [UIColor colorWithWhite:0 alpha:20.0 / 255] : [UIColor colorWithWhite:1 alpha:34.0 / 255];
         }
         self.backgroundColor = UIColor.clearColor;

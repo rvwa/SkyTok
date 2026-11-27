@@ -135,10 +135,32 @@ static double CLDFractionOf(UISlider *s) {
 }
 
 // Everything the slider draws itself (tracks and TikTok's thumb): touches still go to the slider.
+// 2.1.37 (owner: «иногда странная синяя полоска появляется поверх волны для перемотки»): on iOS 26+ the slider's own
+// fill is not always inside a «VisualElement» view any more, and it showed through (in the accent's blue). Everything the
+// slider has besides the wave is hidden, and its track colours are clear.
+static const void *kSeekWaveKey2 = &kSeekWaveKey2;
 static void CLDHideTracks(UIView *bar, BOOL hide) {
+    __unsafe_unretained UIView *wave = objc_getAssociatedObject(bar, kSeekWaveKey2);   // compared, never messaged
     for (UIView *v in bar.subviews) {
-        if (![NSStringFromClass(v.class) containsString:@"VisualElement"]) continue;
-        for (UIView *t in v.subviews) t.alpha = hide ? 0 : 1;
+        if (v == wave) continue;
+        if ([NSStringFromClass(v.class) containsString:@"VisualElement"]) for (UIView *t in v.subviews) t.alpha = hide ? 0 : 1;
+        else v.alpha = hide ? 0 : 1;
+    }
+    if (![bar isKindOfClass:UISlider.class]) return;
+    UISlider *s = (UISlider *)bar;
+    static const void *kTrackColorsKey = &kTrackColorsKey;   // TikTok's own track colours, back when the wave goes
+    if (hide) {
+        if (!objc_getAssociatedObject(s, kTrackColorsKey))
+            objc_setAssociatedObject(s, kTrackColorsKey, @[s.minimumTrackTintColor ?: (id)NSNull.null, s.maximumTrackTintColor ?: (id)NSNull.null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (![s.minimumTrackTintColor isEqual:UIColor.clearColor]) s.minimumTrackTintColor = UIColor.clearColor;
+        if (![s.maximumTrackTintColor isEqual:UIColor.clearColor]) s.maximumTrackTintColor = UIColor.clearColor;
+    } else {
+        NSArray *was = objc_getAssociatedObject(s, kTrackColorsKey);
+        if (was.count == 2) {
+            s.minimumTrackTintColor = was[0] == NSNull.null ? nil : was[0];
+            s.maximumTrackTintColor = was[1] == NSNull.null ? nil : was[1];
+            objc_setAssociatedObject(s, kTrackColorsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
     }
 }
 
@@ -161,6 +183,7 @@ static void CLDSeekWaveUpdate(UISlider *bar) {
         if (w) {
             [w removeFromSuperview];
             objc_setAssociatedObject(bar, kSeekWaveKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(bar, kSeekWaveKey2, nil, OBJC_ASSOCIATION_ASSIGN);
             CLDHideTracks(bar, NO);
         }
         return;
@@ -173,6 +196,7 @@ static void CLDSeekWaveUpdate(UISlider *bar) {
         [gWaveBars addObject:bar];
     }
     if (w.superview != bar) [bar insertSubview:w atIndex:0];
+    objc_setAssociatedObject(bar, kSeekWaveKey2, w, OBJC_ASSOCIATION_ASSIGN);
     // Taller than the 2 pt bar so the wave has room; centred on it.
     CGRect b = bar.bounds;
     CGFloat h = MAX(13, b.size.height + 9);

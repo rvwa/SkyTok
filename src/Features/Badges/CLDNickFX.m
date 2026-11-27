@@ -45,14 +45,18 @@ static NSString *CLDLabelText(UIView *l) {
 
 // 2.1.23 (owner: «градиенты часто не переливаются»): a label that had not drawn its text yet gave an empty mask, and after
 // two such tries the flow stayed invisible for good. A mask counts only when it has letters in it (a 32×8 look is enough).
+// 2.1.37 (owner: «ники в списке чатов иногда просто полоской градиента становятся»): a label with a background of its own
+// gave a mask that was solid all over, and the band showed as a plain strip. A mask is letters only: some ink, and not
+// most of the label filled.
 static BOOL CLDHasInk(CGImageRef img) {
     uint8_t px[32 * 8] = {0};
     CGContextRef c = CGBitmapContextCreate(px, 32, 8, 8, 32, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
     if (!c) return YES;
     CGContextDrawImage(c, CGRectMake(0, 0, 32, 8), img);
     CGContextRelease(c);
-    for (int i = 0; i < 32 * 8; i++) if (px[i] > 24) return YES;
-    return NO;
+    int ink = 0, solid = 0;
+    for (int i = 0; i < 32 * 8; i++) { if (px[i] > 24) ink++; if (px[i] > 230) solid++; }
+    return ink > 0 && solid < 32 * 8 * 0.8;
 }
 
 // The mask: the label as drawn right now (letters opaque, the rest clear), without the band itself.
@@ -61,11 +65,17 @@ static BOOL CLDSheenMask(UIView *label, CALayer *box) {
     if (sz.width < 4 || sz.height < 4 || sz.width * sz.height > 600 * 80) return NO;
     BOOL wasHidden = box.hidden;
     box.hidden = YES;
+    // the letters only: the label's own fill is off while it is drawn
+    CGColorRef fill = label.layer.backgroundColor;
+    if (fill) CGColorRetain(fill);
+    label.layer.backgroundColor = NULL;
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
     fmt.opaque = NO;
     UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *c) {
         [label.layer renderInContext:c.CGContext];
     }];
+    label.layer.backgroundColor = fill;
+    if (fill) CGColorRelease(fill);
     box.hidden = wasHidden;
     if (!img.CGImage || !CLDHasInk(img.CGImage)) return NO;   // 2.1.23: not drawn yet — tried again next pass
     CALayer *m = box.mask ?: [CALayer layer];
@@ -96,6 +106,7 @@ static void CLDSheenPass(UIView *label) {
         objc_setAssociatedObject(label, kSheenTextKey, key, OBJC_ASSOCIATION_COPY_NONATOMIC);
         objc_setAssociatedObject(label, kSheenTriesKey, @(tries + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    if (!box.mask) { [CATransaction commit]; return; }   // never a band without its letters
     CAGradientLayer *band = (CAGradientLayer *)box.sublayers.firstObject;
     CGFloat W = MAX(box.bounds.size.width, 8), H = box.bounds.size.height;
     CGFloat period = MAX(40, W * 0.9);   // one colour cycle a little shorter than the nickname

@@ -330,7 +330,27 @@ static void CLDLayoutChips(UIView *bar) {
         if (t && !font) font = t.font;
         if (box && !radius) radius = box.layer.cornerRadius;
     }
-    if (!gOpenFolder && theirs.count >= 2) {
+    // 2.1.37 (owner: «папки чатов выделены цветом, как будто я в них нахожусь, хотя я в другой вкладке»): the looks were told
+    // apart by the one chip whose words differ in colour; with two chips (or two colours) that guess took TikTok's chosen
+    // chip for a plain one, and the folders wore the chosen look. TikTok's own selected cell decides now; the colour guess
+    // is only the fallback when no cell says it is selected.
+    UICollectionViewCell *selCell = nil;
+    for (UICollectionViewCell *cell in theirs) if (cell.isSelected) { selCell = cell; break; }
+    if (!selCell) {
+        NSIndexPath *ip = cv.indexPathsForSelectedItems.firstObject;
+        UICollectionViewCell *c = ip ? [cv cellForItemAtIndexPath:ip] : nil;
+        if ([theirs containsObject:c]) selCell = c;
+    }
+    if (!gOpenFolder && selCell && theirs.count >= 2) {
+        for (UICollectionViewCell *cell in theirs) {
+            UILabel *t = nil; UIView *box = CLDChipBox(cell, &t);
+            NSArray *saved = objc_getAssociatedObject(cell, kPaintSavedKey);
+            UIColor *bg = saved ? (saved[0] == NSNull.null ? nil : saved[0]) : box.backgroundColor;
+            UIColor *fg = saved ? (saved[1] == NSNull.null ? nil : saved[1]) : t.textColor;
+            if (cell == selCell) { chosenLook.bg = bg; chosenLook.fg = fg; }
+            else { plainLook.bg = bg; plainLook.fg = fg; }
+        }
+    } else if (!gOpenFolder && theirs.count >= 2) {
         NSInteger odd = -1, oddCount = 0;
         for (NSUInteger i = 0; i < inks.count; i++) {
             NSUInteger same = 0;
