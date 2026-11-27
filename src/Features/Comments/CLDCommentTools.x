@@ -489,9 +489,7 @@ static NSArray<UIImage *> *CLDFramesNear(UIView *v, NSArray<NSNumber *> **delays
 // The source the picture view loaded (BDWebImage), downloaded again at full size;
 // the on-screen bitmap is the fallback.
 - (void)saveFrom:(UIImageView *)iv {
-    NSURL *url = nil;
-    SEL s = sel_registerName("bd_imageURL");
-    if ([iv respondsToSelector:s]) url = ((id (*)(id, SEL))objc_msgSend)(iv, s);
+    NSURL *url = CLDImageURLOf(iv);   // 2.1.38
     UIImage *shown = iv.image;
     if (![url isKindOfClass:NSURL.class]) { [self saveImage:shown]; return; }
     [[NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {

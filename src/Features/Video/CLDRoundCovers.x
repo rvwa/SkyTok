@@ -10,6 +10,7 @@
 // count, gradient) are clipped with it.
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import "CLDSafeKV.h"
 #import <objc/message.h>
 #import "CLDSettings.h"
 #import "CLDLogger.h"
@@ -29,10 +30,9 @@ static void CLDReadCoverSettings(void) {
 
 // 1 a post cover, 0 something else, -1 URL not set yet.
 static int CLDCoverURL(UIImageView *iv) {
-    SEL sel = sel_registerName("bd_imageURL");
-    if (![iv respondsToSelector:sel]) return 0;
-    id url = ((id (*)(id, SEL))objc_msgSend)(iv, sel);
-    if (![url isKindOfClass:NSURL.class]) return -1;
+    if (![iv respondsToSelector:sel_registerName("bd_imageURL")]) return 0;
+    NSURL *url = CLDImageURLOf(iv);   // 2.1.38
+    if (!url) return -1;
     NSString *p = ((NSURL *)url).path.lowercaseString;
     if ([p containsString:@"-avt-"] || [p containsString:@"/avatar"]) return 0;
     return [p containsString:@"-p-"] || [p containsString:@"photomode"] || [p containsString:@"cropcenter"] ||

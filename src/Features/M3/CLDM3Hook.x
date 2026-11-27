@@ -593,7 +593,7 @@ static Class gLensPortalCls;
                 // 2.1.13 (owner: «материал стекла как у эталон, 1 в 1»): its live glass blurs only lightly (≈3 dp), the
                 // colours as they are; the edge band bends what is under it (CLDBarRefraction).
                 // 2.1.37: under Apple's glass (iOS 26+) the blur is a frosted one, as Telegram's glass bar
-                [blur setValue:@(CLDTheme.hasNativeGlass ? 10 : 4) forKey:@"inputRadius"];
+                [blur setValue:@4 forKey:@"inputRadius"];   // 2.1.38: the reference's light blur (≈3 dp) again
                 [blur setValue:@YES forKey:@"inputNormalizeEdges"];
                 [sat setValue:@1.0 forKey:@"inputAmount"];
                 if (blur && sat) {
@@ -999,6 +999,7 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     UILongPressGestureRecognizer *_press;
     CGFloat _mx, _mHold;               // where the drop is along the bar (NAN = not placed yet), how far it is a lens (0…1)
     BOOL _mDragging, _mMoved;
+    BOOL _mHopping;                    // 2.1.38: travelling to a newly opened tab (the drop flows over, half a lens)
     CGFloat _mDragX, _mDownX;
     __weak CLDM3Item *_mFrom;
     CFTimeInterval _mTickAt, _mTouchedAt;
@@ -1089,10 +1090,13 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
             _liveTint = [UIView new];
             _liveTint.userInteractionEnabled = NO;
             _liveTint.layer.cornerCurve = kCACornerCurveContinuous;
-            if (!_liveBG.live || CLDTheme.hasNativeGlass) {
-                // No live blur on this iOS: the system's clear glass / thinnest material, as before. 2.1.37: on iOS 26+
-                // Apple's clear glass lies OVER the live blur (both kept).
-                if (!_liveBG.live) _liveBG = nil;
+            // 2.1.38 (owner: «сделай, чтобы понижение прозрачности на него не влияло; более прозрачным, прям как у маргиТ»):
+            // iOS turns every system material (Apple's glass included) opaque with «Понижение прозрачности» — that was the
+            // black bar. The bar is the mod's own glass again for everyone, with the reference's numbers (UiStyle LIQUID:
+            // a light blur, the surface's colour at 0x2E, the bevel and lit rim of CLDBarEdge); the system's material only
+            // where no live blur exists.
+            if (!_liveBG.live) {
+                _liveBG = nil;
                 _glassBG = [[UIVisualEffectView alloc] initWithEffect:[CLDTheme glassEffectTint:nil clear:YES interactive:NO]];
                 _glassBG.userInteractionEnabled = NO;
                 _glassBG.clipsToBounds = YES;
@@ -1103,7 +1107,7 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
             _selPill.layer.cornerCurve = kCACornerCurveContinuous;
         }
         UIView *bg = _liveBG ?: _glassBG;
-        if (!_edge && !CLDTheme.hasNativeGlass) _edge = [[CLDBarEdge alloc] initWithFrame:CGRectZero];
+        if (!_edge) _edge = [[CLDBarEdge alloc] initWithFrame:CGRectZero];
         if (bg.superview != self) [self insertSubview:bg atIndex:0];
         if (_liveTint.superview != self) [self insertSubview:_liveTint aboveSubview:bg];
         if (_liveBG && _glassBG && _glassBG.superview != self) [self insertSubview:_glassBG aboveSubview:_liveTint];
@@ -1151,6 +1155,12 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     CLDM3Item *sel = [self selectedItem];
     _selPill.hidden = sel == nil;
     if (!sel) return;
+    // 2.1.38: a drop resting elsewhere travels to the open tab (it used to jump there when TikTok switched the tab itself)
+    if (!isnan(_mx) && fabs(_mx - CGRectGetMidX(sel.frame)) > 1 && self.window && !self.hidden) {
+        if (fabs(_mx - CGRectGetMidX(sel.frame)) > [self slotWidth] * 0.5) _mHopping = YES;
+        [self kickDrop];
+        return;
+    }
     _mx = CGRectGetMidX(sel.frame);
     [self placeRestDrop];
     [self paintGlyphs];
@@ -1260,7 +1270,7 @@ __attribute__((unused)) static const CGFloat kRestBend = 0.5;   // 2.1.15–2.1.
 // rest is the flat pill (white 13 % on a dark bar, black 8 % on a light one); the glass lens exists only while the drop
 // is held, grows out of it and bends as hard as it is held (0.12 × hold). This takes back the 2.1.15 glass drop at rest.
 - (void)placeLens {
-    if (CLDTheme.hasNativeGlass) { [self placeAppleLens]; return; }
+    _appleLens.hidden = YES;   // 2.1.38: Apple's glass is not used for the drop (opaque with «Понижение прозрачности»)
     if (CLDBarDesign() != 1 || isnan(_mx) || !self.window || !self.superview || ![self selectedItem] || _mHold < 0.01) { _barLens.hidden = YES; return; }
     if (!_barLens) _barLens = [[CLDBarLens alloc] initWithFrame:CGRectZero];
     CGRect r = CGRectInset([self restRectAt:_mx], -kLensWider * _mHold, -kLensTaller * _mHold);
@@ -1272,7 +1282,7 @@ __attribute__((unused)) static const CGFloat kRestBend = 0.5;   // 2.1.15–2.1.
     _barLens.fade = self.hidden ? 0 : self.alpha;
     [_barLens showBar:self rect:r magnify:1 + kLensMagnify * _mHold strength:_mHold];
 }
-- (UIView *)lensView { return CLDTheme.hasNativeGlass ? _appleLens : _barLens; }
+- (UIView *)lensView { return _barLens; }
 - (void)setHidden:(BOOL)hidden {
     [super setHidden:hidden];
     if (hidden) { _barLens.hidden = YES; _appleLens.hidden = YES; } else [self placeLens];
@@ -1346,10 +1356,13 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
     if (isnan(_mx)) _mx = goal;
     if (isnan(goal)) { [self endDrop]; return; }
     _mx += (goal - _mx) * (1 - exp(-dt / (_mDragging ? kDropFollow : kDropSlide)));
-    CGFloat want = _mDragging ? 1 : 0;
+    // 2.1.38 (owner: «анимация перехода между вкладками: капля перелазить должна, в маргиТ / ТГ это есть»): on its way to
+    // a tab opened with a tap the drop rises into a part of the lens and settles back as it arrives.
+    BOOL travelling = _mHopping && !_mDragging && fabs(goal - _mx) > [self slotWidth] * 0.18;
+    CGFloat want = _mDragging ? 1 : travelling ? 0.45 : 0;
     _mHold += (want - _mHold) * (1 - exp(-dt / kDropGrow));
     BOOL moving = fabs(goal - _mx) > 0.5 || fabs(want - _mHold) > 0.01;
-    if (!moving) { _mx = goal; _mHold = want; }
+    if (!moving) { _mx = goal; _mHold = want; _mHopping = NO; }
     [self placeRestDrop];   // and the glass drop over it
     [self paintGlyphs];
     if (!moving && !_mDragging) { [_dropLink invalidate]; _dropLink = nil; }
@@ -1651,8 +1664,8 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
                 _glassBG.effect = [UIBlurEffect effectWithStyle:light ? UIBlurEffectStyleSystemUltraThinMaterialLight : UIBlurEffectStyleSystemUltraThinMaterialDark];
             // 2.1.12 (the reference's look): a faint tint over the live blur, the resting drop a little lighter (darker on light).
             // 2.1.37: Telegram tints its glass with the page's colour; lighter here, so the blur under it shows
-            _liveTint.backgroundColor = CLDTheme.hasNativeGlass ? (light ? [UIColor colorWithWhite:0.95 alpha:0.38] : [UIColor colorWithWhite:0.08 alpha:0.30])
-                                                                : light ? [UIColor colorWithWhite:0.93 alpha:0.18] : [UIColor colorWithWhite:0.07 alpha:0.18];
+            // 2.1.38: the reference's tint — the surface's colour (the page mixed 7 % toward the ink) at 0x2E (18 %)
+            _liveTint.backgroundColor = light ? [UIColor colorWithWhite:0.93 alpha:46.0 / 255] : [UIColor colorWithWhite:0.12 alpha:46.0 / 255];
             _selPill.backgroundColor = light ? [UIColor colorWithWhite:0 alpha:20.0 / 255] : [UIColor colorWithWhite:1 alpha:34.0 / 255];
         }
         self.backgroundColor = UIColor.clearColor;
@@ -1785,6 +1798,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         // Liquid Glass (2.1.12): the tabs keep their places; the drop slides over to the open tab.
         [self layoutItems];
         [self showSelection];
+        if (!_mDragging && !_fromDrop) _mHopping = YES;
         [self kickDrop];
         return;
     }
@@ -1832,6 +1846,16 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
 
 // Liquid Glass (2.1.6, video 1): equal slots, each an icon with its title under it; «+» a key in the middle.
 - (void)layoutGlassItems {
+    // 2.1.38 (owner: «при переходе между вкладками текст и картинки на таббаре трясутся»): TikTok lays its bar out inside
+    // its own tab-switch animation, and our frames went along with it, sliding from where they were. Laid out flat.
+    [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [self layoutGlassItemsNow];
+        [CATransaction commit];
+    }];
+}
+- (void)layoutGlassItemsNow {
     CGRect b = self.bounds;
     self.layer.cornerRadius = b.size.height / 2.0;
     NSInteger plusMode = CLDPlusMode();

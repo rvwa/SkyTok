@@ -113,10 +113,9 @@ static BOOL CLDInBanner(UIView *v) {
 
 // 1 an avatar picture (TikTok avatar CDN), 0 something else, -1 not loaded yet.
 static int CLDURLIsAvatar(UIImageView *iv) {
-    SEL sel = sel_registerName("bd_imageURL");
-    if (![iv respondsToSelector:sel]) return 0;
-    id url = ((id (*)(id, SEL))objc_msgSend)(iv, sel);
-    if (![url isKindOfClass:NSURL.class]) return -1;
+    if (![iv respondsToSelector:sel_registerName("bd_imageURL")]) return 0;
+    NSURL *url = CLDImageURLOf(iv);   // 2.1.38: never retains what is not a live object
+    if (!url) return -1;
     NSString *path = ((NSURL *)url).path.lowercaseString;
     return [path containsString:@"-avt-"] || [path containsString:@"/avatar"];
 }
@@ -1036,10 +1035,9 @@ static NSString *CLDUIDString(id u) {
     return nil;
 }
 static NSString *CLDAvatarFile(UIImageView *iv) {
-    SEL sel = sel_registerName("bd_imageURL");
-    if (![iv isKindOfClass:UIImageView.class] || ![iv respondsToSelector:sel]) return nil;
-    id url = ((id (*)(id, SEL))objc_msgSend)(iv, sel);
-    NSString *f = [url isKindOfClass:NSURL.class] ? ((NSURL *)url).path.lastPathComponent : nil;
+    if (![iv isKindOfClass:UIImageView.class]) return nil;
+    NSURL *url = CLDImageURLOf(iv);   // 2.1.38
+    NSString *f = url ? url.path.lastPathComponent : nil;
     NSRange q = [f rangeOfString:@"~"];   // «…~tplv-…»: the same picture at any size
     if (q.location != NSNotFound) f = [f substringToIndex:q.location];
     return f.length > 6 ? f : nil;

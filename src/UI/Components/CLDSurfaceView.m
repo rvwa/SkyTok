@@ -64,9 +64,9 @@
     self.layer.cornerRadius = [self shownRadius];
     self.layer.cornerCurve = kCACornerCurveContinuous;
     if (d != CLDDesignGlass) [self dropGlass];
-    // 2.1.36 (owner: «ликвид глас ужасен, как у маргиТ»): on iOS 26+ the menu's cards are Apple's real glass too (the
-    // reference's cards are glass over what lies under them); the drawn veil below stays for older iOS.
-    if (d == CLDDesignGlass && _light && !CLDTheme.hasNativeGlass) {
+    // 2.1.38 (owner: «понижение прозрачности не должно влиять»): iOS makes Apple's glass opaque with «Понижение
+    // прозрачности», so the menu's cards are the drawn veil again (2.1.36 used Apple's glass on iOS 26+).
+    if (d == CLDDesignGlass && _light) {
         // 2.1.9 (owner: «очень хорошо оптимизируй жидкое стекло»): a card in a long list (the menu's sections) is
         // frosted glass drawn without sampling what is under it — a light veil, a sheen from the top left and the bright
         // rim. Over the menu's calm background it looks the same and costs nothing per frame; with real glass every
