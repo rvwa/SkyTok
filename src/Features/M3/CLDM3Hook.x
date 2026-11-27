@@ -1004,6 +1004,7 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     UIColor *_quietC, *_litC;         // the tabs' glyphs: away from the drop, and on it
     UIView *_selPill;                  // Liquid Glass: the resting selection (a soft grey pill, no accent)
     CLDGlassDrop *_drop;               // Liquid Glass: the held selection
+    UIVisualEffectView *_appleLens;    // 2.1.36: the held drop as Apple's glass (iOS 26+)
     CADisplayLink *_dropLink;
     CLDSpring _dx, _da, _st;           // the drop's x, its size (pill → drop) and its stretch
     CLDSpring _dl;                     // 2.1.10: how much of a lens it is (0 pill … 1 held)
@@ -1075,16 +1076,20 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     _styleBuilt = d;
     if (d == 1) {
         if (!_selPill) {
-            _liveBG = [[CLDLiveBlur alloc] initWithFrame:CGRectZero];
+            // 2.1.36 (owner: «ликвид глас ужасен, сделай, чтобы невозможно было отличить от маргиТ»): the reference draws
+            // Telegram's glass shader, which copies Apple's liquid glass; on iOS 26+ the bar IS Apple's glass (no home-made
+            // live blur, no drawn rim). Older iOS keeps the 2.1.12 path.
+            _liveBG = CLDTheme.hasNativeGlass ? nil : [[CLDLiveBlur alloc] initWithFrame:CGRectZero];
             _liveBG.clipsToBounds = YES;
             _liveBG.layer.cornerCurve = kCACornerCurveContinuous;
             _liveTint = [UIView new];
             _liveTint.userInteractionEnabled = NO;
             _liveTint.layer.cornerCurve = kCACornerCurveContinuous;
             if (!_liveBG.live) {
-                // No live blur on this iOS: the system's clear glass / thinnest material, as before.
+                // No live blur on this iOS: the system's clear glass / thinnest material, as before. 2.1.36: Apple's
+                // regular glass (the reference's bar is a frosted, tinted glass, not a clear one).
                 _liveBG = nil;
-                _glassBG = [[UIVisualEffectView alloc] initWithEffect:[CLDTheme glassEffectTint:nil clear:YES interactive:NO]];
+                _glassBG = [[UIVisualEffectView alloc] initWithEffect:[CLDTheme glassEffectTint:nil clear:!CLDTheme.hasNativeGlass interactive:NO]];
                 _glassBG.userInteractionEnabled = NO;
                 _glassBG.clipsToBounds = YES;
                 _glassBG.layer.cornerCurve = kCACornerCurveContinuous;
@@ -1094,11 +1099,11 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
             _selPill.layer.cornerCurve = kCACornerCurveContinuous;
         }
         UIView *bg = _liveBG ?: _glassBG;
-        if (!_edge) _edge = [[CLDBarEdge alloc] initWithFrame:CGRectZero];
+        if (!_edge && !CLDTheme.hasNativeGlass) _edge = [[CLDBarEdge alloc] initWithFrame:CGRectZero];
         if (bg.superview != self) [self insertSubview:bg atIndex:0];
         if (_liveTint.superview != self) [self insertSubview:_liveTint aboveSubview:bg];
-        if (_edge.superview != self) [self insertSubview:_edge aboveSubview:_liveTint];
-        if (_selPill.superview != self) [self insertSubview:_selPill aboveSubview:_edge];
+        if (_edge && _edge.superview != self) [self insertSubview:_edge aboveSubview:_liveTint];
+        if (_selPill.superview != self) [self insertSubview:_selPill aboveSubview:_edge ?: _liveTint];
     } else {
         [self endDrop];
         [_liveBG removeFromSuperview];
@@ -1208,11 +1213,48 @@ __attribute__((unused)) static const CGFloat kRestBend = 0.5;   // 2.1.15–2.1.
     [CATransaction commit];
     [self placeLens];
 }
+// 2.1.36: on iOS 26+ the held drop is Apple's clear, interactive glass — the reference's lens (Telegram's shader) is a copy
+// of it. Its size and timing are the reference's (rest → held: 12 / 16 pt wider / taller each side, as far as it is held,
+// the lens 6 % larger), it lies over the tabs and refracts them, and it fades in as it grows out of the resting drop.
+- (void)placeAppleLens {
+    BOOL show = CLDBarDesign() == 1 && !isnan(_mx) && self.window && self.superview && [self selectedItem] && _mHold > 0.01 && !self.hidden && self.alpha > 0.01;
+    if (!show) { _appleLens.hidden = YES; return; }
+    if (!_appleLens) {
+        _appleLens = [[UIVisualEffectView alloc] initWithEffect:[CLDTheme glassEffectTint:nil clear:YES interactive:YES]];
+        _appleLens.userInteractionEnabled = NO;
+        _appleLens.clipsToBounds = YES;
+        _appleLens.layer.cornerCurve = kCACornerCurveContinuous;
+        _appleLens.layer.shadowColor = UIColor.blackColor.CGColor;
+        _appleLens.layer.shadowOpacity = 0.18;
+        _appleLens.layer.shadowRadius = 10;
+        _appleLens.layer.shadowOffset = CGSizeMake(0, 3);
+    }
+    if (_appleLens.superview != self) [self addSubview:_appleLens];
+    [self bringSubviewToFront:_appleLens];
+    for (UIView *up = self.superview; up && up != self.window; up = up.superview) {   // it rises above the bar
+        if (up.clipsToBounds) up.clipsToBounds = NO;
+        if (up == self.tabBar) break;
+    }
+    CGRect rest = [self restRectAt:_mx];
+    CGRect r = CGRectInset(rest, -kLensWider * _mHold, -kLensTaller * _mHold);
+    CGFloat m = 1 + kLensMagnify * _mHold;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _appleLens.hidden = NO;
+    _appleLens.bounds = CGRectMake(0, 0, r.size.width, r.size.height);
+    _appleLens.center = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+    _appleLens.transform = CGAffineTransformMakeScale(m, m);
+    _appleLens.layer.cornerRadius = r.size.height / 2;
+    _appleLens.alpha = MIN(1, _mHold * 1.6);
+    [CATransaction commit];
+}
+
 // The glass drop over the open tab (CLDBarLens): grown and bent harder as far as it is held.
 // 2.1.21 (owner: «полностью замени на прямой порт… максимально точный перенос 1:1»): as in the reference, the drop at
 // rest is the flat pill (white 13 % on a dark bar, black 8 % on a light one); the glass lens exists only while the drop
 // is held, grows out of it and bends as hard as it is held (0.12 × hold). This takes back the 2.1.15 glass drop at rest.
 - (void)placeLens {
+    if (CLDTheme.hasNativeGlass) { [self placeAppleLens]; return; }
     if (CLDBarDesign() != 1 || isnan(_mx) || !self.window || !self.superview || ![self selectedItem] || _mHold < 0.01) { _barLens.hidden = YES; return; }
     if (!_barLens) _barLens = [[CLDBarLens alloc] initWithFrame:CGRectZero];
     CGRect r = CGRectInset([self restRectAt:_mx], -kLensWider * _mHold, -kLensTaller * _mHold);
@@ -1224,24 +1266,26 @@ __attribute__((unused)) static const CGFloat kRestBend = 0.5;   // 2.1.15–2.1.
     _barLens.fade = self.hidden ? 0 : self.alpha;
     [_barLens showBar:self rect:r magnify:1 + kLensMagnify * _mHold strength:_mHold];
 }
-- (UIView *)lensView { return _barLens; }
+- (UIView *)lensView { return CLDTheme.hasNativeGlass ? _appleLens : _barLens; }
 - (void)setHidden:(BOOL)hidden {
     [super setHidden:hidden];
-    if (hidden) _barLens.hidden = YES; else [self placeLens];
+    if (hidden) { _barLens.hidden = YES; _appleLens.hidden = YES; } else [self placeLens];
 }
 - (void)setAlpha:(CGFloat)alpha {
     [super setAlpha:alpha];
     // 2.1.16 (owner: «капля часто не отображается»): after the bar faded out and back in, the drop stayed hidden until the
     // next layout of the bar. It comes back with the bar's own alpha now.
     if (_barLens) { _barLens.fade = self.hidden ? 0 : alpha; if (alpha > 0.01) [self placeLens]; else _barLens.hidden = YES; }
+    if (_appleLens) { if (alpha > 0.01) [self placeLens]; else _appleLens.hidden = YES; }
 }
 - (void)removeFromSuperview {
     [_barLens removeFromSuperview];
+    [_appleLens removeFromSuperview];
     [super removeFromSuperview];
 }
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (!self.window) _barLens.hidden = YES; else [self placeLens];
+    if (!self.window) { _barLens.hidden = YES; _appleLens.hidden = YES; } else [self placeLens];
 }
 - (void)paintGlyphs {
     if (!_quietC || !_litC) return;
@@ -1280,7 +1324,7 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
     _dropLink = nil;
     _mDragging = NO;
     _mHold = 0;
-    if (CLDBarDesign() != 1) _barLens.hidden = YES;
+    if (CLDBarDesign() != 1) { _barLens.hidden = YES; _appleLens.hidden = YES; }
     [self styleLayout];
 }
 
@@ -1600,7 +1644,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
             if (_glassBG && !CLDTheme.hasNativeGlass)
                 _glassBG.effect = [UIBlurEffect effectWithStyle:light ? UIBlurEffectStyleSystemUltraThinMaterialLight : UIBlurEffectStyleSystemUltraThinMaterialDark];
             // 2.1.12 (the reference's look): a faint tint over the live blur, the resting drop a little lighter (darker on light).
-            _liveTint.backgroundColor = light ? [UIColor colorWithWhite:0.93 alpha:0.18] : [UIColor colorWithWhite:0.07 alpha:0.18];
+            _liveTint.backgroundColor = CLDTheme.hasNativeGlass ? UIColor.clearColor : light ? [UIColor colorWithWhite:0.93 alpha:0.18] : [UIColor colorWithWhite:0.07 alpha:0.18];
             _selPill.backgroundColor = light ? [UIColor colorWithWhite:0 alpha:20.0 / 255] : [UIColor colorWithWhite:1 alpha:34.0 / 255];
         }
         self.backgroundColor = UIColor.clearColor;
