@@ -198,38 +198,30 @@ final class PatcherModel: ObservableObject {
     /// A beta build chosen for the next patch (instead of the public release).
     @Published var betaPick: GHRelease?
     /// The token the owner just created: shown once.
-    @Published var createdToken: BetaAccess.Created?
+    /// Why a signed-in account has no beta when it can do something about it (verify in SkyTok).
+    @Published var betaHint: String?
 
     var visibleTabs: [Tab] { betaRole == nil ? [.patch, .signing, .settings] : [.patch, .signing, .settings, .beta] }
 
-    /// Checked on every launch: the tab appears only if the server accepts the token right now.
+    /// Checked on every launch and after signing in (owner: «каждый заход в патчер проверяет, есть ли у тебя саппорт»):
+    /// the beta appears only if the server accepts this account (or the owner's token) right now.
     func checkBeta() async {
-        guard let t = BetaAccess.token else { return dropBeta() }
+        guard let t = BetaAccess.credential else { return withAnimation(.spring()) { dropBeta() } }
         do {
             let (role, name) = try await BetaAccess.auth(t)
-            betaRole = role
-            betaName = name
+            withAnimation(.spring()) {
+                betaRole = role
+                betaName = name
+            }
+            betaError = nil
             await refreshBeta()
+        } catch let e as BetaError where e == .tokensOff && !t.hasPrefix("session:") {
+            // An old tester token on this phone: forget it and try the account.
+            BetaAccess.clearToken()
+            await checkBeta()
         } catch {
             handleBeta(error)
         }
-    }
-
-    func enterBeta(_ raw: String) async throws {
-        let t = raw.components(separatedBy: .whitespacesAndNewlines).joined().uppercased()
-        let (role, name) = try await BetaAccess.auth(t)
-        BetaAccess.saveToken(t)
-        withAnimation(.spring()) {
-            betaRole = role
-            betaName = name
-        }
-        Haptics.success()
-        await refreshBeta()
-    }
-
-    func leaveBeta() {
-        BetaAccess.clearToken()
-        withAnimation(.spring()) { dropBeta() }
     }
 
     private func dropBeta() {
@@ -238,11 +230,15 @@ final class PatcherModel: ObservableObject {
         betaReleases = []
         betaTokens = []
         betaPick = nil
-        createdToken = nil
     }
 
     /// A refused token is forgotten (and said so); a network error keeps it for the next launch.
     private func handleBeta(_ error: Error) {
+        if let e = error as? BetaError, e.noAccess {
+            withAnimation(.spring()) { dropBeta() }
+            betaHint = e == .verifyRequired ? e.localizedDescription : nil
+            return
+        }
         if let e = error as? BetaError, e.dropsToken {
             BetaAccess.clearToken()
             withAnimation(.spring()) { dropBeta() }
@@ -254,13 +250,12 @@ final class PatcherModel: ObservableObject {
     }
 
     func refreshBeta() async {
-        guard let t = BetaAccess.token, let role = betaRole else { return }
+        guard let t = BetaAccess.credential, let role = betaRole else { return }
         betaLoading = true
         defer { betaLoading = false }
         do {
             betaReleases = try await BetaAccess.releases(t)
             if role == .admin {
-                betaTokens = try await BetaAccess.tokens(t)
                 versionLog = (try? await BetaAccess.versionLog(t)) ?? versionLog
                 if let s = try? await BetaAccess.schedule(t) {
                     betaSchedule = s.schedule
@@ -309,7 +304,7 @@ final class PatcherModel: ObservableObject {
     }
 
     func scheduleRelease(_ r: GHRelease, at date: Date, edit: BetaAccess.PromoteEdit?) async {
-        guard let t = BetaAccess.token, promotingTag == nil else { return }
+        guard let t = BetaAccess.credential, promotingTag == nil else { return }
         promotingTag = r.tagName
         defer { promotingTag = nil }
         do {
@@ -323,7 +318,7 @@ final class PatcherModel: ObservableObject {
     }
 
     func cancelSchedule(_ e: BetaAccess.ScheduleEntry) async {
-        guard let t = BetaAccess.token else { return }
+        guard let t = BetaAccess.credential else { return }
         do {
             try await BetaAccess.cancelSchedule(id: e.id, t)
             Haptics.warning()
@@ -335,7 +330,7 @@ final class PatcherModel: ObservableObject {
     }
 
     func promote(_ r: GHRelease, edit: BetaAccess.PromoteEdit? = nil) async {
-        guard let t = BetaAccess.token, promotingTag == nil else { return }
+        guard let t = BetaAccess.credential, promotingTag == nil else { return }
         promotingTag = r.tagName
         defer { promotingTag = nil }
         do {
@@ -412,7 +407,7 @@ final class PatcherModel: ObservableObject {
     }
 
     func setRevoked(_ version: String, _ revoked: Bool) async {
-        guard let t = BetaAccess.token, versionBusy == nil else { return }
+        guard let t = BetaAccess.credential, versionBusy == nil else { return }
         versionBusy = version
         defer { versionBusy = nil }
         do {
@@ -420,30 +415,6 @@ final class PatcherModel: ObservableObject {
             revoked ? Haptics.warning() : Haptics.success()
             await refreshVersionStatus()
             versionLog = (try? await BetaAccess.versionLog(t)) ?? versionLog
-        } catch {
-            Haptics.error()
-            handleBeta(error)
-        }
-    }
-
-    func createToken(name: String) async {
-        guard let t = BetaAccess.token else { return }
-        do {
-            createdToken = try await BetaAccess.create(name: name, t)
-            Haptics.success()
-            betaTokens = try await BetaAccess.tokens(t)
-        } catch {
-            Haptics.error()
-            handleBeta(error)
-        }
-    }
-
-    func revokeToken(_ tok: BetaToken) async {
-        guard let t = BetaAccess.token else { return }
-        do {
-            try await BetaAccess.revoke(id: tok.id, t)
-            Haptics.warning()
-            betaTokens = try await BetaAccess.tokens(t)
         } catch {
             Haptics.error()
             handleBeta(error)
@@ -856,7 +827,7 @@ final class PatcherModel: ObservableObject {
     /// it and switches itself off once the token is revoked. The owner's own builds carry none.
     private func betaTicket(for release: GHRelease) -> String? {
         guard betaRole == .tester, let pkg = release.modPackage, BetaAccess.isBetaURL(pkg.browserDownloadUrl),
-              let token = BetaAccess.token else { return nil }
+              let token = BetaAccess.token, !token.hasPrefix("session:") else { return nil }
         return SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -1099,7 +1070,7 @@ final class PatcherModel: ObservableObject {
             phase = .downloadingMod(received: 0, total: asset.size)
             // Beta packages are behind the token, like the beta feed itself.
             var headers: [String: String] = [:]
-            if BetaAccess.isBetaURL(asset.browserDownloadUrl), let t = BetaAccess.token {
+            if BetaAccess.isBetaURL(asset.browserDownloadUrl), let t = BetaAccess.credential {
                 headers = await BetaAccess.signedHeaders(t, method: "GET", url: asset.browserDownloadUrl)
             }
             _ = try await Downloader().download(asset.browserDownloadUrl, to: zip, headers: headers) { got, total in

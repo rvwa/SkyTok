@@ -6,8 +6,6 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var model: PatcherModel
     @EnvironmentObject var account: AccountStore
-    @State private var versionTaps: [Date] = []
-    @State private var betaLogin = false
     @State private var sharingLog = false
     @State private var notify = UpdateNotifier.enabled
     @State private var used: Int64 = 0
@@ -94,17 +92,6 @@ struct SettingsView: View {
                         Spacer()
                     }
                     .settingsRowBackground(first: true, last: true)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        // Hidden door to the beta channel: 7 taps within 3 seconds.
-                        let now = Date()
-                        versionTaps = versionTaps.filter { now.timeIntervalSince($0) < 3 } + [now]
-                        if versionTaps.count >= 7 {
-                            versionTaps = []
-                            Haptics.success()
-                            betaLogin = true
-                        }
-                    }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -122,7 +109,6 @@ struct SettingsView: View {
         )
         .onAppear { used = model.downloadedSize() }
         .onChange(of: model.phase.kind) { _ in used = model.downloadedSize() }
-        .sheet(isPresented: $betaLogin) { BetaLoginSheet().environmentObject(model) }
         .sheet(isPresented: $sharingLog) { ShareSheet(items: [BuildLog.url]) }
         .confirmationDialog(T("Удалить скачанный TikTok и мод?"), isPresented: $confirmClear, titleVisibility: .visible) {
             Button(T("Очистить"), role: .destructive) {
@@ -293,6 +279,7 @@ struct LanguageView: View {
 /// signed in, the profile, Telegram and «Выйти».
 struct AccountView: View {
     @EnvironmentObject var account: AccountStore
+    @EnvironmentObject var model: PatcherModel
     @State private var confirmLogout = false
     @State private var confirmUnlink = false
 
@@ -330,6 +317,15 @@ struct AccountView: View {
             NickText(text: u.nick, style: u.style, size: 26)
             Text("@\(u.handle)").font(Font2.rounded(16)).foregroundColor(Palette.muted)
             if let b = u.style?.badges, !b.isEmpty { BadgeRow(badges: b, size: 26) }
+            // 1.3.4: the beta opens by itself for a supporter / developer / the owner (a verified account).
+            if model.betaRole != nil {
+                Label(T("Бета-доступ открыт"), systemImage: "flask.fill")
+                    .font(Font2.rounded(14, .semibold)).foregroundColor(Palette.success)
+            } else if let hint = model.betaHint {
+                Label(hint, systemImage: "checkmark.shield")
+                    .font(Font2.rounded(13)).foregroundColor(Palette.warning)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }
 
             VStack(alignment: .leading, spacing: 6) {
                 SettingsSection("Telegram")

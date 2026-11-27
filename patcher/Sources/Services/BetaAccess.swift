@@ -17,13 +17,23 @@ struct BetaToken: Decodable, Identifiable, Equatable {
     let revoked: Bool
 }
 
-enum BetaError: LocalizedError {
+enum BetaError: LocalizedError, Equatable {
     case badToken, revoked, otherDevice, forbidden, offline(String), server(String)
+    /// 1.3.4: the beta goes by the account now (supporter / developer / owner badge, verified in SkyTok).
+    case tokensOff, noSupport, verifyRequired, loginRequired
 
     /// The token itself is no good any more (not a network problem): forget it.
     var dropsToken: Bool {
         switch self {
-        case .badToken, .revoked, .otherDevice: return true
+        case .badToken, .revoked, .otherDevice, .tokensOff: return true
+        default: return false
+        }
+    }
+
+    /// The account simply has no beta (no badge, not verified, signed out): not an error to show.
+    var noAccess: Bool {
+        switch self {
+        case .noSupport, .verifyRequired, .loginRequired: return true
         default: return false
         }
     }
@@ -34,6 +44,10 @@ enum BetaError: LocalizedError {
         case .revoked: return T("Этот токен отозван.")
         case .otherDevice: return T("Этот токен уже привязан к другому устройству.")
         case .forbidden: return T("Это доступно только владельцу.")
+        case .tokensOff: return T("Токены беты больше не работают: бета открывается сама тем, у кого есть значок саппорта.")
+        case .noSupport: return T("Бета только для тех, у кого есть значок саппорта.")
+        case .verifyRequired: return T("Подтверди аккаунт в SkyTok, затем войди в патчер заново.")
+        case .loginRequired: return T("Войди в аккаунт ещё раз.")
         case .offline(let why): return T("Нет связи с сервером обновлений: %@", why)
         case .server(let code): return T("Сервер ответил: %@", code)
         }
@@ -47,6 +61,10 @@ enum BetaAccess {
     private static let service = "com.skytok.patcher.beta"
 
     static var token: String? { read("token").map { String(decoding: $0, as: UTF8.self) } }
+
+    /// 1.3.4 (owner 27.11: «убери токены беты, теперь она автоматически выдаётся всем, у кого есть саппорт»): what opens
+    /// the beta channel — the owner's own token if this phone still keeps it, else the Sky Patcher account session.
+    static var credential: String? { token ?? AccountAPI.session.map { "session:" + $0 } }
 
     static func saveToken(_ t: String) { write("token", Data(t.utf8)) }
 
@@ -71,6 +89,7 @@ enum BetaAccess {
     /// «<nonce>\n<METHOD>\n<path>». The server binds the key to the token on first use; a captured request is then
     /// worth nothing on another phone. If the nonce cannot be had, the plain headers go (an older server).
     static func signedHeaders(_ token: String, method: String, url: URL) async -> [String: String] {
+        if token.hasPrefix("session:") { return ["X-Skytok-Session": String(token.dropFirst(8))] }
         var h = headers(token)
         guard let key = DeviceKey.publicKey() else { return h }
         var req = URLRequest(url: URL(string: "\(ReleaseSource.base)/beta/challenge")!)
@@ -213,6 +232,10 @@ enum BetaAccess {
         case "revoked": throw BetaError.revoked
         case "other_device": throw BetaError.otherDevice
         case "forbidden": throw BetaError.forbidden
+        case "tokens_off": throw BetaError.tokensOff
+        case "no_support": throw BetaError.noSupport
+        case "verify_required": throw BetaError.verifyRequired
+        case "login_required": throw BetaError.loginRequired
         case let e?: throw BetaError.server(e)
         case nil: throw BetaError.server(String(code))
         }

@@ -687,7 +687,6 @@ const HELP_ADMIN = () => "Админ-панель открыта.\n" +
   "• <code>подпись текст</code> — как тебя назвать в объявлениях («… от небесного»).\n" +
   "/logout — выйти.";
 const HELP_OWNER = () => HELP_ADMIN() + "\n\nВладельцу:\n• <code>выдать админку @юзернейм</code>\n• <code>админы</code> — список и отзыв." +
-  "\n• <code>/beta @юзернейм</code> — бета-доступ человеку, который привязал Telegram в Sky Patcher" +
   "\n• <code>/unlink @юзернейм</code> — отвязать его Telegram от аккаунта Sky Patcher";
 
 // ---------- Sky Patcher accounts (2.1.21, owner 24.11: «привязать телеграм: тебя перекинет в бота, он предложит
@@ -727,20 +726,8 @@ function tgTarget(raw) {
   return null;
 }
 
-async function giveBeta(msg, raw) {
-  const target = tgTarget(raw);
-  if (!target) return send(msg.chat.id, "Напиши: <code>/beta @юзернейм</code>");
-  const who = msg.from.username ? "@" + msg.from.username : "owner";
-  const { status, json } = await accounts("POST", "bot/beta", { ...target, by: who });
-  const name = target.tg_username ? "@" + target.tg_username : target.tg_id;
-  if (status === 404) return send(msg.chat.id, `${esc(name)} не привязал Telegram к Sky Patcher. Пусть войдёт в патчер и нажмёт «Привязать Telegram» в аккаунте.`);
-  if (status !== 200) return send(msg.chat.id, `Ошибка сервера: ${status}`);
-  if (json.already === "active") return send(msg.chat.id, `У ${esc(name)} (@${esc(json.handle)}) бета уже есть.`);
-  if (json.already === "pending") return send(msg.chat.id, `${esc(name)} (@${esc(json.handle)}) ещё не открыл патчер после выдачи. Бета ждёт его.`);
-  console.log(`beta for tg ${json.tg_id} (@${json.handle}) by ${who}`);
-  if (json.tg_id) send(json.tg_id, "Тебе выдали бета-доступ SkyTok. Открой Sky Patcher: в настройках появятся «Бета-сборки».", { reply_markup: BACK_TO_PATCHER }).catch(() => {});
-  return send(msg.chat.id, `Выдал бету ${esc(name)} (TikTok @${esc(json.handle)}). Токен виден в патчере: «Настройки → Бета-сборки → Токены», там же отзывается.`);
-}
+// 2.1.46 (owner via Sky Patcher, 27.11): the beta goes by the supporter badge and a verified account now; /beta is gone
+// (the account server has no bot/beta any more).
 
 async function unlinkTg(msg, raw) {
   const target = tgTarget(raw);
@@ -785,8 +772,6 @@ async function onMessage(msg) {
     const g = text.match(/^(?:выдать\s+админку|\/grant)\s+(@?\S+)/i);
     if (g) return grantAdminByUsername(msg, g[1]);
     if (/^(админы|\/admins)$/i.test(text)) return send(msg.chat.id, adminsListText(), { reply_markup: adminsListMarkup() });
-    const bt = text.match(/^(?:\/beta|бета)(?:@\w+)?(?:\s+(\S+))?$/i);
-    if (bt) return giveBeta(msg, bt[1]);
     const ul = text.match(/^(?:\/unlink|отвязать)(?:@\w+)?(?:\s+(\S+))?$/i);
     if (ul) return unlinkTg(msg, ul[1]);
   }

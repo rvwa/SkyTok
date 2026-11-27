@@ -8,14 +8,11 @@ struct BetaView: View {
     @EnvironmentObject var model: PatcherModel
     @State private var expanded: Set<String> = []
     @State private var promoting: GHRelease?
-    @State private var revoking: BetaToken?
     /// 1.2.0: the version the owner is about to switch off / on (confirmation first).
     @State private var switching: (version: String, revoke: Bool)?
     @State private var showLog = false
-    @State private var newName = ""
-    @State private var confirmLeave = false
     /// 1.3.0: the owner's three parts are separate pages instead of one long list.
-    enum Section: Int { case builds, versions, tokens }
+    enum Section: Int { case builds, versions }
     @State private var section: Section = .builds
 
     private var isAdmin: Bool { model.betaRole == .admin }
@@ -42,17 +39,18 @@ struct BetaView: View {
                     Picker("", selection: $section) {
                         Text(T("Сборки")).tag(Section.builds)
                         Text(T("Версии")).tag(Section.versions)
-                        Text(T("Токены")).tag(Section.tokens)
                     }
                     .pickerStyle(.segmented)
                 }
                 switch isAdmin ? section : .builds {
                 case .builds: releasesCard
                 case .versions: versionsCard
-                case .tokens: tokensCard
                 }
-                Button(T("Выйти из бета-доступа")) { confirmLeave = true }
-                    .buttonStyle(SecondaryButtonStyle(tint: Palette.muted))
+                // 1.3.4 (owner 27.11): «в разделе беты кнопка «перейти в чат поддержавших»».
+                Link(destination: URL(string: "https://t.me/+H9GTkGeFLsRjYjgy")!) {
+                    Label(T("Перейти в чат поддержавших"), systemImage: "paperplane.fill")
+                }
+                .buttonStyle(PrimaryButtonStyle())
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 40)
@@ -82,17 +80,6 @@ struct BetaView: View {
                         ? T("У всех на SkyTok %@ мод перестанет работать и попросит обновиться. Вернуть можно кнопкой «Активировать».", sw.version)
                         : T("SkyTok %@ снова заработает у всех, без новой сборки.", sw.version))
                })
-        .alert(T("Отозвать токен?"),
-               isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
-               presenting: revoking,
-               actions: { tok in
-                   Button(T("Отмена"), role: .cancel) {}
-                   Button(T("Отозвать"), role: .destructive) { Task { await model.revokeToken(tok) } }
-               },
-               message: { tok in Text(T("«%@» больше не сможет открыть бета-обновления.", tok.name)) })
-        .confirmationDialog(T("Выйти из бета-доступа?"), isPresented: $confirmLeave, titleVisibility: .visible) {
-            Button(T("Выйти"), role: .destructive) { model.leaveBeta() }
-        }
     }
 
     // MARK: Releases
@@ -260,84 +247,6 @@ struct BetaView: View {
         return T("Работает")
     }
 
-    // MARK: Tokens (owner)
-
-    private var tokensCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                SparkIcon(systemName: "key.fill", size: 34)
-                Text(T("Токены")).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
-                Spacer()
-            }
-            Text(T("Токен работает на одном устройстве, на первом, где его ввели. Бету можно выдать и в боте: /beta @username."))
-                .font(Font2.rounded(12)).foregroundColor(Palette.muted)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                TextField(T("Название (кому)"), text: $newName)
-                    .font(Font2.rounded(16)).foregroundColor(Palette.text)
-                    .padding(.horizontal, 12).padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.surface2))
-                Button(T("Создать")) {
-                    let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !name.isEmpty else { return }
-                    newName = ""
-                    Task { await model.createToken(name: name) }
-                }
-                .buttonStyle(SecondaryButtonStyle())
-                .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            if let c = model.createdToken { createdCard(c) }
-            ForEach(model.betaTokens) { tok in tokenRow(tok) }
-        }
-        .card()
-    }
-
-    private func createdCard(_ c: BetaAccess.Created) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(T("Токен для «%@»", c.name)).font(Font2.rounded(14, .semibold)).foregroundColor(Palette.text)
-            Text(c.token).font(.system(size: 16, weight: .semibold, design: .monospaced)).foregroundColor(Palette.sky)
-                .textSelection(.enabled)
-            Text(T("Показывается один раз: скопируй и отправь человеку."))
-                .font(Font2.rounded(12)).foregroundColor(Palette.warning)
-            HStack {
-                Button(T("Скопировать")) {
-                    UIPasteboard.general.string = c.token
-                    Haptics.success()
-                }
-                .buttonStyle(SecondaryButtonStyle())
-                Button(T("Скрыть")) { withAnimation(.spring()) { model.createdToken = nil } }
-                    .buttonStyle(SecondaryButtonStyle(tint: Palette.muted))
-            }
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Palette.accent.opacity(0.18)))
-    }
-
-    private func tokenRow(_ t: BetaToken) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(t.name).font(Font2.rounded(15, .semibold))
-                    .foregroundColor(t.revoked ? Palette.muted : Palette.text)
-                    .strikethrough(t.revoked)
-                Text(status(t)).font(Font2.rounded(12)).foregroundColor(Palette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            if !t.revoked {
-                Button(T("Отозвать")) { revoking = t }
-                    .buttonStyle(SecondaryButtonStyle(tint: Palette.danger))
-            }
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Palette.surface2))
-    }
-
-    private func status(_ t: BetaToken) -> String {
-        if t.revoked { return T("Отозван") }
-        guard t.bound else { return T("Ещё не использован") }
-        return T("Привязан к устройству · заходил %@", Self.date(t.lastSeen ?? t.boundAt))
-    }
-
     private static func date(_ iso: String?) -> String {
         guard let iso, let d = ISO8601DateFormatter.withFraction.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
         else { return "—" }
@@ -351,71 +260,4 @@ private extension ISO8601DateFormatter {
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
-}
-
-/// Hidden behind 7 taps on the version in Settings: enter a beta token.
-struct BetaLoginSheet: View {
-    @EnvironmentObject var model: PatcherModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var token = ""
-    @State private var error: String?
-    @State private var busy = false
-
-    var body: some View {
-        ZStack {
-            Palette.bg.ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text(T("Бета-доступ")).font(Font2.rounded(22, .bold)).foregroundColor(Palette.text)
-                    Spacer()
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark.circle.fill").font(.system(size: 26)).foregroundColor(Palette.muted)
-                    }
-                }
-                .padding(.top, 20)
-                if model.betaRole != nil {
-                    Label(T("Бета-доступ уже открыт: вкладка «Бета»."), systemImage: "checkmark.circle.fill")
-                        .font(Font2.rounded(14)).foregroundColor(Palette.success)
-                } else {
-                    Text(T("Введи токен бета-доступа."))
-                        .font(Font2.rounded(14)).foregroundColor(Palette.muted)
-                    SecureField(T("Токен"), text: $token)
-                        .font(.system(size: 16, design: .monospaced)).foregroundColor(Palette.text)
-                        .textInputAutocapitalization(.characters)
-                        .disableAutocorrection(true)
-                        .padding(12)
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.surface2))
-                    if let error {
-                        Label(error, systemImage: "exclamationmark.triangle.fill")
-                            .font(Font2.rounded(13)).foregroundColor(Palette.danger)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Button {
-                        busy = true
-                        error = nil
-                        Task {
-                            do {
-                                try await model.enterBeta(token)
-                                dismiss()
-                            } catch {
-                                Haptics.error()
-                                self.error = error.localizedDescription
-                            }
-                            busy = false
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if busy { ProgressView().tint(Palette.onSky) }
-                            Text(T("Войти"))
-                        }
-                    }
-                    .buttonStyle(PrimaryButtonStyle(enabled: !token.isEmpty && !busy))
-                    .disabled(token.isEmpty || busy)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 16)
-        }
-        .preferredColorScheme(.dark)
-    }
 }

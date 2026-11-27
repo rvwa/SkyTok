@@ -22,6 +22,7 @@
 #import "CLDLoc.h"
 #import "CLDLogger.h"
 #import "CLDDownloadHUD.h"
+NSString *CLDVerifyToken(NSString *uid);   // CLDVerify.x (2.1.40)
 
 static NSString * const kAccountBase = @"https://skytok.site";
 
@@ -128,6 +129,11 @@ BOOL CLDPatcherLoginURL(NSURL *url, double delay) {
                 if (!profile) { CLDOpenPatcher(code, YES); return; }
                 NSMutableDictionary *body = [profile mutableCopy];
                 body[@"code"] = code;
+                // 2.1.46 (owner via Sky Patcher: «бета по значку саппорта, только для подтверждённого аккаунта»): the token
+                // that proved this account (the one every change of its badges carries); without it the patcher logs in,
+                // but shows no beta
+                NSString *proof = [profile[@"uid"] isKindOfClass:NSString.class] ? CLDVerifyToken(profile[@"uid"]) : nil;
+                if (proof) body[@"verify"] = proof;
                 CLDAccPost(@"/account/login/confirm", body, ^(NSInteger http, NSDictionary *json) {
                     if (http == 200 && [json[@"ok"] boolValue]) {
                         [CLDSettings.shared setObject:profile[@"uid"] forKey:@"patcher.accountUID"];

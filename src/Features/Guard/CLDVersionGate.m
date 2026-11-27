@@ -15,6 +15,7 @@
 // TikTok's own compatibility layer (bundle identity / keychain fix for re-signed installs) is NOT a feature and
 // stays on, so TikTok keeps logging in as before.
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 #import "CLDVersion.h"
 #import "CLDLogger.h"
 
@@ -30,21 +31,24 @@ static NSString *CLDGateKey(void) { return [@"cld.versionGate.revoked." stringBy
 
 static int gState = -1;   // -1 unread, 0 active, 1 revoked
 
-// 2.1.19 (owner: «сделай, что если человеку отзываю токен беты, то скачанная бета у него перестаёт работать»): Sky Patcher
-// writes SkyTokBetaTicket (the SHA-256 of the beta token, hex; never the token) into a build it makes from the beta
-// channel. Such a build asks GET https://skytok.site/beta/ticket/<hex> with the version check: 410 or {"revoked":true}
-// turns the mod off like a revoked version (screen «Бета-доступ отозван»), 200 turns it back on. A network error keeps
-// the last answer. A build without the key (a public release) is not asked.
-static NSString *CLDBetaTicket(void) {
-    id t = [NSBundle.mainBundle objectForInfoDictionaryKey:@"SkyTokBetaTicket"];
-    if (![t isKindOfClass:NSString.class] || [(NSString *)t length] != 64) return nil;
-    NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"];
-    return [[(NSString *)t stringByTrimmingCharactersInSet:hex] length] ? nil : [(NSString *)t lowercaseString];
+// 2.1.46 (owner via Sky Patcher, 27.11: «бета по значку саппорта; кинут IPA тому, у кого нет саппорта — ничего не
+// заработает»). The beta is for accounts with the supporter badge (or developer / the creator), verified by a comment.
+// Tester tokens are gone (the patcher no longer writes SkyTokBetaTicket). A build is a beta when no release of the public
+// feed is it (GET /releases.json: its mod_build, or its mod_version for the old ones); the build number lives in __TEXT,
+// which the build's signature covers, so no Info.plist key can make a beta public. A beta asks
+// POST /account/beta-check {uid} with x-skytok-verify at launch and every 6 h: 200 lets it run; 403 no_support or 401
+// verify_required turns the mod off (screen «Бета только для поддержавших», with verification for the second). Anything
+// else (404 while the server has no such check, 5xx) changes nothing. Without the network a beta runs on for 72 h after
+// its last good answer, then it is off until one comes.
+static NSString *CLDBetaKey(NSString *what) { return [NSString stringWithFormat:@"cld.betaGate.%@.%d", what, CLD_BUILD]; }
+static const double kBetaGrace = 72 * 3600;
+static int gBetaState = -1;   // -1 unread, 0 runs, 1 off
+static NSString *CLDBetaDenied(void) {
+    id v = [NSUserDefaults.standardUserDefaults objectForKey:CLDBetaKey(@"denied")];
+    return [v isKindOfClass:NSString.class] && [(NSString *)v length] ? v : nil;
 }
-static NSString *CLDBetaKey(void) { NSString *t = CLDBetaTicket(); return t ? [@"cld.betaGate.revoked." stringByAppendingString:[t substringToIndex:16]] : nil; }
-static int gBetaState = -1;
 static BOOL CLDBetaRevoked(void) {
-    if (gBetaState < 0) { NSString *k = CLDBetaKey(); gBetaState = k && [NSUserDefaults.standardUserDefaults boolForKey:k] ? 1 : 0; }
+    if (gBetaState < 0) gBetaState = CLDBetaDenied() ? 1 : 0;
     return gBetaState == 1;
 }
 
@@ -71,7 +75,17 @@ static UIButton *CLDGateButton(NSString *title, BOOL filled) {
 
 @interface CLDGateTarget : NSObject
 @end
+void CLDVerifyPresent(UIViewController *from, void (^done)(BOOL verified));   // CLDVerify.x
+static void CLDBetaGateCheck(void);
 @implementation CLDGateTarget
++ (void)verify {
+    UIWindow *w = gGateWindow;
+    w.hidden = YES;   // the verification window lies in TikTok's own window
+    CLDVerifyPresent(nil, ^(BOOL verified) {
+        w.hidden = NO;
+        if (verified) CLDBetaGateCheck();
+    });
+}
 + (void)update {
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:kUpdateURL] options:@{} completionHandler:nil];
 }
@@ -103,9 +117,11 @@ void CLDVersionGateShow(void) {
     icon.translatesAutoresizingMaskIntoConstraints = NO;
 
     BOOL beta = CLDBetaRevoked();
+    NSString *why = beta ? CLDBetaDenied() : nil;
+    BOOL needsVerify = [why isEqualToString:@"verify_required"];
     UILabel *title = [UILabel new];
     title.translatesAutoresizingMaskIntoConstraints = NO;
-    title.text = beta ? @"Бета-доступ отозван" : @"Эта версия больше не поддерживается";
+    title.text = beta ? @"Бета только для поддержавших" : @"Эта версия больше не поддерживается";
     title.textColor = UIColor.whiteColor;
     title.font = [UIFont systemFontOfSize:24 weight:UIFontWeightBold];
     title.textAlignment = NSTextAlignmentCenter;
@@ -113,15 +129,20 @@ void CLDVersionGateShow(void) {
 
     UILabel *body = [UILabel new];
     body.translatesAutoresizingMaskIntoConstraints = NO;
-    body.text = beta ? [NSString stringWithFormat:@"Доступ к бете SkyTok у этой установки отозван. Поставьте открытую версию из Sky Patcher.\n\nУ вас бета SkyTok %@. Пока что работает обычный TikTok без мода.", CLDVersionString()]
+    NSString *betaText = needsVerify
+        ? @"Бета SkyTok работает у тех, у кого есть значок саппортера, и только на подтверждённом аккаунте. Подтверди аккаунт, это займёт несколько секунд."
+        : [why isEqualToString:@"offline"]
+        ? @"Бета SkyTok давно не могла проверить доступ: нет связи с сервером. Подключись к интернету и открой TikTok снова."
+        : @"Бета SkyTok работает только у тех, у кого есть значок саппортера. Поставь открытую версию из Sky Patcher или поддержи SkyTok.";
+    body.text = beta ? [NSString stringWithFormat:@"%@\n\nУ тебя бета SkyTok %@. Пока что работает обычный TikTok без мода.", betaText, CLDVersionString()]
                      : [NSString stringWithFormat:@"Обновите SkyTok до последней версии, чтобы продолжить пользоваться модом.\n\nУ вас SkyTok %@. Пока что работает обычный TikTok без мода.", CLDVersionString()];
     body.textColor = [UIColor colorWithWhite:0.82 alpha:1];
     body.font = [UIFont systemFontOfSize:16];
     body.textAlignment = NSTextAlignmentCenter;
     body.numberOfLines = 0;
 
-    UIButton *upd = CLDGateButton(@"Обновить", YES);
-    [upd addTarget:CLDGateTarget.class action:@selector(update) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *upd = CLDGateButton(needsVerify ? @"Подтвердить аккаунт" : @"Обновить", YES);
+    [upd addTarget:CLDGateTarget.class action:needsVerify ? @selector(verify) : @selector(update) forControlEvents:UIControlEventTouchUpInside];
     UIButton *close = CLDGateButton(@"Закрыть", NO);
     [close addTarget:CLDGateTarget.class action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
 
@@ -183,29 +204,93 @@ static void CLDVersionGateCheck(void) {
     }] resume];
 }
 
-static void CLDBetaGateApply(BOOL revoked) {
-    NSString *k = CLDBetaKey();
-    if (!k) return;
+NSString *CLDVerifyToken(NSString *uid);   // CLDVerify.x
+static void CLDBetaGateApply(NSString *denied) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     BOOL was = CLDBetaRevoked();
-    if (revoked == was) return;
-    [NSUserDefaults.standardUserDefaults setBool:revoked forKey:k];
-    gBetaState = revoked ? 1 : 0;
-    CLDLog(@"beta gate: %@", revoked ? @"ticket REVOKED — mod off" : @"ticket active again (features back after relaunch)");
+    if (denied) [d setObject:denied forKey:CLDBetaKey(@"denied")]; else [d removeObjectForKey:CLDBetaKey(@"denied")];
+    gBetaState = denied ? 1 : 0;
+    if ((denied != nil) == was) return;
+    CLDLog(@"beta gate: %@", denied ? [@"OFF — " stringByAppendingString:denied] : @"allowed again (features back after relaunch)");
     [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSettingsDidChangeNotification" object:nil];
-    if (revoked) CLDVersionGateShow();
+    if (denied) CLDVersionGateShow();
+    else if (gGateWindow) [CLDGateTarget close];
 }
-static void CLDBetaGateCheck(void) {
-    NSString *t = CLDBetaTicket();
-    if (!t) return;
-    NSURL *u = [NSURL URLWithString:[@"https://skytok.site/beta/ticket/" stringByAppendingString:t]];
-    NSURLRequest *req = [NSURLRequest requestWithURL:u cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
+static NSString *CLDBetaUID(void) {
+    Class reg = NSClassFromString(@"CLDRegistry");
+    SEL sh = NSSelectorFromString(@"shared"), cu = NSSelectorFromString(@"currentUID");
+    id shared = [reg respondsToSelector:sh] ? ((id (*)(id, SEL))objc_msgSend)(reg, sh) : nil;
+    id uid = [shared respondsToSelector:cu] ? ((id (*)(id, SEL))objc_msgSend)(shared, cu) : nil;
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    if ([uid isKindOfClass:NSString.class] && [(NSString *)uid length]) { [d setObject:uid forKey:@"cld.betaGate.uid"]; return uid; }
+    id last = [d objectForKey:@"cld.betaGate.uid"];
+    return [last isKindOfClass:NSString.class] ? last : nil;
+}
+// Without an answer: the beta runs on for 72 h after its last good one (or after it was first seen), then it is off.
+static void CLDBetaOffline(void) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    double now = NSDate.date.timeIntervalSince1970, ok = [d doubleForKey:CLDBetaKey(@"okAt")], seen = [d doubleForKey:CLDBetaKey(@"seen")];
+    if (!seen) { [d setDouble:now forKey:CLDBetaKey(@"seen")]; seen = now; }
+    if (now - MAX(ok, seen) > kBetaGrace && !CLDBetaRevoked()) CLDBetaGateApply(@"offline");
+}
+static void CLDBetaAsk(void) {
+    NSString *uid = CLDBetaUID();
+    if (!uid.length) { CLDLog(@"beta gate: no TikTok account yet, asked later"); return; }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://skytok.site/account/beta-check"]];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 20;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    NSString *token = CLDVerifyToken(uid);
+    if (token) [req setValue:token forHTTPHeaderField:@"x-skytok-verify"];
+    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{ @"uid": uid } options:0 error:nil];
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
         id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-        BOOL saysRevoked = [json isKindOfClass:NSDictionary.class] && [json[@"revoked"] respondsToSelector:@selector(boolValue)] && [json[@"revoked"] boolValue];
-        if (code == 410 || (code == 200 && saysRevoked)) dispatch_async(dispatch_get_main_queue(), ^{ CLDBetaGateApply(YES); });
-        else if (code == 200) dispatch_async(dispatch_get_main_queue(), ^{ CLDBetaGateApply(NO); });
-        else CLDLog(@"beta gate: not read (%ld %@), keeping last known", (long)code, err.localizedDescription ?: @"");
+        NSString *error = [json isKindOfClass:NSDictionary.class] && [json[@"error"] isKindOfClass:NSString.class] ? json[@"error"] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            if (code == 200 && [json isKindOfClass:NSDictionary.class] && [json[@"ok"] boolValue]) {
+                [d setDouble:NSDate.date.timeIntervalSince1970 forKey:CLDBetaKey(@"okAt")];
+                CLDLog(@"beta gate: allowed (%@)", [json[@"role"] description] ?: @"?");
+                CLDBetaGateApply(nil);
+            } else if (code == 403 && [error isEqualToString:@"no_support"]) CLDBetaGateApply(@"no_support");
+            else if (code == 401 && [error isEqualToString:@"verify_required"]) CLDBetaGateApply(@"verify_required");
+            else if (code) {
+                // the server answered, but not with a beta check of its own (404 before it is deployed, 5xx): as before
+                [d setDouble:NSDate.date.timeIntervalSince1970 forKey:CLDBetaKey(@"okAt")];
+                CLDLog(@"beta gate: no check on the server (%ld %@), runs on", (long)code, error ?: @"");
+                if ([CLDBetaDenied() isEqualToString:@"offline"]) CLDBetaGateApply(nil);
+            } else {
+                CLDLog(@"beta gate: not read (%@)", err.localizedDescription ?: @"no answer");
+                CLDBetaOffline();
+            }
+        });
+    }] resume];
+}
+// Is this build one of the public feed's? Then there is nothing to ask.
+static void CLDBetaGateCheck(void) {
+    NSURLRequest *req = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://skytok.site/releases.json"]
+                                         cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20];
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, __unused NSError *err) {
+        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        id json = data && code == 200 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        NSArray *list = [json isKindOfClass:NSArray.class] ? json : [json isKindOfClass:NSDictionary.class] && [json[@"releases"] isKindOfClass:NSArray.class] ? json[@"releases"] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            if (!list) {   // the feed not read: what was learnt before stands
+                if ([d boolForKey:CLDBetaKey(@"beta")]) CLDBetaAsk();
+                return;
+            }
+            BOOL public = NO;
+            for (NSDictionary *r in list) {
+                if (![r isKindOfClass:NSDictionary.class]) continue;
+                id b = r[@"mod_build"], v = r[@"mod_version"];
+                if (([b respondsToSelector:@selector(integerValue)] && [b integerValue] == CLD_BUILD) || ([v isKindOfClass:NSString.class] && [v isEqualToString:CLD_VERSION])) { public = YES; break; }
+            }
+            [d setBool:!public forKey:CLDBetaKey(@"beta")];
+            if (public) { if (CLDBetaRevoked()) CLDBetaGateApply(nil); return; }
+            CLDBetaAsk();
+        });
     }] resume];
 }
 
@@ -216,6 +301,9 @@ void CLDVersionGateStart(void) {
     if (CLDModDisabled()) CLDVersionGateShow();
     CLDVersionGateCheck();
     CLDBetaGateCheck();
+    // a beta account verified just now: asked again at once
+    [NSNotificationCenter.defaultCenter addObserverForName:@"CLDVerifyChanged" object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) { CLDBetaGateCheck(); }];
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
                                                      queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
         double last = [NSUserDefaults.standardUserDefaults doubleForKey:kLastCheck];

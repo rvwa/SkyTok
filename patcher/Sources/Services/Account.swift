@@ -210,8 +210,10 @@ final class AccountStore: ObservableObject {
     @Published var products: [Product] = [.skytok]
     @Published var reviews: [String: ReviewsPage] = [:]
     @Published var linkingTelegram = false
-    /// A beta token the owner gave this account through the bot: PatcherModel enters the beta with it.
-    var onBetaToken: ((String) async -> Void)?
+    /// Signed in, signed out or the profile changed: PatcherModel checks the beta again (it goes by the account's badge).
+    var onAccountChange: (() async -> Void)?
+    /// 1.3.4: the account was verified in SkyTok when it signed in (the beta needs that).
+    @Published var verified = UserDefaults.standard.bool(forKey: "account.verified")
 
     private var pending: (code: String, secret: String)?
     private var pollTask: Task<Void, Never>?
@@ -361,11 +363,13 @@ final class AccountStore: ObservableObject {
                 error = (e == "cancelled" ? AccountError.cancelled : AccountError.expired).localizedDescription
                 return
             }
-            struct Claim: Decodable { let session: String; let user: AccountUser; let owner: Bool }
+            struct Claim: Decodable { let session: String; let user: AccountUser; let owner: Bool; let verified: Bool? }
             let c = try AccountAPI.decode(Claim.self, d)
             AccountAPI.saveSession(c.session)
             withAnimation(.spring()) { store(c.user, owner: c.owner) }
+            setVerified(c.verified ?? false)
             Haptics.success()
+            await onAccountChange?()
         } catch {
             pending = nil
             loggingIn = false
@@ -377,27 +381,29 @@ final class AccountStore: ObservableObject {
         guard AccountAPI.session != nil else { return }
         lastRefresh = Date()
         do {
-            struct Me: Decodable { let user: AccountUser; let owner: Bool; let betaPending: Bool }
+            struct Me: Decodable { let user: AccountUser; let owner: Bool; let verified: Bool? }
             let (d, _) = try await AccountAPI.call("GET", "/account/me", auth: true)
             let me = try AccountAPI.decode(Me.self, d)
             withAnimation(.spring()) { store(me.user, owner: me.owner) }
-            if me.betaPending { await claimBeta() }
+            setVerified(me.verified ?? false)
         } catch AccountError.loginRequired {
             AccountAPI.clearSession()
             withAnimation(.spring()) { store(nil, owner: false) }
+            await onAccountChange?()
         } catch {}
-    }
-
-    private func claimBeta() async {
-        guard let (d, code) = try? await AccountAPI.call("POST", "/account/beta/claim", auth: true), code == 200,
-              let token = (try? JSONSerialization.jsonObject(with: d) as? [String: Any])?["token"] as? String else { return }
-        await onBetaToken?(token)
     }
 
     func logout() {
         Task { try? await AccountAPI.call("POST", "/account/logout", auth: true) }
         AccountAPI.clearSession()
         withAnimation(.spring()) { store(nil, owner: false) }
+        setVerified(false)
+        Task { await onAccountChange?() }
+    }
+
+    private func setVerified(_ v: Bool) {
+        verified = v
+        UserDefaults.standard.set(v, forKey: "account.verified")
     }
 
     // MARK: Telegram

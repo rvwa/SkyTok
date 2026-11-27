@@ -48,7 +48,7 @@ struct RootView: View {
         }
         .navigationViewStyle(.stack)
         .task {
-            account.onBetaToken = { [weak m = model] token in try? await m?.enterBeta(token) }
+            account.onAccountChange = { [weak m = model] in await m?.checkBeta() }
             async let feed: Void = model.refresh()
             async let beta: Void = model.checkBeta()
             async let products: Void = account.loadProducts()
