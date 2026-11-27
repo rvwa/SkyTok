@@ -364,215 +364,20 @@ static NSInteger CLDBarDesign(void) {
     return v >= 0 && v <= 2 ? v : 0;
 }
 
-#pragma mark - Liquid Glass: the drop (2.1.6)
+#pragma mark - Liquid Glass: the drop
 
-// 2.1.6 (owner, video 1: «зажимают одну вкладку и просто по таббару эту каплю переносят … что бы эта капля идеально
-// работала»; «к нему не должен применяться акцент, он должен быть стеклянным и прозрачным»). Held, the selection lifts
-// into a clear drop that is larger than the bar. What lies under it (the tabs' icons and titles) is drawn magnified in
-// its middle and squeezed towards its rim, as through water: Core Image's bump distortion over a snapshot of the tabs,
-// taken once when the drop lifts. The tabs' own glyphs under the drop are cut out, so nothing shows twice. A bright rim,
-// a darker band inside it and a soft shadow give the drop its volume; its speed stretches it along the bar.
+// 2.1.39 (owner: «капля и анимации таббара вообще не похожи; механика как в Telegram, вид как у эталона»). The drop moves on
+// Telegram's spring (its tab bar, MainTabsLayout: stiffness 1500, damping ratio 0.75, a slight overshoot). Mass 1.
 typedef struct { CGFloat x, v; } CLDSpring;
-__attribute__((unused)) static void CLDSpringStep(CLDSpring *s, CGFloat target, CGFloat k, CGFloat zeta, CGFloat dt) {
-    CGFloat c = 2 * sqrt(k) * zeta, h = dt / 4;
-    for (int i = 0; i < 4; i++) { CGFloat a = k * (target - s->x) - c * s->v; s->v += a * h; s->x += s->v * h; }
+static const CGFloat kSpringK = 1500, kSpringZeta = 0.75;
+static void CLDSpringStep(CLDSpring *s, CGFloat target, CGFloat dt) {
+    const CGFloat c = 2 * sqrt(kSpringK) * kSpringZeta;
+    int n = (int)ceil(dt / 0.004);
+    CGFloat h = dt / MAX(1, n);
+    for (int i = 0; i < n; i++) { CGFloat a = kSpringK * (target - s->x) - c * s->v; s->v += a * h; s->x += s->v * h; }
 }
+static BOOL CLDSpringResting(CLDSpring s, CGFloat target) { return fabs(s.x - target) < 0.25 && fabs(s.v) < 4; }
 
-__attribute__((unused)) static CIContext *CLDDropContext(void) {
-    static CIContext *ctx;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ ctx = [CIContext contextWithOptions:@{ kCIContextCacheIntermediates: @NO }]; });
-    return ctx;
-}
-
-@interface CLDGlassDrop : UIView
-@property (nonatomic) BOOL light;   // light glass: a softer rim and shade
-@property (nonatomic) CGFloat lens; // 2.1.10: 0 the resting pill under the open tab … 1 the held, clear lens
-// 2.1.11 (owner's video): the lens shows what lies under it — the page, live (a video keeps playing in it) — magnified
-// `zoom` times about its centre. `src` is the page under the bar; nil hides it.
-- (void)showPage:(UIView *)src zoom:(CGFloat)zoom;
-- (void)snapshotViews:(NSArray<UIView *> *)views inView:(UIView *)host rect:(CGRect)r;
-- (void)refractAt:(CGPoint)c;
-@end
-
-static Class gLensPortalCls;
-@implementation CLDGlassDrop {
-    UIView *_portal;
-    __weak UIView *_portalSrc;
-    UIView *_clip;
-    CALayer *_content;
-    CAGradientLayer *_shade, *_rim;
-    CAShapeLayer *_rimMask;
-    CGImageRef _snap;
-    CIImage *_snapCI;
-    CGRect _snapRect;
-    CGFloat _scale;
-    BOOL _slow;   // the GPU took too long once: plain magnification from then on
-}
-- (instancetype)initWithFrame:(CGRect)f {
-    if ((self = [super initWithFrame:f])) {
-        self.userInteractionEnabled = NO;
-        self.layer.shadowColor = UIColor.blackColor.CGColor;
-        self.layer.shadowOpacity = 0.26;
-        self.layer.shadowRadius = 12;
-        self.layer.shadowOffset = CGSizeMake(0, 5);
-        _clip = [UIView new];
-        _clip.userInteractionEnabled = NO;
-        _clip.clipsToBounds = YES;
-        _clip.layer.cornerCurve = kCACornerCurveContinuous;
-        [self addSubview:_clip];
-        _content = [CALayer layer];
-        _content.contentsGravity = kCAGravityResize;
-        [_clip.layer addSublayer:_content];
-        // The band of a lens' edge: clear in the middle, a little darker towards the rim, bright at the very edge.
-        _shade = [CAGradientLayer layer];
-        _shade.type = kCAGradientLayerRadial;
-        _shade.startPoint = CGPointMake(0.5, 0.5);
-        _shade.endPoint = CGPointMake(1, 1);
-        _shade.locations = @[ @0, @0.6, @0.86, @1 ];
-        [_clip.layer addSublayer:_shade];
-        // Light falls from the top left: the rim shines there and, fainter, where it leaves at the bottom right.
-        _rim = [CAGradientLayer layer];
-        _rim.startPoint = CGPointMake(0.15, 0);
-        _rim.endPoint = CGPointMake(0.85, 1);
-        _rim.locations = @[ @0, @0.35, @0.65, @1 ];
-        _rimMask = [CAShapeLayer layer];
-        _rimMask.fillColor = UIColor.clearColor.CGColor;
-        _rimMask.strokeColor = UIColor.blackColor.CGColor;
-        _rimMask.lineWidth = 1.4;
-        _rim.mask = _rimMask;
-        [self.layer addSublayer:_rim];
-        self.light = NO;
-    }
-    return self;
-}
-- (void)dealloc { if (_snap) CGImageRelease(_snap); }
-- (void)setLight:(BOOL)light {
-    _light = light;
-    _clip.backgroundColor = [UIColor colorWithWhite:1 alpha:light ? 0.10 : 0.04];
-    _shade.colors = @[ (id)[UIColor colorWithWhite:0 alpha:0].CGColor, (id)[UIColor colorWithWhite:0 alpha:0].CGColor,
-                       (id)[UIColor colorWithWhite:0 alpha:light ? 0.06 : 0.16].CGColor, (id)[UIColor colorWithWhite:1 alpha:light ? 0.5 : 0.18].CGColor ];
-    _rim.colors = @[ (id)[UIColor colorWithWhite:1 alpha:0.95].CGColor, (id)[UIColor colorWithWhite:1 alpha:light ? 0.35 : 0.1].CGColor,
-                     (id)[UIColor colorWithWhite:1 alpha:light ? 0.35 : 0.1].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.6].CGColor ];
-    self.lens = _lens;
-}
-// At rest a pill a little lighter than the bar with a thin light rim; held, clearer (like water), its rim brighter, its
-// edge band and shadow give it volume.
-- (void)showPage:(UIView *)src zoom:(CGFloat)zoom {
-    if (!src || !src.window || [self isDescendantOfView:src] || _lens < 0.02) { _portal.hidden = YES; return; }
-    if (!gLensPortalCls) gLensPortalCls = NSClassFromString(@"_UIPortalView");
-    if (!_portal || _portalSrc != src) {
-        [_portal removeFromSuperview];
-        _portal = nil;
-        SEL init = NSSelectorFromString(@"initWithSourceView:");
-        if (!gLensPortalCls || ![gLensPortalCls instancesRespondToSelector:init]) return;
-        @try {
-            _portal = ((id (*)(id, SEL, id))objc_msgSend)([gLensPortalCls alloc], init, src);
-            for (NSString *k in @[@"hidesSourceView", @"matchesPosition", @"matchesTransform", @"matchesAlpha"])
-                @try { [_portal setValue:@NO forKey:k]; } @catch (__unused NSException *e) {}
-            @try { [_portal setValue:@NO forKey:@"allowsHitTesting"]; } @catch (__unused NSException *e) {}
-        } @catch (__unused NSException *e) { _portal = nil; }
-        if (!_portal) return;
-        _portal.userInteractionEnabled = NO;
-        _portalSrc = src;
-        [_clip insertSubview:_portal atIndex:0];
-    }
-    // The page's rect on screen, blown up about the lens' centre, expressed in the lens' own (transformed) space.
-    CGRect r = [src convertRect:src.bounds toView:nil];
-    CGPoint c = [self convertPoint:CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds)) toView:nil];
-    CGRect z = CGRectMake(c.x + (r.origin.x - c.x) * zoom, c.y + (r.origin.y - c.y) * zoom, r.size.width * zoom, r.size.height * zoom);
-    CGRect loc = [_clip convertRect:z fromView:nil];
-    CGSize sb = src.bounds.size;
-    if (sb.width < 1 || sb.height < 1) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _portal.hidden = NO;
-    _portal.bounds = CGRectMake(0, 0, sb.width, sb.height);
-    _portal.center = CGPointMake(CGRectGetMidX(loc), CGRectGetMidY(loc));
-    _portal.transform = CGAffineTransformMakeScale(loc.size.width / sb.width, loc.size.height / sb.height);
-    _portal.alpha = _lens;
-    [CATransaction commit];
-}
-- (void)setLens:(CGFloat)l {
-    l = MAX(0, MIN(1, l));
-    _lens = l;
-    if (l < 0.02) _portal.hidden = YES;
-    // 2.1.11 (owner's video): at rest a soft grey pill; as a lens perfectly clear (what is under it shows through it).
-    CGFloat restFill = _light ? 0.55 : 0.13, lensFill = 0.0;
-    _clip.backgroundColor = [UIColor colorWithWhite:1 alpha:restFill + (lensFill - restFill) * l];
-    _rim.opacity = 0.5 + 0.5 * l;
-    _shade.opacity = l;
-    self.layer.shadowOpacity = (_light ? 0.10 : 0.06) + (_light ? 0.10 : 0.22) * l;
-}
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CGRect b = self.bounds;
-    CGFloat r = b.size.height / 2.0;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _clip.frame = b;
-    _clip.layer.cornerRadius = r;
-    _content.frame = b;
-    _shade.frame = b;
-    _rim.frame = b;
-    _rimMask.frame = b;
-    _rimMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 0.7, 0.7) cornerRadius:r - 0.7].CGPath;
-    self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:r].CGPath;
-    [CATransaction commit];
-}
-- (void)snapshotViews:(NSArray<UIView *> *)views inView:(UIView *)host rect:(CGRect)r {
-    if (_snap) { CGImageRelease(_snap); _snap = NULL; }
-    _snapCI = nil;
-    _scale = host.window.screen.scale ?: UIScreen.mainScreen.scale;
-    _snapRect = r;
-    if (r.size.width < 1 || r.size.height < 1) return;
-    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
-    fmt.scale = _scale;
-    fmt.opaque = NO;
-    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:r.size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *c) {
-        for (UIView *v in views) {
-            if (v.hidden || v.alpha < 0.01) continue;
-            CGContextSaveGState(c.CGContext);
-            CGContextTranslateCTM(c.CGContext, v.center.x - v.bounds.size.width / 2 - r.origin.x, v.center.y - v.bounds.size.height / 2 - r.origin.y);
-            [v.layer renderInContext:c.CGContext];
-            CGContextRestoreGState(c.CGContext);
-        }
-    }];
-    if (img.CGImage) {
-        _snap = CGImageRetain(img.CGImage);
-        _snapCI = nil;   // 2.1.8: the lens is GPU-only (refractAt:)
-    }
-}
-// c: the drop's centre in the snapshot host's coordinates (the drop's own, untransformed size is the lens).
-// 2.1.8 (owner: «ликвид глас очень лагает»): every frame used to run a CoreImage bump distortion over the snapshot and
-// make a new bitmap of it (≈5–14 ms of main thread per frame while dragging). Now the snapshot is the lens layer's
-// contents once, and a frame only moves which part of it shows (contentsRect: the middle 2/3 of the lens blown up to its
-// full size, ×1.5), all on the GPU.
-- (void)refractAt:(CGPoint)c {
-    if (!_snap) return;
-    CGSize s = self.bounds.size;
-    CGFloat W = _snapRect.size.width, H = _snapRect.size.height;
-    if (W < 1 || H < 1) return;
-    CGRect lens = CGRectMake(c.x - s.width / 2 - _snapRect.origin.x, c.y - s.height / 2 - _snapRect.origin.y, s.width, s.height);
-    CGRect mid = CGRectInset(lens, s.width / 6, s.height / 6);
-    CGRect unit = CGRectMake(mid.origin.x / W, mid.origin.y / H, mid.size.width / W, mid.size.height / H);
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    if (_content.contents != (__bridge id)_snap) {
-        _content.contents = (__bridge id)_snap;
-        _content.contentsGravity = kCAGravityResize;
-        _content.minificationFilter = kCAFilterLinear;
-        _content.magnificationFilter = kCAFilterLinear;
-    }
-    if (!CGRectEqualToRect(_content.contentsRect, unit)) _content.contentsRect = unit;
-    [CATransaction commit];
-}
-@end
-
-// 2.1.12 (owner: «ЛИКВИД ГЛАС ВООБЩЕ НЕ КАК НА ВИДЕО, ОН НЕ ПРОЗРАЧНЫЙ», with the reference's Android bar as the model of what
-// is wanted; its behaviour is followed here, the code is SkyTok's own).
-// The bar's glass: what is behind the bar, live (a playing video too), blurred by the render server and a little more
-// saturated, with a faint tint on top — see-through, unlike the system's frosted material.
 @interface CLDLiveBlur : UIView
 @property (nonatomic, readonly) BOOL live;   // the backdrop layer is there (else the caller uses the system's material)
 @end
@@ -593,12 +398,15 @@ static Class gLensPortalCls;
                 // 2.1.13 (owner: «материал стекла как у эталон, 1 в 1»): its live glass blurs only lightly (≈3 dp), the
                 // colours as they are; the edge band bends what is under it (CLDBarRefraction).
                 // 2.1.37: under Apple's glass (iOS 26+) the blur is a frosted one, as Telegram's glass bar
-                [blur setValue:@4 forKey:@"inputRadius"];   // 2.1.38: the reference's light blur (≈3 dp) again
+                // 2.1.39: the reference's blur exactly: a radius of 1.45 × 2.2 = 3.2 dp, which the GPU takes as a deviation of
+                // 0.577 × 3.2 + 0.5 ≈ 2.3 pt (Android's radius-to-sigma), captured at half resolution (a small blur at a
+                // quarter of it came out blocky)
+                [blur setValue:@2.3 forKey:@"inputRadius"];
                 [blur setValue:@YES forKey:@"inputNormalizeEdges"];
                 [sat setValue:@1.0 forKey:@"inputAmount"];
                 if (blur && sat) {
                     self.layer.filters = @[sat, blur];
-                    @try { [self.layer setValue:@0.25 forKey:@"scale"]; } @catch (__unused NSException *e) {}
+                    @try { [self.layer setValue:@0.5 forKey:@"scale"]; } @catch (__unused NSException *e) {}
                     _live = YES;
                 }
             } @catch (__unused NSException *e) { _live = NO; }
@@ -608,12 +416,11 @@ static Class gLensPortalCls;
 }
 @end
 
-// The bar's own edge (2.1.13): an 11 pt band along the rim where the page behind the bar is bent — the glass's bevel —
-// and the lit rim, brighter at the top left (0.55 → 0.08 → 0.31 white, 0.8 pt).
-// 2.1.14 (owner: «таббар стеклянный, такие же эффекты бликов, прозрачности, 1 в 1 как у эталон»): the bend is the reference's
-// bar shader now (Telegram's liquid glass: bevel min(11, a fifth of the bar), index 1.5, intensity 0.75), worked out on a
-// mesh the render server warps the page's live mirror along (see CLDBubbleMesh), with the bar's light blur over the band.
-// Without the mesh the band is the page drawn 1.08× larger, as before.
+// The bar's own bevel (2.1.13): an 11 pt band along the rim where the page behind the bar is bent, the reference's bar shader
+// (Telegram's liquid glass: bevel min(11, a fifth of the bar), index 1.5, intensity 0.75) worked out on a mesh the render
+// server warps the page's live mirror along (see CLDBubbleMesh). Without the mesh the band is the page drawn 1.08× larger.
+// 2.1.39: the band lies UNDER the bar's live blur, as in the reference (what is under the glass is blurred and bent, then
+// tinted): one blur for the whole bar instead of a second one over the band. The lit rim is the bar's own (CLDBarRim).
 static id CLDBubbleMesh(CGSize s, CGFloat strength);
 static id CLDBarMesh(CGSize s);
 @interface CLDBarEdge : UIView
@@ -621,12 +428,10 @@ static id CLDBarMesh(CGSize s);
 @end
 @implementation CLDBarEdge {
     UIView *_band, *_warp, *_portal;
-    CLDLiveBlur *_bandBlur;
     __weak UIView *_src;
-    CAShapeLayer *_bandMask, *_blurMask, *_rimMask;
-    CAGradientLayer *_rim;
+    CAShapeLayer *_bandMask;
     BOOL _meshTried, _mesh;
-    CGSize _meshSize;
+    CGSize _meshSize, _pathSize;
 }
 - (instancetype)initWithFrame:(CGRect)f {
     if ((self = [super initWithFrame:f])) {
@@ -640,33 +445,26 @@ static id CLDBarMesh(CGSize s);
         [self addSubview:_band];
         _warp = [UIView new];
         _warp.userInteractionEnabled = NO;
+        // 2.1.39: a warped layer is drawn off screen first, at the size of all it holds — here a mirror of the whole page,
+        // every frame of a playing video. The mesh takes nothing from outside the bar, so it is cut to the bar.
+        _warp.clipsToBounds = YES;
         [_band addSubview:_warp];
-        _rim = [CAGradientLayer layer];
-        _rim.startPoint = CGPointMake(0, 0);
-        _rim.endPoint = CGPointMake(1, 1);
-        _rim.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.55].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.08].CGColor,
-                        (id)[UIColor colorWithWhite:1 alpha:0.31].CGColor];
-        _rimMask = [CAShapeLayer layer];
-        _rimMask.fillColor = UIColor.clearColor.CGColor;
-        _rimMask.strokeColor = UIColor.blackColor.CGColor;
-        _rimMask.lineWidth = 0.8;
-        _rim.mask = _rimMask;
-        [self.layer addSublayer:_rim];
     }
     return self;
 }
 - (void)updateForBar:(UIView *)bar page:(UIView *)page {
     CGRect b = self.bounds;
-    CGFloat rad = b.size.height / 2, t = MIN(11, MIN(b.size.width, b.size.height) / 5);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    _rim.frame = b; _rimMask.frame = b;
-    _rimMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 0.4, 0.4) cornerRadius:MAX(0, rad - 0.4)].CGPath;
-    _band.frame = b; _bandMask.frame = b;
-    _warp.frame = b;
-    UIBezierPath *ring = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:rad];
-    [ring appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, t, t) cornerRadius:MAX(0, rad - t)]];
-    _bandMask.path = ring.CGPath;
+    if (!CGSizeEqualToSize(_pathSize, b.size)) {   // the masks are made again only for a new size
+        _pathSize = b.size;
+        CGFloat rad = b.size.height / 2, t = MIN(11, MIN(b.size.width, b.size.height) / 5);
+        _band.frame = b; _bandMask.frame = b;
+        _warp.frame = b;
+        UIBezierPath *ring = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:rad];
+        [ring appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, t, t) cornerRadius:MAX(0, rad - t)]];
+        _bandMask.path = ring.CGPath;
+    }
     if (!_meshTried || (_mesh && (fabs(_meshSize.width - b.size.width) > 0.5 || fabs(_meshSize.height - b.size.height) > 0.5))) {
         id mesh = b.size.width > 20 && b.size.height > 20 ? CLDBarMesh(b.size) : nil;
         if (mesh || b.size.width > 20) _meshTried = YES;
@@ -674,18 +472,6 @@ static id CLDBarMesh(CGSize s);
         if (mesh) @try { [_warp.layer setValue:mesh forKey:@"meshTransform"]; } @catch (__unused NSException *e) { _mesh = NO; }
         _meshSize = b.size;
     }
-    if (_mesh && !_bandBlur) {
-        // the reference blurs what is under the glass before bending it: the band's bend gets the bar's own light blur
-        _bandBlur = [[CLDLiveBlur alloc] initWithFrame:CGRectZero];
-        if (_bandBlur.live) {
-            _blurMask = [CAShapeLayer layer];
-            _blurMask.fillRule = kCAFillRuleEvenOdd;
-            _bandBlur.layer.mask = _blurMask;
-            [self insertSubview:_bandBlur aboveSubview:_band];
-        } else _bandBlur = nil;
-    }
-    _bandBlur.frame = b; _blurMask.frame = b; _blurMask.path = ring.CGPath;
-    _bandBlur.hidden = !_mesh;
     if (page && page.window && ![self isDescendantOfView:page]) {
         if (_src != page) {
             [_portal removeFromSuperview];
@@ -709,12 +495,53 @@ static id CLDBarMesh(CGSize s);
             const CGFloat m = _mesh ? 1 : 1.08;
             CGRect pr = [page convertRect:page.bounds toView:self];
             CGPoint c = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
-            _portal.bounds = CGRectMake(0, 0, page.bounds.size.width, page.bounds.size.height);
-            _portal.transform = CGAffineTransformMakeScale(m, m);
-            _portal.center = CGPointMake(c.x + (CGRectGetMidX(pr) - c.x) * m, c.y + (CGRectGetMidY(pr) - c.y) * m);
+            CGRect pb = CGRectMake(0, 0, page.bounds.size.width, page.bounds.size.height);
+            CGPoint pc = CGPointMake(c.x + (CGRectGetMidX(pr) - c.x) * m, c.y + (CGRectGetMidY(pr) - c.y) * m);
+            if (!CGRectEqualToRect(_portal.bounds, pb)) _portal.bounds = pb;
+            if (!CGAffineTransformEqualToTransform(_portal.transform, CGAffineTransformMakeScale(m, m))) _portal.transform = CGAffineTransformMakeScale(m, m);
+            if (!CGPointEqualToPoint(_portal.center, pc)) _portal.center = pc;
             _portal.hidden = NO;
         }
     } else _portal.hidden = YES;
+    [CATransaction commit];
+}
+@end
+
+// The lit rim of the bar (the reference's rim: 0.8 pt, a diagonal of white 0x8C → 0x14 → 0x50, inset 0.4 pt). Over the tint.
+@interface CLDBarRim : UIView
+@end
+@implementation CLDBarRim {
+    CAGradientLayer *_rim;
+    CAShapeLayer *_mask;
+    CGSize _size;
+}
+- (instancetype)initWithFrame:(CGRect)f {
+    if ((self = [super initWithFrame:f])) {
+        self.userInteractionEnabled = NO;
+        _rim = [CAGradientLayer layer];
+        _rim.startPoint = CGPointMake(0, 0);
+        _rim.endPoint = CGPointMake(1, 1);
+        _rim.colors = @[(id)[UIColor colorWithWhite:1 alpha:0x8C / 255.0].CGColor, (id)[UIColor colorWithWhite:1 alpha:0x14 / 255.0].CGColor,
+                        (id)[UIColor colorWithWhite:1 alpha:0x50 / 255.0].CGColor];
+        _mask = [CAShapeLayer layer];
+        _mask.fillColor = UIColor.clearColor.CGColor;
+        _mask.strokeColor = UIColor.blackColor.CGColor;
+        _mask.lineWidth = 0.8;
+        _rim.mask = _mask;
+        [self.layer addSublayer:_rim];
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    if (CGSizeEqualToSize(b.size, _size)) return;
+    _size = b.size;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _rim.frame = b; _mask.frame = b;
+    CGFloat rad = b.size.height / 2;
+    _mask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 0.4, 0.4) cornerRadius:MAX(0, rad - 0.4)].CGPath;
     [CATransaction commit];
 }
 @end
@@ -835,15 +662,16 @@ static id CLDBarMesh(CGSize s) {
 @property (nonatomic) CGFloat fade;   // the bar's own see-through (it fades out with TikTok's bar)
 - (void)showBar:(UIView *)bar rect:(CGRect)r magnify:(CGFloat)m strength:(CGFloat)s;
 @end
+// 2.1.39 (owner: «не рисуй фейковые радужные блики»): the lens is only the reference's bubble now: the bar under it a little
+// larger, bent at its rim, and a breath of light caught in the bevel (0.035, strongest at the very edge). The drawn rim and
+// the spectrum band of 2.1.16 are gone.
 @implementation CLDBarLens {
     UIView *_clip, *_warp, *_ringClip, *_portal, *_ringPortal;
-    CAShapeLayer *_ringMask, *_rimMask, *_shineMask;
-    CAGradientLayer *_rim, *_rainbow;
-    CAShapeLayer *_rainbowMask;
-    CALayer *_shine;
+    CAShapeLayer *_ringMask, *_shineMask;
+    CAGradientLayer *_shine;
     __weak UIView *_src;
     BOOL _meshTried, _mesh;   // the render server warps the mirror (the reference's lens); else the stepped rim below
-    CGSize _meshSize;
+    CGSize _meshSize, _pathSize;
     CGFloat _meshStrength;
 }
 - (instancetype)initWithFrame:(CGRect)f {
@@ -865,44 +693,15 @@ static id CLDBarMesh(CGSize s) {
         _ringMask.fillRule = kCAFillRuleEvenOdd;
         _ringClip.layer.mask = _ringMask;
         [_clip addSubview:_ringClip];
-        // a little light caught in the bevel (the reference: + 0.035 towards the rim)
-        _shine = [CALayer layer];
+        // the light in the bevel: smoothstep(−bevel, 0) across it, so from nothing inside to 0.035 at the edge
+        _shine = [CAGradientLayer layer];
+        _shine.type = kCAGradientLayerRadial;
+        _shine.startPoint = CGPointMake(0.5, 0.5);
+        _shine.endPoint = CGPointMake(1, 1);
         _shineMask = [CAShapeLayer layer];
         _shineMask.fillRule = kCAFillRuleEvenOdd;
         _shine.mask = _shineMask;
         [_clip.layer addSublayer:_shine];
-        _rim = [CAGradientLayer layer];
-        _rim.startPoint = CGPointMake(0.1, 0);
-        _rim.endPoint = CGPointMake(0.9, 1);
-        _rim.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.95].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.25].CGColor,
-                        (id)[UIColor colorWithWhite:1 alpha:0.2].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.7].CGColor];
-        _rim.locations = @[@0, @0.35, @0.7, @1];
-        _rimMask = [CAShapeLayer layer];
-        _rimMask.fillColor = UIColor.clearColor.CGColor;
-        _rimMask.strokeColor = UIColor.blackColor.CGColor;
-        _rimMask.lineWidth = 1.3;
-        _rim.mask = _rimMask;
-        [self.layer addSublayer:_rim];
-        // 2.1.16 (owner: «сделай блики радужные, как на видео, один в один»): in the video the drop's edge parts the colours
-        // (the reference's lens: red and blue bent 6 % apart) — a thin band of the spectrum round the rim, brightest where the
-        // light falls (top left) and where it leaves (bottom right), laid over in «screen» so it only adds light.
-        _rainbow = [CAGradientLayer layer];
-        if (@available(iOS 12.0, *)) _rainbow.type = kCAGradientLayerConic;
-        _rainbow.startPoint = CGPointMake(0.5, 0.5);
-        _rainbow.endPoint = CGPointMake(0.5, 0);
-        NSMutableArray *cols = [NSMutableArray array];
-        for (int i = 0; i <= 12; i++) {
-            CGFloat hue = fmod(0.62 + i / 12.0, 1.0);
-            // the spectrum is strongest on the diagonal the light runs along, faint across it
-            CGFloat lit = 0.35 + 0.65 * pow(fabs(cos((i / 12.0) * 2 * M_PI + M_PI_4)), 3);
-            [cols addObject:(id)[UIColor colorWithHue:hue saturation:0.85 brightness:1 alpha:lit].CGColor];
-        }
-        _rainbow.colors = cols;
-        _rainbowMask = [CAShapeLayer layer];
-        _rainbowMask.fillRule = kCAFillRuleEvenOdd;
-        _rainbow.mask = _rainbowMask;
-        @try { _rainbow.compositingFilter = @"screenBlendMode"; } @catch (__unused NSException *e) {}
-        [self.layer addSublayer:_rainbow];
     }
     return self;
 }
@@ -926,11 +725,11 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     portal.transform = CGAffineTransformMakeScale(m, m);
     portal.center = CGPointMake(s.width / 2 - m * (c.x - bs.width / 2), s.height / 2 - m * (c.y - bs.height / 2));
 }
+// `r` is in the bar's coordinates; `c` is where in the bar the lens' middle is (they differ while the bar is scaled up).
 - (void)showBar:(UIView *)bar rect:(CGRect)r magnify:(CGFloat)m strength:(CGFloat)st {
     UIView *host = bar.superview;
     if (!host) return;
-    // 2.1.15: the drop is there at rest too, on every layout pass of TikTok's bar — taken out and put back it made TikTok
-    // lay the bar out again (and again). Now it is only added once and otherwise moved in place.
+    // 2.1.15: added once and otherwise moved in place (taken out and put back, it made TikTok lay its bar out again)
     if (self.superview != host) { [self removeFromSuperview]; [host insertSubview:self aboveSubview:bar]; }
     else if ([host.subviews indexOfObject:self] < [host.subviews indexOfObject:bar]) [host insertSubview:self aboveSubview:bar];
     if (_src != bar) {
@@ -946,12 +745,21 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     self.frame = [host convertRect:r fromView:bar];
     CGRect b = self.bounds;
     CGFloat rad = b.size.height / 2, t = MAX(2, MIN(b.size.height / 5, 8));
-    _clip.frame = b; _clip.layer.cornerRadius = rad;
-    _warp.frame = b;
-    _ringClip.frame = b;
-    UIBezierPath *ring = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:rad];
-    [ring appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, t, t) cornerRadius:MAX(0, rad - t)]];
-    _ringMask.frame = b; _ringMask.path = ring.CGPath;
+    if (!CGSizeEqualToSize(_pathSize, b.size)) {   // masks only for a new size (it grows only while it is taken or let go)
+        _pathSize = b.size;
+        _clip.frame = b; _clip.layer.cornerRadius = rad;
+        _warp.frame = b;
+        _ringClip.frame = b;
+        UIBezierPath *ring = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:rad];
+        [ring appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, t, t) cornerRadius:MAX(0, rad - t)]];
+        _ringMask.frame = b; _ringMask.path = ring.CGPath;
+        _shine.frame = b;
+        _shineMask.frame = b; _shineMask.path = ring.CGPath;
+        // radial from the middle: transparent up to where the bevel starts, 0.035 white at the rim
+        CGFloat in = MAX(0, MIN(1, 1 - t / MAX(1, rad)));
+        _shine.locations = @[@0, @(in), @1];
+        _shine.colors = @[(id)UIColor.clearColor.CGColor, (id)UIColor.clearColor.CGColor, (id)[UIColor colorWithWhite:1 alpha:0.035].CGColor];
+    }
     CGPoint c = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
     if (_portal) CLDPlaceMirror(_portal, bar, c, b.size, m);
     // The mesh: worked out again only when the lens' size or how far it is held changes (not while it slides).
@@ -968,20 +776,7 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     // Without the mesh the rim is drawn in a step: what is under the edge band, larger still.
     _ringClip.hidden = _mesh;
     if (!_mesh && _ringPortal) CLDPlaceMirror(_ringPortal, bar, c, b.size, m * (1 + 0.06 * st));
-    _shine.frame = b;
-    _shineMask.frame = b; _shineMask.path = ring.CGPath;
-    _shine.backgroundColor = [UIColor colorWithWhite:1 alpha:0.035 * st].CGColor;
-    _rim.frame = b; _rimMask.frame = b;
-    _rimMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 0.65, 0.65) cornerRadius:MAX(0, rad - 0.65)].CGPath;
-    // the reference's bubble has no drawn edge (its bend is the edge): with the mesh only a faint one is kept, so the drop
-    // still reads where the render server would not warp a portal
-    _rim.opacity = _mesh ? 0.45 * st : 0.35 + 0.65 * st;
-    // the spectrum's band: 2.5 pt just inside the rim, as bright as the lens is bent
-    _rainbow.frame = b; _rainbowMask.frame = b;
-    UIBezierPath *band = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 0.5, 0.5) cornerRadius:MAX(0, rad - 0.5)];
-    [band appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 3, 3) cornerRadius:MAX(0, rad - 3)]];
-    _rainbowMask.path = band.CGPath;
-    _rainbow.opacity = 0.16 + 0.34 * st;
+    _shine.opacity = MIN(1, st * 3);
     self.alpha = _fade * (_mesh ? 1 : MIN(1, st * 1.6));
     self.hidden = _fade < 0.01;
     [CATransaction commit];
@@ -994,35 +789,27 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     UIVisualEffectView *_glassBG;      // Liquid Glass: the capsule itself (the system's material, when there is no live blur)
     CLDLiveBlur *_liveBG;              // 2.1.12: the live, see-through blur of what is behind the bar
     UIView *_liveTint;                 // its faint tint
-    CLDBarEdge *_edge;                 // 2.1.13: the bent edge band and the lit rim
+    CLDBarEdge *_edge;                 // 2.1.13: the bent edge band (under the blur since 2.1.39)
+    CLDBarRim *_rim;                   // 2.1.39: the lit rim, over the tint
     CLDBarLens *_barLens;              // 2.1.12: the held lens (a mirror of the bar)
     UILongPressGestureRecognizer *_press;
-    CGFloat _mx, _mHold;               // where the drop is along the bar (NAN = not placed yet), how far it is a lens (0…1)
-    BOOL _mDragging, _mMoved;
-    BOOL _mHopping;                    // 2.1.38: travelling to a newly opened tab (the drop flows over, half a lens)
-    CGFloat _mDragX, _mDownX;
-    __weak CLDM3Item *_mFrom;
-    CFTimeInterval _mTickAt, _mTouchedAt;
+    // 2.1.39: the drop (Telegram's mechanics). Its x on a spring; while held, the finger's x plus an offset that springs to 0.
+    CLDSpring _mx;                     // x: NAN = not placed yet
+    CLDSpring _mOff;                   // held: how far the drop still is from the finger
+    CGFloat _mFinger;                  // held: the finger, kept between the first and the last tab's middle
+    CGFloat _mHold;                    // how far the drop has grown into the held lens (0…1)
+    BOOL _mHeld;
+    __weak CLDM3Item *_mOver;          // held: the tab nearest the finger (a tick of the Taptic Engine when it changes)
+    CFTimeInterval _mTickAt;
+    // the whole bar swells to 1.019 while the drop is held, about a point drawn toward the finger (Telegram: 380 ms, ease out quint)
+    CGFloat _bsFrom, _bsTo, _bsF;
+    CFTimeInterval _bsAt;
+    CGPoint _pivot;                    // from the bar's middle
     UIColor *_quietC, *_litC;         // the tabs' glyphs: away from the drop, and on it
-    UIView *_selPill;                  // Liquid Glass: the resting selection (a soft grey pill, no accent)
-    CLDGlassDrop *_drop;               // Liquid Glass: the held selection
-    UIVisualEffectView *_appleLens;    // 2.1.36: the held drop as Apple's glass (iOS 26+)
+    UIView *_selPill;                  // Liquid Glass: the resting drop (white 34/255 on dark glass, black 20/255 on light)
     CADisplayLink *_dropLink;
-    CLDSpring _dx, _da, _st;           // the drop's x, its size (pill → drop) and its stretch
-    CLDSpring _dl;                     // 2.1.10: how much of a lens it is (0 pill … 1 held)
-    CGFloat _dropTargetL;
-    NSInteger _dropPhase;              // 0 at rest, 1 flowing after a tap, 2 held, 3 landing after a hold
-    CGFloat _flowDist;                 // a tap's flight: how far it had to go
-    UIColor *_inkC, *_blueC;           // the tabs' glyphs: plain, and the open (or lens-covered) tab's blue
     BOOL _fromDrop;                    // the tap comes from a released drop
-    CGFloat _dropTargetX, _dropTargetA, _dropY;
-    BOOL _dropReleasing;
-    CLDM3Item *_dropTo;
     BOOL _glassLight;                  // light glass and dark glyphs (light theme outside the feeds)
-    UILongPressGestureRecognizer *_hold;
-    UIPanGestureRecognizer *_drag;
-    BOOL _holding;
-    CLDM3Item *_holdStart;
     NSInteger _styleBuilt;
     BOOL _switchPending;     // a tab switch animation is scheduled for the next run-loop turn
     CFTimeInterval _freezeUntil;   // 2.1.1: re-tap of the open tab — titles hold still until then
@@ -1038,12 +825,11 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
         _items = [NSMutableArray array];
         _selected = -1;
         _styleBuilt = -1;
-        // Liquid Glass (2.1.12, as in the reference): the drop on the OPEN tab is taken at the touch itself (no wait) and can be slid
-        // along the bar; letting go over another tab opens it, a touch that did not move is the open tab's re-tap. A touch on
-        // any other tab stays that tab's own.
-        _mx = NAN;
+        _mx = (CLDSpring){ NAN, 0 };
+        // 2.1.39 (Telegram, MainTabsLayout): the drop is taken by a long press anywhere on the bar (its long press, 0.75 of
+        // the system's: 0.3 s), even one that has moved meanwhile. A shorter touch is the tab's own tap.
         _press = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(pressed:)];
-        _press.minimumPressDuration = 0;
+        _press.minimumPressDuration = 0.3;
         _press.allowableMovement = CGFLOAT_MAX;
         _press.cancelsTouchesInView = YES;
         _press.delaysTouchesBegan = NO;
@@ -1065,11 +851,9 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return YES; }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     if (g != _press) return YES;
-    // 2.1.14: as in the reference, the drop is held and dragged whatever the motion setting («Уменьшение движения» used to
-    // switch the drag off altogether).
-    if (CLDBarDesign() != 1) return NO;
-    CLDM3Item *sel = [self selectedItem];
-    return sel && CGRectContainsPoint(CGRectInset(sel.frame, -2, -8), [g locationInView:self]);
+    if (CLDBarDesign() != 1 || ![self selectedItem]) return NO;
+    CLDM3Item *it = [self itemAtX:[g locationInView:self].x];
+    return it && !it.plus;
 }
 
 - (void)buildStyle {
@@ -1078,23 +862,16 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     _styleBuilt = d;
     if (d == 1) {
         if (!_selPill) {
-            // 2.1.36 (owner: «ликвид глас ужасен, сделай, чтобы невозможно было отличить от маргиТ»): the reference draws
-            // Telegram's glass shader, which copies Apple's liquid glass; on iOS 26+ the bar IS Apple's glass (no home-made
-            // live blur, no drawn rim). Older iOS keeps the 2.1.12 path.
-            // 2.1.37 (owner: «формы норм, но это просто чёрная штука, а должно быть размытие, стекло, рассеивание»): Apple's
-            // glass alone over a dark video showed almost nothing of it. As Telegram's glass bar (blur3): what is under the
-            // bar blurred live, a tint over it, and the glass itself (Apple's, clear: its lensing and lit rim) on top.
+            // 2.1.38 (owner: «понижение прозрачности не должно влиять; прозрачнее, как у эталона»): iOS makes every system
+            // material (Apple's glass too) opaque with «Понижение прозрачности». The bar is the mod's own glass, with the
+            // reference's numbers (UiStyle LIQUID): the page bent at the rim (CLDBarEdge) and blurred lightly (CLDLiveBlur),
+            // the surface's colour at 0x2E over it, the lit rim (CLDBarRim). The system's material only without a live blur.
             _liveBG = [[CLDLiveBlur alloc] initWithFrame:CGRectZero];
             _liveBG.clipsToBounds = YES;
             _liveBG.layer.cornerCurve = kCACornerCurveContinuous;
             _liveTint = [UIView new];
             _liveTint.userInteractionEnabled = NO;
             _liveTint.layer.cornerCurve = kCACornerCurveContinuous;
-            // 2.1.38 (owner: «сделай, чтобы понижение прозрачности на него не влияло; более прозрачным, прям как у маргиТ»):
-            // iOS turns every system material (Apple's glass included) opaque with «Понижение прозрачности» — that was the
-            // black bar. The bar is the mod's own glass again for everyone, with the reference's numbers (UiStyle LIQUID:
-            // a light blur, the surface's colour at 0x2E, the bevel and lit rim of CLDBarEdge); the system's material only
-            // where no live blur exists.
             if (!_liveBG.live) {
                 _liveBG = nil;
                 _glassBG = [[UIVisualEffectView alloc] initWithEffect:[CLDTheme glassEffectTint:nil clear:YES interactive:NO]];
@@ -1105,22 +882,21 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
             _selPill = [UIView new];
             _selPill.userInteractionEnabled = NO;
             _selPill.layer.cornerCurve = kCACornerCurveContinuous;
+            _edge = [[CLDBarEdge alloc] initWithFrame:CGRectZero];
+            _rim = [[CLDBarRim alloc] initWithFrame:CGRectZero];
         }
+        // bottom to top: the bent band, the blur (of the page and the band), the tint, the rim, the resting drop, the tabs
         UIView *bg = _liveBG ?: _glassBG;
-        if (!_edge) _edge = [[CLDBarEdge alloc] initWithFrame:CGRectZero];
-        if (bg.superview != self) [self insertSubview:bg atIndex:0];
-        if (_liveTint.superview != self) [self insertSubview:_liveTint aboveSubview:bg];
-        if (_liveBG && _glassBG && _glassBG.superview != self) [self insertSubview:_glassBG aboveSubview:_liveTint];
-        if (_edge && _edge.superview != self) [self insertSubview:_edge aboveSubview:_liveTint];
-        if (_selPill.superview != self) [self insertSubview:_selPill aboveSubview:_edge ?: (_liveBG && _glassBG ? (UIView *)_glassBG : _liveTint)];
+        NSMutableArray<UIView *> *stack = [NSMutableArray array];
+        UIView *order[] = { _edge, bg, _liveTint, _rim, _selPill };
+        for (size_t i = 0; i < sizeof order / sizeof order[0]; i++) if (order[i]) [stack addObject:order[i]];
+        for (NSUInteger i = 0; i < stack.count; i++)
+            if (i >= self.subviews.count || self.subviews[i] != stack[i]) [self insertSubview:stack[i] atIndex:(NSInteger)i];
     } else {
         [self endDrop];
-        [_liveBG removeFromSuperview];
-        [_liveTint removeFromSuperview];
-        [_edge removeFromSuperview];
-        [_glassBG removeFromSuperview];
-        [_selPill removeFromSuperview];
-        [_barLens removeFromSuperview];
+        for (UIView *v in @[_liveBG ?: NSNull.null, _liveTint ?: NSNull.null, _edge ?: NSNull.null, _rim ?: NSNull.null,
+                            _glassBG ?: NSNull.null, _selPill ?: NSNull.null, _barLens ?: NSNull.null])
+            if ([v isKindOfClass:UIView.class]) [v removeFromSuperview];
     }
     self.layer.shadowOpacity = d == 1 ? 0 : d == 2 ? 0.10 : 0.25;
     self.layer.shadowRadius = d == 1 ? 0 : d == 2 ? 6 : 12;
@@ -1130,38 +906,27 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     return _selected >= 0 && _selected < (NSInteger)_items.count && !_items[_selected].plus ? _items[_selected] : nil;
 }
 
-// The resting selection: a pill inside the tab's slot, as tall as the icon with its title.
-- (CGRect)pillRectFor:(CLDM3Item *)it {
-    CGRect f = it.frame;
-    CGFloat w = MIN(f.size.width - 6, 78), h = MIN(f.size.height - 10, 46);
-    return CGRectMake(CGRectGetMidX(f) - w / 2, CGRectGetMidY(f) - h / 2, w, h);
-}
-
-// Looks that follow the items' (unchanged) frames: the glass, the pill, Nothing's corners.
+// Looks that follow the items' (unchanged) frames: the glass, the drop, Nothing's corners.
 - (void)styleLayout {
     NSInteger d = CLDBarDesign();
     CGRect b = self.bounds;
     if (d == 2) self.layer.cornerRadius = MIN(b.size.height / 2.0, 20);
     if (d != 1) return;
-    for (UIView *v in @[_liveBG ?: (UIView *)_glassBG, _liveTint]) {
+    UIView *layers[] = { _liveBG ?: (UIView *)_glassBG, _liveTint, _edge, _rim };
+    for (size_t i = 0; i < sizeof layers / sizeof layers[0]; i++) {
+        UIView *v = layers[i];
         if (!v) continue;
-        v.frame = b;
-        v.layer.cornerRadius = self.layer.cornerRadius;
+        if (!CGRectEqualToRect(v.frame, b)) v.frame = b;
+        if (v.layer.cornerRadius != self.layer.cornerRadius && v != _edge && v != _rim) v.layer.cornerRadius = self.layer.cornerRadius;
     }
-    if (_liveBG && _glassBG) { _glassBG.frame = b; _glassBG.layer.cornerRadius = self.layer.cornerRadius; }
-    _edge.frame = b;
     [_edge updateForBar:self page:CLDTabController(self.tabBar).selectedViewController.view];
     if (_dropLink) return;   // in motion: the drop's own tick places it
     CLDM3Item *sel = [self selectedItem];
     _selPill.hidden = sel == nil;
     if (!sel) return;
-    // 2.1.38: a drop resting elsewhere travels to the open tab (it used to jump there when TikTok switched the tab itself)
-    if (!isnan(_mx) && fabs(_mx - CGRectGetMidX(sel.frame)) > 1 && self.window && !self.hidden) {
-        if (fabs(_mx - CGRectGetMidX(sel.frame)) > [self slotWidth] * 0.5) _mHopping = YES;
-        [self kickDrop];
-        return;
-    }
-    _mx = CGRectGetMidX(sel.frame);
+    // a drop resting elsewhere travels to the open tab on the spring (also when TikTok switched the tab itself)
+    if (!isnan(_mx.x) && fabs(_mx.x - CGRectGetMidX(sel.frame)) > 0.5 && self.window && !self.hidden) { [self kickDrop]; return; }
+    _mx = (CLDSpring){ CGRectGetMidX(sel.frame), 0 };
     [self placeRestDrop];
     [self paintGlyphs];
 }
@@ -1170,148 +935,129 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     for (CLDM3Item *it in _items) if (!it.hidden && x >= CGRectGetMinX(it.frame) && x <= CGRectGetMaxX(it.frame)) return it;
     return nil;
 }
-
-// The tabs' own glyphs under the drop are cut out of them (the drop shows them magnified instead).
-- (void)cutHolesFor:(CGRect)hole {
+// The tab whose middle is nearest (Telegram: findNearestVisibleChildByX), «+» left out.
+- (CLDM3Item *)tabNearX:(CGFloat)x {
+    CLDM3Item *best = nil;
+    CGFloat bd = CGFLOAT_MAX;
     for (CLDM3Item *it in _items) {
-        if (CGRectIsNull(hole) || CGRectIsEmpty(hole) || !CGRectIntersectsRect(it.frame, hole)) {
-            if (it.layer.mask) it.layer.mask = nil;
-            continue;
-        }
-        CAShapeLayer *m = [it.layer.mask isKindOfClass:CAShapeLayer.class] ? (CAShapeLayer *)it.layer.mask : nil;
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        if (!m) { m = [CAShapeLayer layer]; m.fillRule = kCAFillRuleEvenOdd; it.layer.mask = m; }
-        m.frame = it.bounds;
-        CGRect h = CGRectInset([self convertRect:hole toView:it], 2, 2);
-        UIBezierPath *p = [UIBezierPath bezierPathWithRect:CGRectInset(it.bounds, -60, -60)];
-        [p appendPath:[UIBezierPath bezierPathWithRoundedRect:h cornerRadius:h.size.height / 2.0]];
-        m.path = p.CGPath;
-        [CATransaction commit];
+        if (it.hidden || it.plus) continue;
+        CGFloat d = fabs(CGRectGetMidX(it.frame) - x);
+        if (d < bd) { bd = d; best = it; }
     }
+    return best;
+}
+// Telegram's clampXToChildrenCenters: the held drop goes no further than the first and the last tab's middle.
+- (CGFloat)clampToTabs:(CGFloat)x {
+    CGFloat lo = CGFLOAT_MAX, hi = -CGFLOAT_MAX;
+    for (CLDM3Item *it in _items) {
+        if (it.hidden || it.plus) continue;
+        lo = MIN(lo, CGRectGetMidX(it.frame)); hi = MAX(hi, CGRectGetMidX(it.frame));
+    }
+    return lo > hi ? x : MIN(MAX(x, lo), hi);
 }
 
-- (CGFloat)clampDropX:(CGFloat)x {
-    CGFloat w = _drop.bounds.size.width, W = self.bounds.size.width;
-    return MIN(MAX(x, w / 2 - 4), W - w / 2 + 4);
-}
-
-// 2.1.12 (owner: the reference's bar as the model). The drop slides on soft exponential easing, no spring and no overshoot: it
-// follows a finger closely and moves between tabs softly; it grows into the lens while held. The knobs:
-static const double kDropFollow = 0.040;   // s: how closely the drop follows the finger
-static const double kDropSlide = 0.090;    // s: how softly it slides to a newly opened tab
-static const double kDropGrow = 0.070;     // s: how fast it grows into the lens and back
-static const CGFloat kLensWider = 12, kLensTaller = 16;   // pt per side past the resting drop's size when fully held
-static const CGFloat kLensMagnify = 0.06;  // the bar under the lens is drawn this much larger
-// 2.1.15 (owner: «каплю сделай тоже стеклянной, и такой же эффект у неё при перетаскивании, как на видео»): the drop is the
-// lens at rest too — the resting drop's size, its rim bent half as hard; held, it grows and bends fully.
-__attribute__((unused)) static const CGFloat kRestBend = 0.5;   // 2.1.15–2.1.20 only
+// The reference's drop and lens sizes: at rest a tab's slot less 2 pt each side and the bar less 4 pt top and bottom; held,
+// 12 / 16 pt wider / taller each side than that, as far as it is held, what is under it 6 % larger.
+static const double kDropGrow = 0.070;     // s: how fast it grows into the lens and back (the reference)
+static const CGFloat kLensWider = 12, kLensTaller = 16;
+static const CGFloat kLensMagnify = 0.06;
+static const CGFloat kBarSwell = 0.019;    // Telegram: the bar while the drop is held
+static const double kBarSwellTime = 0.38;
 
 - (CGFloat)slotWidth {
     NSUInteger n = 0;
     for (CLDM3Item *it in _items) if (!it.hidden) n++;
-    return n ? (self.bounds.size.width - 12) / n : self.bounds.size.width;
+    return n ? (self.bounds.size.width - 8) / n : self.bounds.size.width;
 }
-// The resting drop: as wide as a tab, a few points short of the bar's height.
 - (CGRect)restRectAt:(CGFloat)x {
     CGFloat w = MAX(20, [self slotWidth] - 4), h = MAX(20, self.bounds.size.height - 8);
     return CGRectMake(x - w / 2, CGRectGetMidY(self.bounds) - h / 2, w, h);
 }
+// Where a point of the bar is drawn while the bar is swollen (its sublayers are scaled about the pivot).
+- (CGRect)swollen:(CGRect)r {
+    CGFloat s = 1 + kBarSwell * _bsF;
+    if (s == 1) return r;
+    CGPoint c = CGPointMake(CGRectGetMidX(self.bounds) + _pivot.x, CGRectGetMidY(self.bounds) + _pivot.y);
+    return CGRectMake(c.x + (r.origin.x - c.x) * s, c.y + (r.origin.y - c.y) * s, r.size.width * s, r.size.height * s);
+}
+- (void)applySwell {
+    CGFloat s = 1 + kBarSwell * _bsF;
+    CATransform3D t = CATransform3DIdentity;
+    if (s != 1) {
+        t = CATransform3DMakeTranslation(_pivot.x, _pivot.y, 0);
+        t = CATransform3DScale(t, s, s, 1);
+        t = CATransform3DTranslate(t, -_pivot.x, -_pivot.y, 0);
+    }
+    if (!CATransform3DEqualToTransform(self.layer.sublayerTransform, t)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        self.layer.sublayerTransform = t;
+        [CATransaction commit];
+    }
+}
+// Telegram's checkPivot: the touch drawn toward the edge (r → 1.5 r / (r + 0.5)), three times as far up or down.
+- (void)pivotAt:(CGPoint)p {
+    CGRect b = self.bounds;
+    CGFloat hw = b.size.width / 2, hh = b.size.height / 2;
+    if (hw <= 0 || hh <= 0) return;
+    CGFloat dx = p.x - hw, dy = p.y - hh, nx = dx / hw, ny = dy / hh, r = sqrt(nx * nx + ny * ny);
+    CGFloat k = r > 1e-4 ? (1.5 * r / (r + 0.5)) / r : 1;
+    _pivot = CGPointMake(dx * k, dy * k * 3);
+}
+- (void)swellTo:(CGFloat)to {
+    if (_bsTo == to) return;
+    _bsFrom = _bsF; _bsTo = to; _bsAt = CACurrentMediaTime();
+}
+
 - (void)placeRestDrop {
-    if (isnan(_mx)) return;
-    CGRect r = [self restRectAt:_mx];
+    if (isnan(_mx.x)) return;
+    CGRect r = [self restRectAt:_mx.x];
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _selPill.frame = r;
     _selPill.layer.cornerRadius = r.size.height / 2;
-    _selPill.alpha = 1 - _mHold;
+    _selPill.alpha = 1 - _mHold;   // the resting drop fades as it grows into the lens
     _selPill.hidden = NO;
     [CATransaction commit];
     [self placeLens];
 }
-// 2.1.36: on iOS 26+ the held drop is Apple's clear, interactive glass — the reference's lens (Telegram's shader) is a copy
-// of it. Its size and timing are the reference's (rest → held: 12 / 16 pt wider / taller each side, as far as it is held,
-// the lens 6 % larger), it lies over the tabs and refracts them, and it fades in as it grows out of the resting drop.
-- (void)placeAppleLens {
-    BOOL show = CLDBarDesign() == 1 && !isnan(_mx) && self.window && self.superview && [self selectedItem] && _mHold > 0.01 && !self.hidden && self.alpha > 0.01;
-    if (!show) { _appleLens.hidden = YES; return; }
-    if (!_appleLens) {
-        _appleLens = [[UIVisualEffectView alloc] initWithEffect:[CLDTheme glassEffectTint:nil clear:YES interactive:YES]];
-        _appleLens.userInteractionEnabled = NO;
-        _appleLens.clipsToBounds = YES;
-        _appleLens.layer.cornerCurve = kCACornerCurveContinuous;
-        _appleLens.layer.shadowColor = UIColor.blackColor.CGColor;
-        _appleLens.layer.shadowOpacity = 0.18;
-        _appleLens.layer.shadowRadius = 10;
-        _appleLens.layer.shadowOffset = CGSizeMake(0, 3);
-    }
-    if (_appleLens.superview != self) [self addSubview:_appleLens];
-    [self bringSubviewToFront:_appleLens];
+// The lens over the bar (CLDBarLens), only while the drop is held or still shrinking back.
+- (void)placeLens {
+    if (CLDBarDesign() != 1 || isnan(_mx.x) || !self.window || !self.superview || ![self selectedItem] || _mHold < 0.01) { _barLens.hidden = YES; return; }
+    if (!_barLens) _barLens = [[CLDBarLens alloc] initWithFrame:CGRectZero];
+    CGRect r = [self swollen:CGRectInset([self restRectAt:_mx.x], -kLensWider * _mHold, -kLensTaller * _mHold)];
     for (UIView *up = self.superview; up && up != self.window; up = up.superview) {   // it rises above the bar
         if (up.clipsToBounds) up.clipsToBounds = NO;
         if (up == self.tabBar) break;
     }
-    CGRect rest = [self restRectAt:_mx];
-    CGRect r = CGRectInset(rest, -kLensWider * _mHold, -kLensTaller * _mHold);
-    CGFloat m = 1 + kLensMagnify * _mHold;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _appleLens.hidden = NO;
-    _appleLens.bounds = CGRectMake(0, 0, r.size.width, r.size.height);
-    _appleLens.center = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
-    _appleLens.transform = CGAffineTransformMakeScale(m, m);
-    _appleLens.layer.cornerRadius = r.size.height / 2;
-    _appleLens.alpha = MIN(1, _mHold * 1.6);
-    [CATransaction commit];
-}
-
-// The glass drop over the open tab (CLDBarLens): grown and bent harder as far as it is held.
-// 2.1.21 (owner: «полностью замени на прямой порт… максимально точный перенос 1:1»): as in the reference, the drop at
-// rest is the flat pill (white 13 % on a dark bar, black 8 % on a light one); the glass lens exists only while the drop
-// is held, grows out of it and bends as hard as it is held (0.12 × hold). This takes back the 2.1.15 glass drop at rest.
-- (void)placeLens {
-    _appleLens.hidden = YES;   // 2.1.38: Apple's glass is not used for the drop (opaque with «Понижение прозрачности»)
-    if (CLDBarDesign() != 1 || isnan(_mx) || !self.window || !self.superview || ![self selectedItem] || _mHold < 0.01) { _barLens.hidden = YES; return; }
-    if (!_barLens) _barLens = [[CLDBarLens alloc] initWithFrame:CGRectZero];
-    CGRect r = CGRectInset([self restRectAt:_mx], -kLensWider * _mHold, -kLensTaller * _mHold);
-    if (_mHold > 0.01)   // the lens rises above the bar: what holds the bar must not cut it off
-        for (UIView *up = self.superview; up && up != self.window; up = up.superview) {
-            if (up.clipsToBounds) up.clipsToBounds = NO;
-            if (up == self.tabBar) break;
-        }
     _barLens.fade = self.hidden ? 0 : self.alpha;
     [_barLens showBar:self rect:r magnify:1 + kLensMagnify * _mHold strength:_mHold];
 }
 - (UIView *)lensView { return _barLens; }
 - (void)setHidden:(BOOL)hidden {
     [super setHidden:hidden];
-    if (hidden) { _barLens.hidden = YES; _appleLens.hidden = YES; } else [self placeLens];
+    if (hidden) _barLens.hidden = YES; else [self placeLens];
 }
 - (void)setAlpha:(CGFloat)alpha {
     [super setAlpha:alpha];
-    // 2.1.16 (owner: «капля часто не отображается»): after the bar faded out and back in, the drop stayed hidden until the
-    // next layout of the bar. It comes back with the bar's own alpha now.
+    // 2.1.16: the lens comes back with the bar's own alpha
     if (_barLens) { _barLens.fade = self.hidden ? 0 : alpha; if (alpha > 0.01) [self placeLens]; else _barLens.hidden = YES; }
-    if (_appleLens) { if (alpha > 0.01) [self placeLens]; else _appleLens.hidden = YES; }
 }
 - (void)removeFromSuperview {
     [_barLens removeFromSuperview];
-    [_appleLens removeFromSuperview];
     [super removeFromSuperview];
 }
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (!self.window) { _barLens.hidden = YES; _appleLens.hidden = YES; } else [self placeLens];
+    if (!self.window) { _barLens.hidden = YES; [_dropLink invalidate]; _dropLink = nil; } else [self placeLens];
 }
+// The tab under the drop is lit; the colour follows the drop as it slides (the reference's «lift»).
 - (void)paintGlyphs {
     if (!_quietC || !_litC) return;
     CGFloat slot = MAX(1, [self slotWidth]);
     for (CLDM3Item *it in _items) {
         if (it.hidden || it.plus) continue;
-        it.icon.transform = CGAffineTransformIdentity;
-        it.label.transform = CGAffineTransformIdentity;
-        // The tab under the drop is lit; the colour follows the drop as it slides (the reference's «lift»).
-        CGFloat lift = isnan(_mx) ? 0 : MAX(0, 1 - fabs(CGRectGetMidX(it.frame) - _mx) / slot);
+        CGFloat lift = isnan(_mx.x) ? 0 : MAX(0, 1 - fabs(CGRectGetMidX(it.frame) - _mx.x) / slot);
         lift = round(lift * 20) / 20;
         UIColor *c = CLDBlendColor(_quietC, _litC, lift);
         if (!it.avatar && ![it.icon.tintColor isEqual:c]) it.icon.tintColor = c;
@@ -1320,6 +1066,8 @@ __attribute__((unused)) static const CGFloat kRestBend = 0.5;   // 2.1.15–2.1.
 }
 
 static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
+    if (t <= 0) return a;
+    if (t >= 1) return b;
     CGFloat r1 = 0, g1 = 0, b1 = 0, a1 = 1, r2 = 0, g2 = 0, b2 = 0, a2 = 1;
     if (![a getRed:&r1 green:&g1 blue:&b1 alpha:&a1] || ![b getRed:&r2 green:&g2 blue:&b2 alpha:&a2]) return t < 0.5 ? a : b;
     return [UIColor colorWithRed:r1 + (r2 - r1) * t green:g1 + (g2 - g1) * t blue:b1 + (b2 - b1) * t alpha:a1 + (a2 - a1) * t];
@@ -1338,84 +1086,93 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
 - (void)endDrop {
     [_dropLink invalidate];
     _dropLink = nil;
-    _mDragging = NO;
+    _mHeld = NO;
     _mHold = 0;
-    if (CLDBarDesign() != 1) { _barLens.hidden = YES; _appleLens.hidden = YES; }
+    _bsF = _bsFrom = _bsTo = 0;
+    [self applySwell];
+    if (CLDBarDesign() != 1) _barLens.hidden = YES;
     [self styleLayout];
 }
+
+static CGFloat CLDEaseOutQuint(CGFloat t) { t = MIN(1, MAX(0, t)); CGFloat u = 1 - t; return 1 - u * u * u * u * u; }
 
 - (void)dropTick:(CADisplayLink *)l {
     if (!self.window || CLDBarDesign() != 1) { [self endDrop]; return; }
     CFTimeInterval now = CACurrentMediaTime();
-    double dt = _mTickAt > 0 ? MIN(0.064, MAX(0.001, now - _mTickAt)) : 1.0 / 60;
+    double dt = _mTickAt > 0 ? MIN(0.05, MAX(0.001, now - _mTickAt)) : 1.0 / 60;
     _mTickAt = now;
-    // a finger that went away without an end or a cancel does not keep the drop held (the reference: 4 s)
-    if (_mDragging && now - _mTouchedAt > 4.0) _mDragging = NO;
     CLDM3Item *sel = [self selectedItem];
-    CGFloat goal = _mDragging ? _mDragX : sel ? CGRectGetMidX(sel.frame) : _mx;
-    if (isnan(_mx)) _mx = goal;
-    if (isnan(goal)) { [self endDrop]; return; }
-    _mx += (goal - _mx) * (1 - exp(-dt / (_mDragging ? kDropFollow : kDropSlide)));
-    // 2.1.38 (owner: «анимация перехода между вкладками: капля перелазить должна, в маргиТ / ТГ это есть»): on its way to
-    // a tab opened with a tap the drop rises into a part of the lens and settles back as it arrives.
-    BOOL travelling = _mHopping && !_mDragging && fabs(goal - _mx) > [self slotWidth] * 0.18;
-    CGFloat want = _mDragging ? 1 : travelling ? 0.45 : 0;
+    if (_mHeld) {
+        // Telegram: the drop sits under the finger; where it was taken from is an offset that springs away
+        CLDSpringStep(&_mOff, 0, dt);
+        _mx = (CLDSpring){ _mFinger + _mOff.x, 0 };
+    } else {
+        CGFloat goal = sel ? CGRectGetMidX(sel.frame) : _mx.x;
+        if (isnan(goal)) { [self endDrop]; return; }
+        if (isnan(_mx.x)) _mx = (CLDSpring){ goal, 0 };
+        CLDSpringStep(&_mx, goal, dt);
+        if (CLDSpringResting(_mx, goal)) _mx = (CLDSpring){ goal, 0 };
+    }
+    CGFloat want = _mHeld ? 1 : 0;
     _mHold += (want - _mHold) * (1 - exp(-dt / kDropGrow));
-    BOOL moving = fabs(goal - _mx) > 0.5 || fabs(want - _mHold) > 0.01;
-    if (!moving) { _mx = goal; _mHold = want; _mHopping = NO; }
-    [self placeRestDrop];   // and the glass drop over it
+    if (fabs(want - _mHold) < 0.005) _mHold = want;
+    CGFloat sp = CLDEaseOutQuint((now - _bsAt) / kBarSwellTime);
+    _bsF = _bsFrom + (_bsTo - _bsFrom) * sp;
+    [self applySwell];
+    [self placeRestDrop];   // and the lens over it
     [self paintGlyphs];
-    if (!moving && !_mDragging) { [_dropLink invalidate]; _dropLink = nil; }
+    BOOL resting = !_mHeld && _mHold == want && sp >= 1 && (!sel || (_mx.x == CGRectGetMidX(sel.frame) && _mx.v == 0));
+    if (resting) { [_dropLink invalidate]; _dropLink = nil; }
 }
 
 - (void)pressed:(UILongPressGestureRecognizer *)g {
     if (CLDBarDesign() != 1) return;
     CGPoint p = [g locationInView:self];
-    CGRect b = self.bounds;
-    _mTouchedAt = CACurrentMediaTime();
     switch (g.state) {
-        case UIGestureRecognizerStateBegan:
-            _mFrom = [self selectedItem];
-            if (!_mFrom) return;
-            _mDragging = YES; _mMoved = NO;
-            _mDragX = _mDownX = p.x;
+        case UIGestureRecognizerStateBegan: {
+            CLDM3Item *sel = [self selectedItem];
+            if (!sel) return;
+            _mHeld = YES;
+            _mFinger = [self clampToTabs:p.x];
+            CGFloat from = isnan(_mx.x) ? CGRectGetMidX(sel.frame) : _mx.x;
+            _mOff = (CLDSpring){ from - _mFinger, _mx.v };
+            _mOver = [self tabNearX:_mFinger];
+            [self pivotAt:p];
+            [self swellTo:1];
             [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft] impactOccurred];
             [self kickDrop];
-            {   // once a minute at most: whether the drop was taken and how its lens is drawn (the developer report)
-                static CFTimeInterval said;
-                if (_mTouchedAt - said > 60) { said = _mTouchedAt; CLDLog(@"lg drop: held on tab %ld", (long)_selected); }
-            }
+            static CFTimeInterval said;   // once a minute at most, for the developer report
+            if (CACurrentMediaTime() - said > 60) { said = CACurrentMediaTime(); CLDLog(@"lg drop: held on tab %ld", (long)_selected); }
             break;
+        }
         case UIGestureRecognizerStateChanged: {
-            if (!_mDragging) return;
-            if (fabs(p.x - _mDownX) > 8) _mMoved = YES;
-            // the reference: the drop follows the finger to the bar's very ends
-            CGFloat lo = CGRectGetMinX(b), hi = CGRectGetMaxX(b);
-            CGFloat old = _mDragX;
-            _mDragX = MAX(lo, MIN(hi, p.x));
-            CLDM3Item *a = [self itemAtX:old], *c = [self itemAtX:_mDragX];
-            if (c && a != c && !c.plus) [[UISelectionFeedbackGenerator new] selectionChanged];
+            if (!_mHeld) return;
+            _mFinger = [self clampToTabs:p.x];
+            [self pivotAt:p];
+            CLDM3Item *over = [self tabNearX:_mFinger];
+            if (over && over != _mOver) { _mOver = over; [[UISelectionFeedbackGenerator new] selectionChanged]; }
             [self kickDrop];
             break;
         }
-        case UIGestureRecognizerStateEnded: {
-            if (!_mDragging) return;
-            _mDragging = NO;
-            CLDM3Item *over = [self itemAtX:_mDragX], *from = _mFrom;
-            [self kickDrop];
-            if (!_mMoved || !over || over == from) { if (from) [self tapped:from]; }   // not moved: the open tab's re-tap
-            else if (!over.plus) {
+        case UIGestureRecognizerStateEnded:
+        case UIGestureRecognizerStateCancelled:
+        case UIGestureRecognizerStateFailed: {
+            if (!_mHeld) return;
+            _mHeld = NO;
+            [self swellTo:0];
+            // Telegram: let go, the drop springs from where it is to the tab nearest the finger, which is opened
+            _mx = (CLDSpring){ _mFinger + _mOff.x, 0 };
+            CLDM3Item *over = [self tabNearX:_mFinger], *sel = [self selectedItem];
+            if (g.state == UIGestureRecognizerStateEnded && over && over != sel) {
                 [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
                 _fromDrop = YES;
                 [self tapped:over];
                 _fromDrop = NO;
             }
-            break;
-        }
-        default:
-            _mDragging = NO;
             [self kickDrop];
             break;
+        }
+        default: break;
     }
 }
 
@@ -1485,7 +1242,10 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
         [self switchFrom:old];
     }
     NSInteger dsn = CLDBarDesign();
-    if (dsn == 1 && _fromDrop) { if (it.plus) CLDPlusTap(src); else CLDTabTap(src);
+    // 2.1.39 (owner: «при переходе между вкладками текст и картинки на таббаре трясутся»): with Liquid Glass the tapped tab
+    // shrank to 0.9 and came back on a bouncy spring (damping 0.5) while TikTok laid the bar out under it. Neither Telegram
+    // nor the reference moves a tab on a tap: only the drop goes over.
+    if (dsn == 1) { if (it.plus) CLDPlusTap(src); else CLDTabTap(src);
         __weak typeof(self) wd = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [wd sync:YES]; });
         return; }
@@ -1665,7 +1425,8 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
             // 2.1.12 (the reference's look): a faint tint over the live blur, the resting drop a little lighter (darker on light).
             // 2.1.37: Telegram tints its glass with the page's colour; lighter here, so the blur under it shows
             // 2.1.38: the reference's tint — the surface's colour (the page mixed 7 % toward the ink) at 0x2E (18 %)
-            _liveTint.backgroundColor = light ? [UIColor colorWithWhite:0.93 alpha:46.0 / 255] : [UIColor colorWithWhite:0.12 alpha:46.0 / 255];
+            // 2.1.39: exactly the reference's surface (the page 7 % toward the ink: white 0.93 on light, 0.07 on dark) at 0x2E
+            _liveTint.backgroundColor = light ? [UIColor colorWithWhite:0.93 alpha:46.0 / 255] : [UIColor colorWithWhite:0.07 alpha:46.0 / 255];
             _selPill.backgroundColor = light ? [UIColor colorWithWhite:0 alpha:20.0 / 255] : [UIColor colorWithWhite:1 alpha:34.0 / 255];
         }
         self.backgroundColor = UIColor.clearColor;
@@ -1722,8 +1483,10 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         if (!it.plus) it.pill.backgroundColor = pillC;
         it.label.textColor = design == 1 ? (on ? selIconC : iconC) : labelC;
         // Liquid Glass: every tab keeps a small title under its icon (iOS 26 / the owner's video 1).
-        it.label.font = design == 1 ? [UIFont systemFontOfSize:10.5 weight:on ? UIFontWeightSemibold : UIFontWeightMedium]
-                                    : [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        // 2.1.39: one weight for every title (the reference): the open tab's title turning semibold changed its width and
+        // the letters shifted at every switch
+        UIFont *tf = design == 1 ? [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium] : [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        if (![it.label.font isEqual:tf]) it.label.font = tf;
         it.label.textAlignment = design == 1 ? NSTextAlignmentCenter : NSTextAlignmentNatural;
         BOOL glyphShadow = design == 1 && !_glassLight;   // dark glass: legible over bright video
         it.label.layer.shadowOpacity = glyphShadow ? 0.35 : 0;
@@ -1795,10 +1558,9 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
     CLDM3Item *to = sel >= 0 && sel < (NSInteger)_items.count && !_items[sel].plus ? _items[sel] : nil;
     if (from == to) from = nil;
     if (CLDBarDesign() == 1) {
-        // Liquid Glass (2.1.12): the tabs keep their places; the drop slides over to the open tab.
+        // Liquid Glass: the tabs keep their places; the drop goes over to the open tab on Telegram's spring.
         [self layoutItems];
         [self showSelection];
-        if (!_mDragging && !_fromDrop) _mHopping = YES;
         [self kickDrop];
         return;
     }
@@ -1871,8 +1633,10 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         it.label.transform = CGAffineTransformIdentity;
         BOOL gone = it.plus && plusMode != 0;
         it.hidden = gone;
-        if (gone) { it.frame = CGRectMake(x, 0, 0, h); continue; }
-        it.frame = CGRectMake(x, 0, slot, h);
+        if (gone) { it.bounds = CGRectMake(0, 0, 0, h); it.center = CGPointMake(x, h / 2); continue; }
+        // bounds and centre, not the frame: a re-tapped tab may be mid-swell (a transform) when TikTok lays the bar out
+        it.bounds = CGRectMake(0, 0, slot, h);
+        it.center = CGPointMake(x + slot / 2, h / 2);
         if (it.plus) {
             // 2.1.24: the reference's key — 40 × 30 in ink, radius 11, the accent 4 pt out at each side (48 wide in all)
             CGFloat pw = MIN(slot - 12, 40), ph = MIN(30, h - 18);
@@ -2265,7 +2029,10 @@ static void CLDStepAside(UIView *bar) {
         // knew it was see-through, and nothing measured it again. A change here lays the visible feeds out anew.
         if (gBarSeeThrough != seeThrough) { gBarSeeThrough = seeThrough; CLDRelayoutLifted(); }
         CGFloat capSide = glassBar ? 18 : 12;
-        cap.frame = CGRectMake(capSide, indicator ? (glassBar ? 3 : 5) : (bb.size.height - capH) / 2.0, bb.size.width - capSide * 2, capH);
+        // 2.1.39: placed flat, as the tabs inside it are: TikTok lays its bar out inside its own tab-switch animation, and a
+        // capsule sliding there under tabs that were already in place shook
+        CGRect capF = CGRectMake(capSide, indicator ? (glassBar ? 3 : 5) : (bb.size.height - capH) / 2.0, bb.size.width - capSide * 2, capH);
+        if (!CGRectEqualToRect(cap.frame, capF)) [UIView performWithoutAnimation:^{ cap.frame = capF; }];
         CLDQuietStockCapsule(bar, cap);
         CLDBareBar(bar, CLDBarDesign() == 1);
         [cap sync:NO];

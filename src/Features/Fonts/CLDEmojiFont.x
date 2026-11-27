@@ -165,13 +165,21 @@ BOOL CLDEmojiChosenButNotLoaded(void) {
 static NSCache<NSString *, UIFont *> *gEmojiCache;
 
 // Every font the app makes passes here (see the top). Returns the input when nothing changes.
+// 2.1.39: the answer is kept on the font itself (an associated object; the fonts made here answer for themselves), so the
+// hot path is one lookup instead of a formatted key and a cache search on every font TikTok makes.
+static const void *kEmojiAppliedKey = &kEmojiAppliedKey;
 UIFont *CLDEmojiApply(UIFont *f) {
     if (!gEmojiDesc || gInEmoji || ![f isKindOfClass:UIFont.class]) return f;
+    UIFont *known = objc_getAssociatedObject(f, kEmojiAppliedKey);
+    if (known) return known;
     NSString *name = f.fontName;
     if ([name isEqualToString:gEmojiDesc.postscriptName]) return f;
     NSString *key = [NSString stringWithFormat:@"%@|%.3f", name, f.pointSize];
     UIFont *hit = [gEmojiCache objectForKey:key];
-    if (hit) return hit;
+    if (hit) {
+        objc_setAssociatedObject(f, kEmojiAppliedKey, hit, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return hit;
+    }
     NSArray *cascade = f.fontDescriptor.fontAttributes[UIFontDescriptorCascadeListAttribute] ?: @[];
     UIFontDescriptor *first = cascade.firstObject;
     if ([first isKindOfClass:UIFontDescriptor.class] && [first.postscriptName isEqualToString:gEmojiDesc.postscriptName]) return f;
@@ -188,6 +196,10 @@ UIFont *CLDEmojiApply(UIFont *f) {
     gInEmoji = NO;
     out = out ?: f;
     [gEmojiCache setObject:out forKey:key];
+    if (out != f) {
+        objc_setAssociatedObject(f, kEmojiAppliedKey, out, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(out, kEmojiAppliedKey, out, OBJC_ASSOCIATION_ASSIGN);   // lives exactly as long as `out`
+    }
     return out;
 }
 
@@ -422,7 +434,39 @@ static void CLDUndoEmojiFont(UILabel *l) {
     l.font = base ?: [UIFont systemFontOfSize:f.pointSize weight:UIFontWeightSemibold];
 }
 
+// 2.1.39 (owner: «не пофикшены шрифты ников в комментах»): the comment nick is a TUXLabel, which keeps a font of its
+// own (originalFont) and picks it from the text it is given (+findPrimaryFontForText:defaultFont: reads the first
+// letter). A nick starting with an emoji made our emoji font the label's own, and every later nick in that reused cell
+// was built in it. The emoji font is never a TUXLabel's own font: only its emoji runs carry it.
+static BOOL CLDIsEmojiFont(UIFont *f) {
+    return gEmojiDesc && [f isKindOfClass:UIFont.class] && [f.fontName isEqualToString:gEmojiDesc.postscriptName];
+}
+static UIFont *CLDLabelBase(id label, UIFont *f) {
+    if (!CLDIsEmojiFont(f)) {
+        if ([f isKindOfClass:UIFont.class]) objc_setAssociatedObject(label, kBaseFontKey, f, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return f;
+    }
+    UIFont *base = objc_getAssociatedObject(label, kBaseFontKey);
+    return base ?: [UIFont systemFontOfSize:f.pointSize weight:UIFontWeightSemibold];
+}
+
 %group EmojiFont
+%hook TUXLabel
++ (id)findPrimaryFontForText:(id)text defaultFont:(UIFont *)def {
+    id f = %orig;
+    return CLDIsEmojiFont(f) && def && !CLDIsEmojiFont(def) ? def : f;
+}
++ (id)perfFindPrimaryFontForText:(id)text defaultFont:(UIFont *)def {
+    id f = %orig;
+    return CLDIsEmojiFont(f) && def && !CLDIsEmojiFont(def) ? def : f;
+}
+- (void)setFont:(UIFont *)f {
+    %orig(CLDLabelBase(self, f));
+}
+- (void)setOriginalFont:(UIFont *)f {
+    %orig(CLDLabelBase(self, f));
+}
+%end
 %hook UILabel
 - (void)setText:(NSString *)t {
     if (!CLDHasEmoji(t)) {
