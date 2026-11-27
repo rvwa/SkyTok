@@ -149,10 +149,11 @@ static void CLDSetMask(UIView *v, BOOL on) {
     CAShapeLayer *mask = objc_getAssociatedObject(v, kMaskKey);
     if (!on) {
         if (!mask) return;
+        // 2.1.43: the record goes first, so the guard in -[CALayer setMask:] lets our own removal through
+        objc_setAssociatedObject(v, kMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (v.layer.mask == mask) v.layer.mask = nil;
         NSNumber *r = objc_getAssociatedObject(v, kRadiusKey);
         if (r) { v.layer.cornerRadius = r.doubleValue; v.layer.masksToBounds = r.doubleValue > 0; }
-        objc_setAssociatedObject(v, kMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v, kRadiusKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
@@ -2104,6 +2105,25 @@ static const void *kWantBlankKey = &kWantBlankKey;
 
 %hook CALayer
 - (void)setMask:(CALayer *)mask {
+    // 2.1.43 (owner: «когда выходишь из истории во вкладке «Входящие», на секунду форма аватара квадратная»): TikTok's story
+    // transitions take the masks off the avatars they fly; with our shape (TikTok's round clip off) the picture was a
+    // bare square until its next layout. Our shape is not taken off by anyone but us: a nil mask on an avatar wearing it
+    // puts the shape back, fitted to the picture's size now.
+    if (!mask) {
+        id d = self.delegate;
+        CAShapeLayer *ours = [d isKindOfClass:UIView.class] ? objc_getAssociatedObject(d, kMaskKey) : nil;
+        if (ours && CLDActive() && gShape != 0) {
+            CGRect b = self.bounds;
+            if (b.size.width >= 4 && b.size.height >= 4 && !CGRectEqualToRect(ours.frame, b)) {
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                ours.frame = b;
+                ours.path = CLDAvatarPath(b).CGPath;
+                [CATransaction commit];
+            }
+            mask = ours;
+        }
+    }
     CALayer *blank = objc_getAssociatedObject(self, kWantBlankKey);
     if (blank && mask != blank) {
         UIView *owner = [self.delegate isKindOfClass:UIView.class] ? (UIView *)self.delegate : nil;
