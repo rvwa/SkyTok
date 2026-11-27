@@ -532,14 +532,12 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
         ZFile::RemoveFolder((app + "/Extensions").c_str());
     }
     // An explicit (non-wildcard) profile covers only the app's own id: an extension signed with it fails the install,
-    // so then the mod's extension is left out (with a note). Ad-hoc exports (SideStore, eSign, TrollStore, jailbreak)
+    // so then the mod's extension is left out. Ad-hoc exports (SideStore, eSign, TrollStore, jailbreak)
     // and wildcard profiles keep it.
     const std::string &appId = zsa.m_strApplicationId;
     bool extOK = adhoc || appId.empty() || (appId.size() >= 2 && appId.compare(appId.size() - 2, 2, ".*") == 0);
     jvalue &plugins = mod["plugins"];
-    if (!extOK && plugins.is_array() && plugins.size() > 0)
-        Warn("Профиль сертификата только для одного приложения: расширение «SkyTok для Safari» не добавлено. "
-             "С сертификатом под любой bundle ID (wildcard) или при экспорте оно будет.");
+    // 1.3.2 (owner: «убери предупреждение о том что ссылки в сафари не будут вести в скайток»): left out silently.
     for (size_t i = 0; extOK && plugins.is_array() && i < plugins.size(); i++) {
         std::string rel = plugins[i].as_cstr();
         bool okName = rel.rfind("PlugIns/", 0) == 0 && rel.size() > 14 && rel.find("..") == std::string::npos &&

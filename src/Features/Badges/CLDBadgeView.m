@@ -129,7 +129,7 @@ static UIImage *CLDDrawnGlyph(NSString *name, CGFloat pointSize) {
 // 2.1.31 (owner: «иконки бейджей должны быть без фона: облачко, и над облачком корона, облачко с молотком у разраба»):
 // the sign is no longer cut out of a big cloud. A small cloud sits low, the badge's sign stands on it (the creator's: a
 // crown), a thin gap of air between them; both take the badge's gradient, nothing behind them.
-static UIImage *CLDCloudGlyph(NSString *symbol, CGFloat pointSize, BOOL owner) {
+__attribute__((unused)) static UIImage *CLDCloudGlyph(NSString *symbol, CGFloat pointSize, BOOL owner) {
     static NSCache<NSString *, UIImage *> *cache;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ cache = [NSCache new]; });
@@ -170,11 +170,8 @@ static UIImage *CLDCloudGlyph(NSString *symbol, CGFloat pointSize, BOOL owner) {
 
 UIImage *CLDBadgeSymbol(CLDBadgeDef *def, CGFloat pointSize) {
     NSString *name = def.symbol ?: @"seal.fill";
-    if (!def.custom && !def.external && def.bid.length && ![name hasPrefix:@"cld:custom"] && ![name isEqualToString:@"cld:tester"]) {
-        NSString *sign = [name isEqualToString:@"cld:helper"] ? @"gearshape.fill" : name;
-        if ([sign hasSuffix:@".circle.fill"]) sign = [sign stringByReplacingOccurrencesOfString:@".circle.fill" withString:@""];
-        return CLDCloudGlyph(sign, pointSize, [def.bid isEqualToString:@"owner"]);
-    }
+    // 2.1.32 (owner: «верни иконки бейджей до того, как ты их менял, когда на овнере была корона просто»): the badges'
+    // own symbols again, as up to 2.1.22 — no clouds (CLDCloudGlyph is kept below, unused).
     if ([name isEqualToString:@"cld:helper"] || [name isEqualToString:@"cld:custom"]) return CLDDrawnGlyph(name, pointSize);
     if ([name isEqualToString:@"cld:tester"]) {
         static UIImage *tester;

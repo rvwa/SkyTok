@@ -77,7 +77,6 @@ final class PatcherModel: ObservableObject {
     @Published var phase: Phase = .idle
     @Published var mode: BuildMode = .install
     @Published var activeRelease: GHRelease?
-    @Published var selectedTag: String?
     @Published var identity: SigningIdentity?
     @Published var lastInstall: InstallRecord?
     @Published var tiktok: TikTokFile?
@@ -153,9 +152,6 @@ final class PatcherModel: ObservableObject {
     static let modsDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("mods", isDirectory: true)
 
-    /// How far back "Другие версии" goes: the newest release plus this many older versions.
-    static let rollbackDepth = 5
-
     init() {
         AppPaths.migrateFromDocuments()
         let d = UserDefaults.standard
@@ -184,39 +180,9 @@ final class PatcherModel: ObservableObject {
 
     var latest: GHRelease? { releases.first }
 
-    /// The newest release and up to `rollbackDepth` older versions (one entry per version: a re-release of the
-    /// same version under a dated tag counts once). Older builds can't be picked.
-    var rollbackWindow: [GHRelease] {
-        var seen = Set<String>()
-        var out: [GHRelease] = []
-        for r in releases {
-            let v = r.baseVersion
-            guard !seen.contains(v) else { continue }
-            seen.insert(v)
-            out.append(r)
-            if out.count > Self.rollbackDepth { break }
-        }
-        return out
-    }
-
-    var selectedRelease: GHRelease? {
-        if let b = betaPick { return b }
-        return rollbackWindow.first { $0.tagName == selectedTag } ?? latest
-    }
-
-    /// An older version is picked (rollback).
-    var isRollback: Bool {
-        guard betaPick == nil, let s = selectedRelease, let l = latest else { return false }
-        return s.tagName != l.tagName
-    }
-
-    func select(_ r: GHRelease) {
-        Haptics.selection()
-        withAnimation(.spring()) {
-            betaPick = nil
-            selectedTag = r.tagName == latest?.tagName ? nil : r.tagName
-        }
-    }
+    /// 1.3.2 (owner: «убери возможность откатываться на 5 старых версий, вырежи эту функцию и окно»): the newest
+    /// public release, or the beta build the tester picked.
+    var selectedRelease: GHRelease? { betaPick ?? latest }
 
     // MARK: Beta channel
 
@@ -531,7 +497,13 @@ final class PatcherModel: ObservableObject {
         return hasServerTikTok(for: r, asset: a)
     }
 
-    func isInstalled(_ r: GHRelease) -> Bool { lastInstall?.tag == r.tagName }
+    /// The same tag, or the same build under another number (a public release made from a beta keeps its CLD_BUILD).
+    func isInstalled(_ r: GHRelease) -> Bool {
+        guard let last = lastInstall else { return false }
+        if last.tag == r.tagName { return true }
+        if let b = last.build, let rb = r.modBuild { return b == rb }
+        return false
+    }
 
     private func versionOf(tag: String) -> String { tag.hasPrefix("v") ? String(tag.dropFirst()) : tag }
 
@@ -571,7 +543,6 @@ final class PatcherModel: ObservableObject {
             await status
             feedError = releases.isEmpty ? T("В %@ пока нет релизов мода.", ReleaseSource.slug) : nil
             UpdateNotifier.markSeen(releases)
-            if let tag = selectedTag, !rollbackWindow.contains(where: { $0.tagName == tag }) { selectedTag = nil }
         } catch {
             feedError = error.localizedDescription
         }

@@ -53,7 +53,6 @@ struct ProductView: View {
     @State private var choosing = false
     @State private var chosen: BuildMode?
     @State private var notesExpanded = false
-    @State private var showVersions = false
     @State private var showOptions = false
     @State private var pickingPhoto = false
     @State private var inputError: String?
@@ -84,7 +83,6 @@ struct ProductView: View {
                     links
                     if isSkyTok {
                         whatsNew
-                        versionsCard
                         optionsCard
                     }
                     ReviewsSection(product: product)
@@ -168,10 +166,19 @@ struct ProductView: View {
 
     // MARK: Download
 
+    /// 1.3.2 (owner: «если у тебя и так скачана и выбрана последняя версия, вместо «Скачать» написано «Переустановить»»).
     private var downloadTitle: String {
-        if model.updateAvailable && model.betaPick == nil && !model.isRollback { return T("Обновить") }
-        if model.isRollback || model.betaPick != nil { return T("Скачать %@", model.selectedRelease?.baseVersion ?? "") }
+        guard let r = model.selectedRelease else { return T("Скачать") }
+        if model.isInstalled(r) { return T("Переустановить") }
+        if model.betaPick != nil { return T("Скачать %@", r.baseVersion) }
+        if model.updateAvailable { return T("Обновить") }
         return T("Скачать")
+    }
+
+    private var downloadIcon: String {
+        guard let r = model.selectedRelease else { return "arrow.down.circle.fill" }
+        if model.isInstalled(r) { return "arrow.clockwise.circle.fill" }
+        return model.updateAvailable ? "arrow.down.app.fill" : "arrow.down.circle.fill"
     }
 
     @ViewBuilder private var downloadButton: some View {
@@ -198,7 +205,7 @@ struct ProductView: View {
                 Haptics.tap()
                 choosing = true
             } label: {
-                Label(downloadTitle, systemImage: model.updateAvailable ? "arrow.down.app.fill" : "arrow.down.circle.fill")
+                Label(downloadTitle, systemImage: downloadIcon)
             }
             .buttonStyle(PrimaryButtonStyle(enabled: !model.phase.isBusy))
             .disabled(model.phase.isBusy)
@@ -207,16 +214,13 @@ struct ProductView: View {
 
     @ViewBuilder private var notices: some View {
         if let r = model.selectedRelease, model.isRevoked(r) {
-            Label(T("Эта версия отключена: мод в ней не работает. Выбери другую."), systemImage: "nosign")
+            Label(T("Эта версия отключена: мод в ней не работает."), systemImage: "nosign")
                 .font(Font2.rounded(13, .medium)).foregroundColor(Palette.danger)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         if model.betaPick != nil {
             notice(T("Выбрана бета-версия."), icon: "flask.fill", button: T("Обычная версия")) { model.clearBetaPick() }
-        }
-        if model.isRollback, let latest = model.latest {
-            notice(T("Выбрана старая версия."), icon: "clock.arrow.circlepath", button: T("Вернуть %@", latest.baseVersion)) { model.select(latest) }
         }
     }
 
@@ -295,20 +299,6 @@ struct ProductView: View {
         }
     }
 
-    @ViewBuilder private var versionsCard: some View {
-        let window = model.rollbackWindow
-        if window.count > 1 {
-            VStack(alignment: .leading, spacing: 10) {
-                disclosure(T("Другие версии"), icon: "clock.arrow.circlepath", open: $showVersions)
-                if showVersions {
-                    ForEach(window) { r in VersionRow(release: r) }
-                }
-            }
-            .card()
-            .disabled(model.phase.isBusy)
-        }
-    }
-
     private var optionsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             disclosure(T("Параметры установки"), icon: "slider.horizontal.3", open: $showOptions)
@@ -338,63 +328,6 @@ struct ProductView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-struct VersionRow: View {
-    @EnvironmentObject var model: PatcherModel
-    let release: GHRelease
-    @State private var expanded = false
-
-    var body: some View {
-        let r = release
-        let selected = r.tagName == model.selectedRelease?.tagName
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(r.title).font(Font2.rounded(15, .semibold)).foregroundColor(Palette.text)
-                        if model.isInstalled(r) {
-                            Image(systemName: "checkmark.circle.fill").font(.system(size: 12)).foregroundColor(Palette.success)
-                                .accessibilityLabel(T("Установлен"))
-                        }
-                        if model.isRevoked(r) {
-                            Image(systemName: "nosign").font(.system(size: 12, weight: .bold)).foregroundColor(Palette.danger)
-                                .accessibilityLabel(T("Отключена"))
-                        }
-                    }
-                    Text(Format.date(r.publishedAt)).font(Font2.rounded(12)).foregroundColor(Palette.muted)
-                }
-                Spacer()
-                if selected { Pill(text: T("Выбрана"), icon: "checkmark") } else {
-                    Button(T("Выбрать")) { model.select(r) }.buttonStyle(SecondaryButtonStyle())
-                }
-            }
-            if !r.localizedNotes.isEmpty {
-                Button {
-                    Haptics.selection()
-                    withAnimation(.spring()) { expanded.toggle() }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(T("Список изменений"))
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                    }
-                    .font(Font2.rounded(13, .semibold)).foregroundColor(Palette.sky)
-                }
-                .buttonStyle(.plain)
-                if expanded {
-                    Text(r.localizedNotes).font(Font2.rounded(13)).foregroundColor(Palette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
-            }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Palette.surface2)
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(selected ? Palette.sky.opacity(0.7) : .clear, lineWidth: 1.5))
-        )
     }
 }
 
