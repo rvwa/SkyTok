@@ -312,6 +312,8 @@ static CGFloat CLDScreenCornerRadius(void) {
 
 @implementation CLDSettingsViewController {
     BOOL _didAnimateEntrance;   // entrance stagger runs once per presentation
+    CFTimeInterval _entranceAt;  // 2.1.34: when the stagger started
+    BOOL _rebuildPending;       // 2.1.34: a rebuild waits for the stagger to finish
     NSMutableArray<NSString *> *_tiles;   // home: the sections met during a build, in order
     NSMutableDictionary<NSString *, CLDRowView *> *_pinRows;      // 2.1.4: every row of this build by title
     NSMutableDictionary<NSString *, NSString *> *_pinSections;    // … and the section it is in
@@ -331,6 +333,11 @@ static CGFloat CLDScreenCornerRadius(void) {
     self.navigationController.view.backgroundColor = CLDTheme.shared.bg;   // no white strip under the list
     // 0.84: the user's own server entry changed (nick colour, frame…): the rows that show it redraw.
     __weak typeof(self) wself = self;
+    // 2.1.34 (owner: «в меню мода пропало появление разделов»): opening the menu fetches the user's own server entry, and its
+    // first «changed» always rebuilt the page — before the cards' entrance had played, so the new cards just stood there.
+    // The entry as it is now is the starting point (only a real change rebuilds), and a rebuild that comes while the
+    // cards are still coming in waits for them (then crossfades).
+    objc_setAssociatedObject(self, @selector(viewDidLoad), [CLDSocialMe([CLDRegistry.shared currentUID]) description] ?: @"", OBJC_ASSOCIATION_COPY_NONATOMIC);
     [NSNotificationCenter.defaultCenter addObserverForName:@"CLDSocialChanged" object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(__unused NSNotification *n) {
         typeof(self) me = wself;
@@ -338,7 +345,7 @@ static CGFloat CLDScreenCornerRadius(void) {
         NSString *sig = [CLDSocialMe([CLDRegistry.shared currentUID]) description] ?: @"";
         if ([sig isEqualToString:objc_getAssociatedObject(me, @selector(viewDidLoad)) ?: @""]) return;
         objc_setAssociatedObject(me, @selector(viewDidLoad), sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        [me rebuild];
+        [me rebuildAfterEntrance];
     }];
 
     // Presented modally (two-finger tap / no host nav) → give it a Close button.
@@ -402,6 +409,20 @@ static CGFloat CLDScreenCornerRadius(void) {
     self.glow.frame = self.view.bounds;
 }
 
+- (void)rebuildAfterEntrance {
+    CFTimeInterval left = _didAnimateEntrance ? 0.9 - (CACurrentMediaTime() - _entranceAt) : 0.9;
+    if (left <= 0) { [self rebuild]; return; }
+    if (_rebuildPending) return;
+    _rebuildPending = YES;
+    __weak typeof(self) ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(left * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        typeof(self) me = ws;
+        if (!me) return;
+        me->_rebuildPending = NO;
+        if (me.view.window) [me rebuild];
+    });
+}
+
 // Entrance: cards fade + rise in a short stagger, once per presentation.
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
@@ -449,6 +470,7 @@ static CGFloat CLDScreenCornerRadius(void) {
     [super viewDidAppear:animated];
     if (_didAnimateEntrance) return;
     _didAnimateEntrance = YES;
+    _entranceAt = CACurrentMediaTime();
     [self.stack.arrangedSubviews enumerateObjectsUsingBlock:^(UIView *v, NSUInteger i, __unused BOOL *stop) {
         [UIView animateWithDuration:0.5 delay:MIN(i * 0.04, 0.5)
              usingSpringWithDamping:0.86 initialSpringVelocity:0.3
