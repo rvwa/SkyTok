@@ -532,8 +532,12 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     _separator.hidden = !_showSeparator;
     _title.numberOfLines = 1;
     if (_below) { CGFloat bh = _below.bounds.size.height > 1 ? _below.bounds.size.height : 40; _below.frame = CGRectMake(pad, H - bh - 8, W - pad * 2, bh); }
+    // 2.1.35 (owner's photos: with Liquid Glass the name of a row with tiles under it — «Иконка», «Дизайн-система» — sat in
+    // the middle of the tiles): the name, its icon and its controls take the line above the tiles, not the whole row.
+    CGFloat rowH = H;
+    if (_below) H = MAX(44, H - (_below.bounds.size.height > 1 ? _below.bounds.size.height : 40) - 14);
 
-    _highlight.frame = self.bounds;
+    _highlight.frame = CGRectMake(0, 0, W, rowH);
     _separator.frame = CGRectMake(pad + chip + 14, 0, W - (pad + chip + 14), 1.0 / UIScreen.mainScreen.scale);
     _chip.frame = CGRectMake(pad, (H - chip) / 2, chip, chip);
 
