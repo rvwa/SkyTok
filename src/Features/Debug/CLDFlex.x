@@ -140,17 +140,35 @@ static UIWindow *CLDAppWindow(void) {
 static BOOL CLDFlexVisible(UIView *v) {
     return !v.hidden && v.alpha >= 0.01 && !CGRectIsEmpty(v.bounds) && ![v isKindOfClass:CLDFlexWindow.class];
 }
-// Deepest visible view under the point (window coordinates), topmost sibling first.
-static UIView *CLDFlexDrawnAt(UIView *root, CGPoint pw, int depth) {
+// 2.1.31 (owner: «адрес всех настроек только скопировался, сделай, чтобы флекс мог отдельные кнопки показывать», the pick
+// was TikTok's _UITouchPassthroughView over the whole screen): a view that draws nothing of its own (no fill, no
+// picture, no text, not a control) is a container — the search goes on through what lies under it, and a container is
+// picked only when there is nothing else at that point.
+static BOOL CLDFlexDraws(UIView *v) {
+    if ([v isKindOfClass:UILabel.class] || [v isKindOfClass:UIImageView.class] || [v isKindOfClass:UIControl.class]
+        || [v isKindOfClass:UITextView.class] || [v isKindOfClass:UIVisualEffectView.class]) return YES;
+    NSString *n = NSStringFromClass(v.class);
+    if ([n containsString:@"Passthrough"] || [n containsString:@"TouchFallback"]) return NO;
+    UIColor *bg = v.backgroundColor;
+    CGFloat a = 0;
+    if (bg && (![bg getRed:NULL green:NULL blue:NULL alpha:&a] || a > 0.02)) return YES;
+    CALayer *l = v.layer;
+    return l.contents != nil || l.borderWidth > 0 || l.sublayers.count > v.subviews.count;
+}
+// Deepest visible view that draws under the point (window coordinates), topmost sibling first.
+static UIView *CLDFlexDrawnAt(UIView *root, CGPoint pw, int depth, UIView **container) {
     if (depth > 60) return nil;
     for (UIView *sv in root.subviews.reverseObjectEnumerator) {
         if (!CLDFlexVisible(sv)) continue;
         CGPoint lp = [sv convertPoint:pw fromView:nil];
         BOOL inside = CGRectContainsPoint(sv.bounds, lp);
         if (!inside && sv.clipsToBounds) continue;
-        UIView *deeper = CLDFlexDrawnAt(sv, pw, depth + 1);
+        UIView *deeper = CLDFlexDrawnAt(sv, pw, depth + 1, container);
         if (deeper) return deeper;
-        if (inside) return sv;
+        if (inside) {
+            if (CLDFlexDraws(sv)) return sv;
+            if (container && !*container) *container = sv;
+        }
     }
     return nil;
 }
@@ -162,7 +180,8 @@ static UIView *CLDFlexDrawnAt(UIView *root, CGPoint pw, int depth) {
     if (!app) return;
     CGPoint pw = [app convertPoint:p fromWindow:self];
     UIView *v = nil;
-    @try { v = CLDFlexDrawnAt(app, [app convertPoint:pw toView:nil], 0); } @catch (__unused NSException *e) {}
+    UIView *container = nil;
+    @try { v = CLDFlexDrawnAt(app, [app convertPoint:pw toView:nil], 0, &container) ?: container; } @catch (__unused NSException *e) {}
     if (!v) v = [app hitTest:pw withEvent:nil];
     if (!v) return;
     [self pick:v];

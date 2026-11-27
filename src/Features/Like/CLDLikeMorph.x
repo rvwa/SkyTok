@@ -1368,10 +1368,15 @@ static void CLDFlyStock(UIView *view, CGPoint loc, NSArray<UIView *> *views, NSA
         %orig;
         return;
     }
+    // 2.1.31 (owner: «при анимации, где лайк летит в лайк, можно прям быстро тапать по экрану, и все лайки будут лететь в
+    // кнопку, как в маргиТ»): every heart TikTok pops flies, as the reference's. Only TikTok's own echo of one tap — a
+    // second heart at the very same spot right away — is still hidden.
     static CFTimeInterval gLastFly = 0;
+    static CGPoint gLastLoc;
     CFTimeInterval now = CACurrentMediaTime();
-    BOOL fly = now - gLastFly > 0.6;
-    if (fly) gLastFly = now;
+    BOOL echo = now - gLastFly < 0.15 && hypot(loc.x - gLastLoc.x, loc.y - gLastLoc.y) < 4;
+    BOOL fly = !echo;
+    if (fly) { gLastFly = now; gLastLoc = loc; }
     NSArray *before = [view.subviews copy];
     NSArray *beforeL = [view.layer.sublayers copy];
     %orig;

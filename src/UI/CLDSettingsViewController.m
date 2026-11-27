@@ -30,6 +30,7 @@
 #import "CLDSparkChip.h"
 #import "CLDCatAsset.h"
 #import "CLDPreviewArt.h"
+#import "CLDPreviewAvatar.h"
 #import <AVFoundation/AVFoundation.h>
 #import <PhotosUI/PhotosUI.h>
 #import <objc/runtime.h>
@@ -125,6 +126,8 @@ BOOL CLDDeviceHas120Hz(void);
 @property (nonatomic, strong) UISearchTextField *search;   // «Поиск функций», above the list (survives rebuilds)
 // 0.38 menu: nil = the home screen (header, section tiles); a section's title = that section's page.
 @property (nonatomic, copy) NSString *page;
+@property (nonatomic, copy) NSString *subpage;   // 2.1.31: a group of the page, shown as a page of its own
+@property (nonatomic, strong) UIButton *floatBack;   // 2.1.31: the back arrow pinned over the list
 @property (nonatomic) NSInteger pageIndex, pageCount;
 @property (nonatomic, strong) CLDBadgeDef *gradBadge;   // 2.1.4: the custom badge whose gradient is being picked
 @property (nonatomic, copy) NSString *gradFirst;   // «3 / 7» on a section page
@@ -1415,13 +1418,42 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
 }
 // 2.1.30: the owner's cat stands in for the pictures of the previews (an author on the phone, the avatar); one cat for
 // each opening of the menu.
+// The design system chosen (from its tiles or its list): the whole menu in it at once.
+- (void)applyDesign:(NSInteger)i {
+    if (i == CLDTheme.shared.design) return;
+    __weak typeof(self) ws = self;
+                [CLDSettings.shared setInteger:i forKey:@"design.style"];
+    [NSNotificationCenter.defaultCenter postNotificationName:CLDDesignDidChangeNotification object:nil];
+    // The whole menu in the new style at once (no relaunch); the bar follows by itself.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [UIView transitionWithView:ws.view duration:NO /* 2.1.31: Reduce Motion does not change the mod (owner) */ ? 0 : 0.3
+                           options:UIViewAnimationOptionTransitionCrossDissolve
+                        animations:^{ [ws applyChrome]; [ws rebuild]; } completion:nil];
+        // 0.102: TikTok's own glass tab bar and panels (CLDTikTokGlass.x) are decided at its launch.
+        BOOL ios26 = [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){26, 0, 0}];
+        if (ios26 && (i == 1 || CLDTikTokGlassOn()))
+            [CLDSheet showActionsFrom:ws title:CLDL(@"Перезапусти TikTok")
+                             subtitle:CLDL(@"Стеклянные шторки и меню TikTok включаются при запуске. TikTok закроется — открой его снова.")
+                              actions:@[CLDL(@"Перезагрузить"), CLDL(@"Позже")] symbols:@[@"arrow.clockwise", @"clock"] destructive:-1
+                               onPick:^(NSInteger j) { if (j == 0) [ws relaunchApp]; }];
+    });
+}
+// 2.1.31: the three design systems as small pictures under the row, chosen with one tap.
+- (CLDRowView *)designTilesRow {
+    NSMutableArray *pics = [NSMutableArray array];
+    for (NSInteger i = 0; i < 3; i++) { UIImage *p = [self designPreview:i]; [pics addObject:p ?: [UIImage new]]; }
+    CLDTileChoice *tiles = [[CLDTileChoice alloc] initWithImages:pics labels:[self designNames] chosen:CLDTheme.shared.design tile:CGSizeMake(104, 132)];
+    __weak typeof(self) ws = self;
+    tiles.onPick = ^(NSInteger i) { dispatch_async(dispatch_get_main_queue(), ^{ [ws applyDesign:i]; }); };
+    CLDRowView *r = [[CLDRowView alloc] initWithSymbol:nil title:nil subtitle:nil trailing:CLDTrailingNone];
+    tiles.frame = CGRectMake(0, 0, 300, 132);
+    r.below = tiles;
+    return r;
+}
+// 2.1.31 (owner: «если нужна картинка-аватарка для предпросмотра, то возьми мою»): the owner's picture, not a cat.
 - (UIImage *)menuCat {
-    static const void *kMenuCatKey = &kMenuCatKey;
-    UIImage *img = objc_getAssociatedObject(self, kMenuCatKey);
-    if (!img) {
-        img = [UIImage imageWithData:CLDNextCatData()];
-        if (img) objc_setAssociatedObject(self, kMenuCatKey, img, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    static UIImage *img;
+    if (!img) img = [UIImage imageWithData:[NSData dataWithBytesNoCopy:(void *)cld_preview_avatar_jpg length:sizeof cld_preview_avatar_jpg freeWhenDone:NO]];
     return img;
 }
 // 2.1.30 (the reference's phone): the feed as the switches below make it look; it follows them while the menu is open.
@@ -1490,20 +1522,22 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     r.below = c;
     return r;
 }
+// 2.1.31 (owner: «кнопку выбора своего акцента замени на радужную, как кольцо со цветами»): the custom colour's swatch is a
+// ring of every hue around its chosen colour (or around nothing, before one is chosen).
 static UIImage *CLDSwatchImage(UIColor *c, BOOL rainbow) {
     return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(40, 40)] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         if (!rainbow) { [c setFill]; UIRectFill(CGRectMake(0, 0, 40, 40)); return; }
-        for (int k = 0; k < 24; k++) {   // a colour wheel: «свой цвет»
-            UIBezierPath *wedge = [UIBezierPath bezierPath];
-            [wedge moveToPoint:CGPointMake(20, 20)];
-            [wedge addArcWithCenter:CGPointMake(20, 20) radius:30 startAngle:k * M_PI / 12 endAngle:(k + 1.05) * M_PI / 12 clockwise:YES];
-            [wedge closePath];
-            CGFloat h = k / 24.0 * 6, x = 1 - fabs(fmod(h, 2) - 1), r = 0, g = 0, b = 0;
+        for (int k = 0; k < 48; k++) {   // the ring: hues all the way round
+            UIBezierPath *arc = [UIBezierPath bezierPathWithArcCenter:CGPointMake(20, 20) radius:16.5
+                                                           startAngle:k * M_PI / 24 - M_PI_2 endAngle:(k + 1.08) * M_PI / 24 - M_PI_2 clockwise:YES];
+            arc.lineWidth = 7;
+            CGFloat h = k / 48.0 * 6, x = 1 - fabs(fmod(h, 2) - 1), r = 0, g = 0, b = 0;
             switch ((int)h) { case 0: r = 1; g = x; break; case 1: r = x; g = 1; break; case 2: g = 1; b = x; break;
                               case 3: g = x; b = 1; break; case 4: r = x; b = 1; break; default: r = 1; b = x; break; }
-            CGContextSetRGBFillColor(ctx.CGContext, r, g, b, 1);
-            [wedge fill];
+            CGContextSetRGBStrokeColor(ctx.CGContext, r, g, b, 1);
+            [arc stroke];
         }
+        if (c) { [c setFill]; [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(10.5, 10.5, 19, 19)] fill]; }
     }];
 }
 - (CLDRowView *)accentTilesRow {
@@ -1513,7 +1547,7 @@ static UIImage *CLDSwatchImage(UIColor *c, BOOL rainbow) {
     for (NSUInteger i = 0; i < n; i++) {
         BOOL custom = kAccentOrder[i] == CLDAccentCustom;
         UIColor *c = i < sw.count ? sw[i] : CLDTheme.shared.accentBright;
-        [imgs addObject:CLDSwatchImage(c, custom && ![CLDSettings.shared objectForKey:@"accent.custom"])];
+        [imgs addObject:CLDSwatchImage(custom && ![CLDSettings.shared objectForKey:@"accent.custom"] ? nil : c, custom)];
     }
     CLDTileChoice *dots = [[CLDTileChoice alloc] initWithImages:imgs labels:@[] chosen:CLDAccentRow(CLDSettings.shared.accent) tile:CGSizeMake(40, 40)];
     dots.dots = YES;
@@ -1888,8 +1922,70 @@ static const NSInteger kGroupTag = 7707;
     return wrap;
 }
 
+// 2.1.31 (owner: «сделай больше разделов: меню мода → раздел → мелкие разделы, где подходящие друг другу функции, как в
+// маргиТ»): a section's groups («Видео», «Лента», «Акцент» …) are subsections now. The section's page lists them —
+// each a row with its own shape, its name and what is inside — and a tap opens the group as a page of its own. A
+// section with a single group (or very few rows) stays one page.
+- (void)openSub:(NSString *)name {
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    CLDSettingsViewController *pg = [CLDSettingsViewController new];
+    pg.page = self.page;
+    pg.subpage = name;
+    pg.uiSnapshot = self.uiSnapshot;
+    pg.contextAweme = self.contextAweme;
+    [self.navigationController pushViewController:pg animated:YES];
+}
+- (BOOL)addSubsectionIndex:(NSArray<CLDRowView *> *)rows {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSMutableArray<CLDRowView *> *> *byName = [NSMutableDictionary dictionary];
+    NSMutableArray<CLDRowView *> *lead = [NSMutableArray array];
+    NSString *cur = nil;
+    for (CLDRowView *r in rows) {
+        if (r.tag == kGroupTag) { cur = r.titleText; if (cur && !byName[cur]) { byName[cur] = [NSMutableArray array]; [names addObject:cur]; } continue; }
+        if (cur) [byName[cur] addObject:r]; else [lead addObject:r];
+    }
+    NSUInteger total = rows.count;
+    if (names.count < 2 || total < 7) return NO;
+    if (lead.count) [self.stack addArrangedSubview:[self cardWithRows:lead]];
+    NSMutableArray<CLDRowView *> *links = [NSMutableArray array];
+    __weak typeof(self) ws = self;
+    for (NSString *n in names) {
+        NSMutableArray<NSString *> *what = [NSMutableArray array];
+        for (CLDRowView *r in byName[n]) if (r.titleText.length && what.count < 3) [what addObject:r.titleText];
+        CLDRowView *link = [[CLDRowView alloc] initWithSymbol:[self symbolForGroup:n] title:n
+                                                     subtitle:[[what componentsJoinedByString:@", "] lowercaseString] trailing:CLDTrailingChevron];
+        link.onTap = ^{ [ws openSub:n]; };
+        [links addObject:link];
+    }
+    [self.stack addArrangedSubview:[self cardWithRows:links]];
+    return YES;
+}
+// A symbol for a subsection, by its name (the shape around it comes from the row).
+- (NSString *)symbolForGroup:(NSString *)n {
+    NSDictionary<NSString *, NSString *> *m = @{
+        CLDL(@"Видео"): @"play.rectangle", CLDL(@"Лента"): @"rectangle.stack", CLDL(@"Акцент"): @"paintpalette",
+        CLDL(@"Вид"): @"dock.rectangle", CLDL(@"Язык"): @"globe", CLDL(@"Дизайн-система"): @"square.stack.3d.up",
+        CLDL(@"Движение"): @"wind", CLDL(@"Репосты"): @"arrow.2.squarepath", CLDL(@"Скрытие интерфейса"): @"eye.slash",
+        CLDL(@"Ник"): @"textformat.abc", CLDL(@"Чаты"): @"bubble.left.and.bubble.right", CLDL(@"Комментарии"): @"text.bubble",
+        CLDL(@"Профиль"): @"person.crop.square", CLDL(@"Аватарка"): @"person.crop.circle", CLDL(@"Форма"): @"seal",
+    };
+    return m[n] ?: @"square.grid.2x2";
+}
+
 // A section page: each group → its small title + its own card.
 - (void)addGroupedRows:(NSArray<CLDRowView *> *)rows {
+    // 2.1.31: a subsection's page shows only its own group; a section's page lists its subsections
+    if (self.subpage) {
+        NSMutableArray<CLDRowView *> *mine = [NSMutableArray array];
+        NSString *cur = nil;
+        for (CLDRowView *r in rows) {
+            if (r.tag == kGroupTag) { cur = r.titleText; continue; }
+            if ([cur isEqualToString:self.subpage]) [mine addObject:r];
+        }
+        if (mine.count) [self.stack addArrangedSubview:[self cardWithRows:mine]];
+        return;
+    }
+    if (![self.page hasPrefix:@"fn:"] && [self addSubsectionIndex:rows]) return;
     NSMutableArray<CLDRowView *> *chunk = [NSMutableArray array];
     NSString *name = nil;
     void (^flush)(void) = ^{
@@ -1916,6 +2012,32 @@ static const NSInteger kGroupTag = 7707;
 // The page's own header (owner's reference, photo 13): «3 / 7» in a pill, the big title.
 // 2.1.24: Material 3 pages open as the reference's do — a round back button, the page's name large on the left, what is
 // inside it under the name.
+- (void)pinBackLike:(UIButton *)model {
+    if (!self.floatBack) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        [b addTarget:self action:@selector(donePage) forControlEvents:UIControlEventTouchUpInside];
+        b.accessibilityLabel = CLDL(@"Назад");
+        b.layer.cornerRadius = 20;
+        b.layer.shadowColor = UIColor.blackColor.CGColor;
+        b.layer.shadowOpacity = 0.18;
+        b.layer.shadowRadius = 6;
+        b.layer.shadowOffset = CGSizeMake(0, 2);
+        b.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.view addSubview:b];
+        [NSLayoutConstraint activateConstraints:@[
+            [b.widthAnchor constraintEqualToConstant:40], [b.heightAnchor constraintEqualToConstant:40],
+            [b.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:16],
+            [b.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8],
+        ]];
+        self.floatBack = b;
+    }
+    [self.floatBack setImage:[model imageForState:UIControlStateNormal] forState:UIControlStateNormal];
+    self.floatBack.tintColor = model.tintColor;
+    self.floatBack.backgroundColor = model.backgroundColor;
+    self.floatBack.hidden = NO;
+    [self.view bringSubviewToFront:self.floatBack];
+}
+
 - (UIView *)m3PageHeader {
     CLDTheme *t = CLDTheme.shared;
     self.navigationItem.hidesBackButton = YES;
@@ -1936,8 +2058,13 @@ static const NSInteger kGroupTag = 7707;
     [back.widthAnchor constraintEqualToConstant:40].active = YES;
     [back.heightAnchor constraintEqualToConstant:40].active = YES;
     [back addTarget:self action:@selector(donePage) forControlEvents:UIControlEventTouchUpInside];
+    // 2.1.31 (owner: «если пролистать вниз, стрелочка назад пропадает, а надо, чтобы она всегда была на экране»): the
+    // arrow is pinned over the list (floatBack); the header keeps its room so the title stays where it was.
+    [self pinBackLike:back];
+    back.alpha = 0;
+    back.userInteractionEnabled = NO;
     UILabel *title = [UILabel new];
-    title.text = [self.page hasPrefix:@"fn:"] ? [self.page substringFromIndex:3] : [self tileNameFor:self.page];
+    title.text = self.subpage ?: ([self.page hasPrefix:@"fn:"] ? [self.page substringFromIndex:3] : [self tileNameFor:self.page]);
     title.font = [t displayFontOfSize:24 weight:UIFontWeightRegular];
     title.textColor = t.textPrimary;
     title.numberOfLines = 2;
@@ -1947,7 +2074,7 @@ static const NSInteger kGroupTag = 7707;
     [row addArrangedSubview:back];
     [row addArrangedSubview:title];
     [col addArrangedSubview:row];
-    NSString *what = [self tileStyleFor:self.page].lastObject;
+    NSString *what = self.subpage ? [self tileNameFor:self.page] : [self tileStyleFor:self.page].lastObject;
     if (what.length && ![self.page hasPrefix:@"fn:"]) {
         UILabel *sub = [UILabel new];
         sub.text = [what substringToIndex:1].uppercaseString.length ? [[what substringToIndex:1].uppercaseString stringByAppendingString:[what substringFromIndex:1]] : what;
@@ -2323,31 +2450,15 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             }];
         }],
         [self groupRow:CLDL(@"Дизайн-система")],
+        // 2.1.31 (owner: «у выбора дизайн-системы как в маргиТ: 3 дизайн-системы, мелкие их превью, нажатием выбираешь»)
+        [self designTilesRow],
         [self valueRow:@"square.stack.3d.up" title:CLDL(@"Дизайн-система") value:[self styleName] tap:^{
             NSMutableArray *pics = [NSMutableArray array];
             for (NSInteger i = 0; i < 3; i++) [pics addObject:[ws designPreview:i]];
             [CLDSheet showOptionsFrom:ws title:CLDL(@"Дизайн-система") options:[ws designNames] images:pics
-                             selected:CLDTheme.shared.design onPick:^(NSInteger i) {
-                if (i == CLDTheme.shared.design) return;
-                [CLDSettings.shared setInteger:i forKey:@"design.style"];
-                [NSNotificationCenter.defaultCenter postNotificationName:CLDDesignDidChangeNotification object:nil];
-                // The whole menu in the new style at once (no relaunch); the bar follows by itself.
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    [UIView transitionWithView:ws.view duration:UIAccessibilityIsReduceMotionEnabled() ? 0 : 0.3
-                                       options:UIViewAnimationOptionTransitionCrossDissolve
-                                    animations:^{ [ws applyChrome]; [ws rebuild]; } completion:nil];
-                    // 0.102: TikTok's own glass tab bar and panels (CLDTikTokGlass.x) are decided at its launch.
-                    BOOL ios26 = [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){26, 0, 0}];
-                    if (ios26 && (i == 1 || CLDTikTokGlassOn()))
-                        [CLDSheet showActionsFrom:ws title:CLDL(@"Перезапусти TikTok")
-                                         subtitle:CLDL(@"Стеклянные шторки и меню TikTok включаются при запуске. TikTok закроется — открой его снова.")
-                                          actions:@[CLDL(@"Перезагрузить"), CLDL(@"Позже")] symbols:@[@"arrow.clockwise", @"clock"] destructive:-1
-                                           onPick:^(NSInteger j) { if (j == 0) [ws relaunchApp]; }];
-                });
-            }];
+                             selected:CLDTheme.shared.design onPick:^(NSInteger i) { [ws applyDesign:i]; }];
         }],
         [self groupRow:CLDL(@"Акцент")],
-        [self accentPreviewRow],
         [self accentTilesRow],   // 2.1.26: the colours right in the list (the reference's palette)
         [self valueRow:@"dial.medium" title:CLDL(@"Насыщенность") value:[NSString stringWithFormat:@"%ld%%", (long)lround([CLDTheme accentSaturation] * 100)] tap:^{
             [CLDSheet showSliderFrom:ws title:CLDL(@"Насыщенность акцента") min:0 max:200 step:10 value:[CLDTheme accentSaturation] * 100
@@ -2743,7 +2854,6 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                   tap:^{ CLDDeleteAllReposts(ws); }],
     ]];
     [self addSection:CLDL(@"Смифно") rows:@[
-        [self catPreviewRow],
         [self toggleRow:@"sparkles" title:CLDL(@"Невесомость") subtitle:CLDL(@"встряхни — интерфейс поплывёт, ещё раз — вернётся") key:@"fun.zeroG"],
         [self toggleRow:@"hare" title:CLDL(@"Конаты") subtitle:CLDL(@"прыгают по экрану, прячутся, когда печатаешь") key:@"feature.konata"],
         [self linkRow:@"slider.horizontal.3" title:CLDL(@"Настройки конат") subtitle:CLDL(@"сколько, где ходят, касания, размер, звук, картинка")

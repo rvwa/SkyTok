@@ -100,7 +100,7 @@ static AWESettingSectionModel *CLDEntrySection(void) {
 // ---- Main settings page: banner above the first section ----
 
 static const NSInteger kCLDBannerTag = 0xC1D7;
-static const CGFloat   kCLDBannerH   = 84;   // 2.1.6: the card of 2.0 again (68) + gaps
+__attribute__((unused)) static const CGFloat kCLDBannerH = 84;   // 2.1.6: the card of 2.0 again (68) + gaps
 static char kCLDInsetKey;                    // inset.top we last applied
 static char kCLDBaseInsetKey;                // TikTok's own inset.top under ours
 
@@ -226,6 +226,94 @@ static char kCLDBaseInsetKey;                // TikTok's own inset.top under our
 - (void)cldTap { CLDPresentModSettings(); }
 @end
 
+// 2.1.31 (owner: «переделай кнопку перехода в меню мода, она должна быть как системная, прямо сверху «Управление
+// публикациями» или той, что самая верхняя; надпись «Настройки SkyTok», иконка — небольшое облачко»). The card is gone:
+// a row of TikTok's own look stands right above TikTok's first group of rows — its fill, corners, height, text face and
+// colours read off TikTok's first row, a small cloud where TikTok has its icon, a chevron at the end. Room is made by
+// the list itself (that section's top inset, through IGListKit's adapter); if the list ignores it, the row goes above
+// the topmost content with the inset of the old card.
+static const NSInteger kCLDRowTag = 0xC1D8;
+static const CGFloat kCLDRowH = 52, kCLDRowGap = 10;
+static char kCLDSectionKey;   // on the list: the section our row stands above
+static char kCLDFallbackKey;  // on the list: the list ignored the room, the row is put on top
+
+@interface CLDEntryRow : UIControl
+@property (nonatomic, strong) UIView *card;
+@property (nonatomic, strong) UIImageView *icon, *chev;
+@property (nonatomic, strong) UILabel *title;
+@end
+@implementation CLDEntryRow
+- (instancetype)init {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        _card = [UIView new];
+        _card.userInteractionEnabled = NO;
+        _card.layer.cornerCurve = kCACornerCurveContinuous;
+        [self addSubview:_card];
+        _icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"cloud" withConfiguration:
+                 [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightMedium]]];
+        _icon.contentMode = UIViewContentModeCenter;
+        _title = [UILabel new];
+        _title.text = CLDL(@"Настройки SkyTok");
+        _chev = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right" withConfiguration:
+                 [UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightSemibold]]];
+        _chev.contentMode = UIViewContentModeCenter;
+        for (UIView *v in @[_icon, _title, _chev]) [_card addSubview:v];
+        self.isAccessibilityElement = YES;
+        self.accessibilityLabel = _title.text;
+        self.accessibilityTraits = UIAccessibilityTraitButton;
+        [self addTarget:self action:@selector(cldTap) forControlEvents:UIControlEventTouchUpInside];
+    }
+    return self;
+}
+// TikTok's first row: its card (TUXCellContentView), its words (TUXLabel) and its icon, as samples.
+- (void)copyLookFrom:(UIView *)cell {
+    UIView *content = nil;
+    UILabel *label = nil;
+    UIImageView *img = nil, *disc = nil;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell];
+    for (int n = 0; q.count && n < 80; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        NSString *cn = NSStringFromClass(v.class);
+        if (!content && [cn containsString:@"CellContentView"]) content = v;
+        if (!label && [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) label = (UILabel *)v;
+        if ([v isKindOfClass:UIImageView.class] && !v.hidden) {
+            BOOL inDisc = [NSStringFromClass(v.superview.class) containsString:@"Disclosure"] || [NSStringFromClass(v.superview.superview.class) containsString:@"Disclosure"];
+            if (inDisc && !disc) disc = (UIImageView *)v; else if (!inDisc && !img) img = (UIImageView *)v;
+        }
+        [q addObjectsFromArray:v.subviews];
+    }
+    _card.backgroundColor = content.backgroundColor ?: UIColor.secondarySystemBackgroundColor;
+    CGFloat r = content.layer.cornerRadius;
+    _card.layer.cornerRadius = r > 1 ? r : 12;
+    if (label) { _title.font = label.font; _title.textColor = label.textColor; }
+    else { _title.font = [UIFont systemFontOfSize:16]; _title.textColor = UIColor.labelColor; }
+    _icon.tintColor = img.tintColor ?: _title.textColor;
+    _chev.tintColor = disc.tintColor ?: UIColor.secondaryLabelColor;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
+    _card.frame = CGRectMake(8, 0, W - 16, H);
+    _icon.frame = CGRectMake(16, (H - 18) / 2, 18, 18);
+    _chev.frame = CGRectMake(_card.bounds.size.width - 32, (H - 16) / 2, 16, 16);
+    _title.frame = CGRectMake(42, 0, _card.bounds.size.width - 42 - 40, H);
+}
+- (void)setHighlighted:(BOOL)h {
+    [super setHighlighted:h];
+    [UIView animateWithDuration:0.15 animations:^{ self.card.alpha = h ? 0.6 : 1; }];
+}
+- (void)cldTap { CLDPresentModSettings(); }
+@end
+
+%hook IGListAdapter
+- (UIEdgeInsets)collectionView:(UICollectionView *)cv layout:(UICollectionViewLayout *)layout insetForSectionAtIndex:(NSInteger)section {
+    UIEdgeInsets in = %orig;
+    NSNumber *s = objc_getAssociatedObject(cv, &kCLDSectionKey);
+    if (s && s.integerValue == section && !objc_getAssociatedObject(cv, &kCLDFallbackKey)) in.top += kCLDRowH + kCLDRowGap;
+    return in;
+}
+%end
+
 %hook TTKSettingsViewController
 
 - (void)viewDidLayoutSubviews {
@@ -233,29 +321,61 @@ static char kCLDBaseInsetKey;                // TikTok's own inset.top under our
     @try {
         UICollectionView *cv = [self collectionView];
         if (![cv isKindOfClass:UICollectionView.class]) return;
-
-        CLDEntryBanner *banner = (CLDEntryBanner *)[cv viewWithTag:kCLDBannerTag];
-        BOOL fresh = (banner == nil);
-        if (fresh) {
-            banner = [CLDEntryBanner new];
-            banner.tag = kCLDBannerTag;
-            [cv addSubview:banner];
+        [[cv viewWithTag:kCLDBannerTag] removeFromSuperview];   // the old card
+        CLDEntryRow *row = (CLDEntryRow *)[cv viewWithTag:kCLDRowTag];
+        BOOL fresh = row == nil;
+        if (fresh) { row = [CLDEntryRow new]; row.tag = kCLDRowTag; [cv addSubview:row]; }
+        // TikTok's first row of settings (the topmost TTKSettingsCollectionViewCell)
+        Class rowCls = NSClassFromString(@"TTKSettingsCollectionViewCell");
+        UICollectionViewCell *first = nil;
+        for (UICollectionViewCell *c in cv.visibleCells)
+            if ((!rowCls || [c isKindOfClass:rowCls]) && !c.hidden && (!first || CGRectGetMinY(c.frame) < CGRectGetMinY(first.frame))) first = c;
+        BOOL fallback = objc_getAssociatedObject(cv, &kCLDFallbackKey) != nil;
+        if (first && !fallback) {
+            NSIndexPath *ip = [cv indexPathForCell:first];
+            NSNumber *had = objc_getAssociatedObject(cv, &kCLDSectionKey);
+            if (ip && ip.item == 0 && (!had || had.integerValue != ip.section)) {
+                objc_setAssociatedObject(cv, &kCLDSectionKey, @(ip.section), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [cv.collectionViewLayout invalidateLayout];
+                CLDLog(@"settings row: room above section %ld", (long)ip.section);
+                __weak UIView *wv = self.view;
+                dispatch_async(dispatch_get_main_queue(), ^{ [wv setNeedsLayout]; [wv layoutIfNeeded]; });
+                return;   // the next pass lays the list out with the room
+            }
+            // the room is there when nothing of TikTok's sits in the strip just above the first row
+            CGFloat top = CGRectGetMinY(first.frame) - kCLDRowGap - kCLDRowH;
+            BOOL clear = YES;
+            for (UIView *v in cv.subviews) {
+                if (v == row || v == first || v.hidden || v.alpha < 0.01 || [v isKindOfClass:UIImageView.class]) continue;
+                if (![v isKindOfClass:UICollectionViewCell.class]) continue;
+                CGRect f = v.frame;
+                if (CGRectGetMaxY(f) > top + 2 && CGRectGetMinY(f) < CGRectGetMinY(first.frame) - 2) { clear = NO; break; }
+            }
+            if (had && !clear) {
+                objc_setAssociatedObject(cv, &kCLDFallbackKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [cv.collectionViewLayout invalidateLayout];
+                CLDLog(@"settings row: the list keeps no room, the row goes on top");
+                __weak UIView *wv = self.view;
+                dispatch_async(dispatch_get_main_queue(), ^{ [wv setNeedsLayout]; });
+            } else {
+                [row copyLookFrom:first];
+                row.frame = CGRectMake(0, top, cv.bounds.size.width, kCLDRowH);
+                [cv bringSubviewToFront:row];
+                return;
+            }
         }
-
-        // 2.1.4 (owner: «TikTok иногда сдвигает настройки вниз и перекрывает раздел с меню мода»): TikTok puts its own
-        // things above the first section now and then (a header at a negative y, a new inset). The pill goes above
-        // the TOPMOST thing TikTok has in the list, and the inset is TikTok's own plus exactly what the pill needs.
+        // on top of the list, with the inset the old card had
         UIEdgeInsets inset = cv.contentInset;
         NSNumber *applied = objc_getAssociatedObject(cv, &kCLDInsetKey);
         NSNumber *baseN = objc_getAssociatedObject(cv, &kCLDBaseInsetKey);
         CGFloat base = (applied && baseN && fabs(applied.doubleValue - inset.top) < 0.5) ? baseN.doubleValue : inset.top;
-        CGFloat top = 0;   // TikTok's topmost content (0, or a header above the first section)
+        CGFloat top = 0;
         for (UIView *v in cv.subviews) {
-            if (v == banner || v.hidden || v.alpha < 0.01 || v.bounds.size.height < 2) continue;
+            if (v == row || v.hidden || v.alpha < 0.01 || v.bounds.size.height < 2) continue;
             if ([v isKindOfClass:UIImageView.class] || [NSStringFromClass(v.class) containsString:@"ScrollIndicator"]) continue;
             top = MIN(top, CGRectGetMinY(v.frame));
         }
-        CGFloat need = base + kCLDBannerH - top;
+        CGFloat need = base + kCLDRowH + kCLDRowGap * 2 - top;
         if (!applied || fabs(applied.doubleValue - need) > 0.5) {
             inset.top = need;
             cv.contentInset = inset;
@@ -263,11 +383,11 @@ static char kCLDBaseInsetKey;                // TikTok's own inset.top under our
             objc_setAssociatedObject(cv, &kCLDBaseInsetKey, @(base), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (fresh) cv.contentOffset = CGPointMake(0, -cv.adjustedContentInset.top);
         }
-        banner.frame = CGRectMake(0, top - kCLDBannerH, cv.bounds.size.width, kCLDBannerH);
-        [cv bringSubviewToFront:banner];
-        if (fresh) CLDLog(@"mod banner added to %@", NSStringFromClass(self.class));
+        if (first) [row copyLookFrom:first];
+        row.frame = CGRectMake(0, top - kCLDRowH - kCLDRowGap, cv.bounds.size.width, kCLDRowH);
+        [cv bringSubviewToFront:row];
     } @catch (NSException *e) {
-        CLDLog(@"banner failed: %@", e.reason);
+        CLDLog(@"settings row failed: %@", e.reason);
     }
 }
 

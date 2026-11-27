@@ -126,11 +126,14 @@ static UIImage *CLDDrawnGlyph(NSString *name, CGFloat pointSize) {
 // 2.1.22 (owner: «переделай все иконки бейджей, они должны быть как у маргиТ, бейдж создателя: нотка с короной … но с
 // облачком!»): SkyTok's own badges are clouds — a soft cloud filled with the badge's gradient, its sign cut out of it.
 // The creator's is a note with a crown. Custom badges keep their own pictures.
+// 2.1.31 (owner: «иконки бейджей должны быть без фона: облачко, и над облачком корона, облачко с молотком у разраба»):
+// the sign is no longer cut out of a big cloud. A small cloud sits low, the badge's sign stands on it (the creator's: a
+// crown), a thin gap of air between them; both take the badge's gradient, nothing behind them.
 static UIImage *CLDCloudGlyph(NSString *symbol, CGFloat pointSize, BOOL owner) {
     static NSCache<NSString *, UIImage *> *cache;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ cache = [NSCache new]; });
-    NSString *key = [NSString stringWithFormat:@"cloud|%@|%d|%.0f", symbol, owner, pointSize];
+    NSString *key = [NSString stringWithFormat:@"cloud2|%@|%d|%.0f", symbol, owner, pointSize];
     UIImage *hit = [cache objectForKey:key];
     if (hit) return hit;
     CGFloat S = pointSize * 1.15;
@@ -138,23 +141,27 @@ static UIImage *CLDCloudGlyph(NSString *symbol, CGFloat pointSize, BOOL owner) {
     fmt.opaque = NO;
     UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(S, S) format:fmt] imageWithActions:^(__unused UIGraphicsImageRendererContext *rc) {
         [UIColor.blackColor setFill];
-        UIBezierPath *cloud = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(S * 0.08, S * 0.52, S * 0.84, S * 0.32) cornerRadius:S * 0.16];
-        [cloud appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(S * 0.10, S * 0.38, S * 0.40, S * 0.40)]];
-        [cloud appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(S * 0.27, S * 0.16, S * 0.50, S * 0.50)]];
-        [cloud appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(S * 0.54, S * 0.36, S * 0.36, S * 0.36)]];
+        UIBezierPath *cloud = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(S * 0.06, S * 0.64, S * 0.88, S * 0.30) cornerRadius:S * 0.15];
+        [cloud appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(S * 0.08, S * 0.52, S * 0.34, S * 0.34)]];
+        [cloud appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(S * 0.29, S * 0.42, S * 0.42, S * 0.42)]];
+        [cloud appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(S * 0.57, S * 0.53, S * 0.32, S * 0.32)]];
         cloud.usesEvenOddFillRule = NO;
         [cloud fill];
-        void (^cut)(NSString *, CGFloat, CGPoint) = ^(NSString *name, CGFloat size, CGPoint at) {
-            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:size weight:UIImageSymbolWeightBlack];
-            UIImage *g = [UIImage systemImageNamed:name withConfiguration:cfg];
-            if (!g) return;
-            CGSize z = g.size;
-            [g drawInRect:CGRectMake(at.x - z.width / 2, at.y - z.height / 2, z.width, z.height) blendMode:kCGBlendModeDestinationOut alpha:1];
-        };
-        if (owner) {
-            cut(@"music.note", S * 0.30, CGPointMake(S * 0.50, S * 0.60));
-            cut(@"crown.fill", S * 0.15, CGPointMake(S * 0.53, S * 0.33));
-        } else cut(symbol, S * 0.28, CGPointMake(S * 0.50, S * 0.56));
+        NSString *name = owner ? @"crown.fill" : symbol;
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:S * (owner ? 0.36 : 0.34) weight:UIImageSymbolWeightBlack];
+        UIImage *g = [UIImage systemImageNamed:name withConfiguration:cfg];
+        if (!g) return;
+        CGSize z = g.size;
+        CGFloat k = MIN(1.0, MIN(S * 0.62 / MAX(1, z.width), S * 0.42 / MAX(1, z.height)));
+        z = CGSizeMake(z.width * k, z.height * k);
+        CGRect at = CGRectMake(S * 0.5 - z.width / 2, S * 0.46 - z.height, z.width, z.height);
+        // the gap of air: the sign, a little bigger all round, cut out of the cloud first
+        CGFloat gap = MAX(0.6, S * 0.045);
+        for (int i = 0; i < 8; i++) {
+            CGFloat a = i * M_PI_4;
+            [g drawInRect:CGRectOffset(at, cos(a) * gap, sin(a) * gap) blendMode:kCGBlendModeDestinationOut alpha:1];
+        }
+        [g drawInRect:at blendMode:kCGBlendModeNormal alpha:1];
     }];
     img = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
     if (img) [cache setObject:img forKey:key];

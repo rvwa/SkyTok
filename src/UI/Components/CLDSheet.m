@@ -499,7 +499,7 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     if (_shown) return;
     [self updateGap];
     [self.view layoutIfNeeded];
-    if (UIAccessibilityIsReduceMotionEnabled()) { _card.alpha = 0; return; }
+    if (NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) { _card.alpha = 0; return; }
     _card.transform = CGAffineTransformMakeTranslation(0, CGRectGetHeight(self.view.bounds) + 40);
     if (CLDTheme.shared.design == CLDDesignGlass) { _card.transform = CGAffineTransformMakeScale(0.9, 0.9); _card.alpha = 0; }
     for (UIView *row in _body.arrangedSubviews) {
@@ -513,7 +513,7 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     if (_shown) return;
     _shown = YES;
     [self.view layoutIfNeeded];
-    if (UIAccessibilityIsReduceMotionEnabled()) {
+    if (NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) {
         [UIView animateWithDuration:0.2 animations:^{ self->_card.alpha = 1; self->_dim.alpha = 1; }];
     } else if (CLDTheme.shared.design == CLDDesignGlass) {
         // Liquid Glass: the panel condenses into place — scale and transparency, a soft spring.
@@ -552,7 +552,7 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     if (_closing) return;
     _closing = YES;
     [self.view endEditing:YES];
-    BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
+    BOOL reduce = NO /* 2.1.31: Reduce Motion does not change the mod (owner) */;
     CGFloat off = [self offscreenOffset];
     [UIView animateWithDuration:0.26 delay:0
                         options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState

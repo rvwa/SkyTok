@@ -410,10 +410,23 @@ static Class CLDIMEmojiClass(void) {
         ?: objc_getClass("UIView");   // never nil for the hook table (UIView has none of these methods: a no-op)
 }
 
+// 2.1.30 (owner's report 27.11, comments: «у некоторых шрифт ника меняется на тонкий», the nick «neprisan.» drawn in
+// TwemojiMozilla): UIKit takes a label's font from the first letter of the attributed text it is given. A nick that
+// starts with an emoji left the label's font as the emoji font, and the next nick in that reused cell, with no emoji,
+// came out in it: its letters from the thin fallback face. The font the text had before ours is kept and put back.
+static const void *kBaseFontKey = &kBaseFontKey;
+static void CLDUndoEmojiFont(UILabel *l) {
+    UIFont *f = l.font;
+    if (!gEmojiDesc || ![f.fontName isEqualToString:gEmojiDesc.postscriptName]) return;
+    UIFont *base = objc_getAssociatedObject(l, kBaseFontKey);
+    l.font = base ?: [UIFont systemFontOfSize:f.pointSize weight:UIFontWeightSemibold];
+}
+
 %group EmojiFont
 %hook UILabel
 - (void)setText:(NSString *)t {
     if (!CLDHasEmoji(t)) {
+        @try { CLDUndoEmojiFont((UILabel *)self); } @catch (__unused NSException *e) {}
         %orig;
         return;
     }
@@ -440,7 +453,13 @@ static Class CLDIMEmojiClass(void) {
 }
 - (void)setAttributedText:(NSAttributedString *)t {
     NSAttributedString *u = CLDEmojiRefont(t);
+    if (u != t && t.length) {
+        UIFont *f0 = [t attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
+        if ([f0 isKindOfClass:UIFont.class] && ![f0.fontName isEqualToString:gEmojiDesc.postscriptName])
+            objc_setAssociatedObject(self, kBaseFontKey, f0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     %orig(u);
+    if (u == t && t.length && !CLDHasEmoji(t.string)) { @try { CLDUndoEmojiFont((UILabel *)self); } @catch (__unused NSException *e) {} }
 }
 %end
 %hook UITextView

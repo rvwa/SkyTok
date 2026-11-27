@@ -1957,6 +1957,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
 // our Inbox tab; what the screen edge does not allow, the triangle takes inside the bubble.
 static __weak CLDM3TabBar *gCapsule;
 static BOOL gBarSeeThrough = NO;   // TikTok's own bar is see-through (Friends): content runs under it
+static void CLDRelayoutLifted(void);
 static BOOL gBubbleMoving;
 
 static UIView *CLDCapsuleInbox(void) {
@@ -2184,7 +2185,9 @@ static void CLDStepAside(UIView *bar) {
             break;
         }
         // The Friends feed (and with «Liquid Glass» the home feed too, full-screen since 0.105) is lifted above the capsule.
-        gBarSeeThrough = seeThrough;
+        // 2.1.31 (owner: «в «Друзьях» описание и видео иногда съезжают под таббар»): the feed was measured before the bar
+        // knew it was see-through, and nothing measured it again. A change here lays the visible feeds out anew.
+        if (gBarSeeThrough != seeThrough) { gBarSeeThrough = seeThrough; CLDRelayoutLifted(); }
         CGFloat capSide = glassBar ? 18 : 12;
         cap.frame = CGRectMake(capSide, indicator ? (glassBar ? 3 : 5) : (bb.size.height - capH) / 2.0, bb.size.width - capSide * 2, capH);
         CLDQuietStockCapsule(bar, cap);
@@ -2604,6 +2607,39 @@ static void CLDBannerToTop(UIView *banner) {
 // overlay is dimmed so the banner shows; its alpha is remembered, so an empty profile (no
 // banner → nothing to reveal) and "circle"/off restore it.
 static const void *kBannerOverlayKey = &kBannerOverlayKey;
+// 2.1.31 (owner, two photos: «к баннеру должен быть плавный градиент, цвета как фон профиля, учитывая акцент; такое есть
+// и в оригинальном TikTok, но ты переход вырезал»): the banner's lower part melts into the profile's own background —
+// the colour of the first opaque view behind it (the accent-tinted one with «Цвет акцента на все фоны»), never plain
+// black or white — over 55 % of its height, eased (0 → 0.55 → 1).
+static const void *kBannerFadeKey = &kBannerFadeKey;
+static UIColor *CLDProfileGround(UIView *banner) {
+    for (UIView *v = banner.superview; v; v = v.superview) {
+        CGFloat a = 0;
+        UIColor *c = v.backgroundColor;
+        if (c && [c getRed:NULL green:NULL blue:NULL alpha:&a] && a > 0.9) return c;
+        if ([v isKindOfClass:UIWindow.class]) break;
+    }
+    return UIColor.systemBackgroundColor;
+}
+static void CLDBannerFade(UIView *banner, UIImageView *pic) {
+    CAGradientLayer *g = objc_getAssociatedObject(banner, kBannerFadeKey);
+    if (!pic) { [g removeFromSuperlayer]; objc_setAssociatedObject(banner, kBannerFadeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
+    if (!g) {
+        g = [CAGradientLayer layer];
+        g.name = @"cld.bannerFade";
+        g.locations = @[@0, @0.55, @1];
+        objc_setAssociatedObject(banner, kBannerFadeKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIColor *ground = [CLDProfileGround(banner) resolvedColorWithTraitCollection:banner.traitCollection];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    g.colors = @[(id)[ground colorWithAlphaComponent:0].CGColor, (id)[ground colorWithAlphaComponent:0.62].CGColor, (id)ground.CGColor];
+    CGRect b = pic.frame;
+    g.frame = CGRectMake(b.origin.x, CGRectGetMaxY(b) - b.size.height * 0.55, b.size.width, b.size.height * 0.55 + 1);
+    if (g.superlayer != banner.layer) [banner.layer addSublayer:g];
+    else if (banner.layer.sublayers.lastObject != g) { [g removeFromSuperlayer]; [banner.layer addSublayer:g]; }
+    [CATransaction commit];
+}
 static void CLDBannerRevealImage(UIView *banner) {
     UIImageView *pic = nil;
     UIView *overlay = nil;
@@ -2627,6 +2663,7 @@ static void CLDBannerRevealImage(UIView *banner) {
             } @catch (__unused NSException *e) {}
         }
     }
+    CLDBannerFade(banner, pic);
     if (!overlay) return;
     NSNumber *saved = objc_getAssociatedObject(overlay, kBannerOverlayKey);
     if (pic) {
@@ -2723,6 +2760,11 @@ __attribute__((unused)) static void CLDBannerAutoPlay(UIView *banner) {
 %end
 %end
 
+static NSHashTable<UIView *> *gLifted;   // the feeds' interaction layers seen (weak)
+static void CLDRelayoutLifted(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{ for (UIView *v in gLifted.allObjects) if (v.window) [v setNeedsLayout]; });
+}
+
 // «Друзья» (owner 0.46, dump): TikTok makes its bar see-through there and puts the video's
 // caption and right-hand buttons down to the screen's bottom (stack 723…850 under a bar at 769).
 // The capsule covered them; the interaction layer is lifted just above the capsule instead.
@@ -2737,8 +2779,18 @@ __attribute__((unused)) static void CLDBannerAutoPlay(UIView *banner) {
         // Only for a video that stands still on screen (0.50, owner: while scrolling the feed the
         // likes / caption vanished — a cell half off screen gave a huge «overlap» and the whole
         // interface was lifted away). Measured in the cell's own coordinates, at most 120 pt.
+        if (!gLifted) gLifted = [NSHashTable weakObjectsHashTable];
+        [gLifted addObject:main];
         CGRect onScreen = [main convertRect:main.bounds toView:nil];
         BOOL settled = main.window && fabs(onScreen.origin.y - main.transform.ty) < 2 && onScreen.size.height > 300;
+        // 2.1.31: a video still sliding in is looked at again once it has stopped (TikTok may not lay it out again)
+        static const void *kLiftRetryKey = &kLiftRetryKey;
+        NSInteger tries = [objc_getAssociatedObject(main, kLiftRetryKey) integerValue];
+        if (!settled && main.window && tries < 4) {
+            objc_setAssociatedObject(main, kLiftRetryKey, @(tries + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            __weak UIView *wm = main;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [wm setNeedsLayout]; });
+        } else if (settled) objc_setAssociatedObject(main, kLiftRetryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (settled && gBarSeeThrough && cap.window == main.window && !cap.hidden && cap.superview && !cap.superview.hidden && cap.superview.alpha > 0.05) {
             CGFloat capTop = [cap convertPoint:CGPointZero toView:main].y + main.transform.ty;
             CGFloat bottom = 0;

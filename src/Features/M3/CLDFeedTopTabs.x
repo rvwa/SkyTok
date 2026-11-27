@@ -341,7 +341,7 @@ static void CLDStyleTopTabs(UIView *host) {
             pill.cornerRadius = MIN(target.size.height / 2, 9);
         }
     }
-    if (placed && !UIAccessibilityIsReduceMotionEnabled()) {
+    if (placed && !NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) {
         for (NSArray *pr in @[@[capsule, capFrom ?: NSNull.null], @[pill, pillFrom ?: NSNull.null]]) {
             CALayer *l = pr[0]; id from = pr[1];
             if (from == NSNull.null || !l.backgroundColor || CGColorEqualToColor((__bridge CGColorRef)from, l.backgroundColor)) continue;
@@ -373,7 +373,7 @@ static void CLDStyleTopTabs(UIView *host) {
     [CATransaction setDisableActions:YES];
     pill.frame = target;
     [CATransaction commit];
-    if (UIAccessibilityIsReduceMotionEnabled()) { [pill removeAnimationForKey:@"cld.flow"]; [pill removeAnimationForKey:@"cld.flow.size"]; return; }
+    if (NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) { [pill removeAnimationForKey:@"cld.flow"]; [pill removeAnimationForKey:@"cld.flow.size"]; return; }
     CASpringAnimation *pos = [CASpringAnimation animationWithKeyPath:@"position"];
     pos.fromValue = [NSValue valueWithCGPoint:CGPointMake(CGRectGetMidX(from), CGRectGetMidY(from))];
     pos.toValue = [NSValue valueWithCGPoint:CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target))];

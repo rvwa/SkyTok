@@ -103,7 +103,10 @@ static BOOL CLDSameName(NSString *a, NSString *b) {
 // 2.1.23 (owner: «сделай градиент ника более насыщенным»): every nick colour is painted a little richer — saturation up
 // by about a quarter, greys and near-whites left alone (they have no hue to lift). Plain maths, no UIColor (UIColor
 // factories go through the accent tint).
-static uint32_t CLDRich(uint32_t c) {
+// 2.1.31 (owner: «цвета ников верни на прошлую версию, их расцветку и оттенок»): the colours are painted as they are again,
+// as up to 2.1.22; the richer paint is kept below, unused.
+static uint32_t CLDRich(uint32_t c) { return c & 0xFFFFFF; }
+__attribute__((unused)) static uint32_t CLDRicher(uint32_t c) {
     CGFloat r = ((c >> 16) & 0xFF) / 255.0, g = ((c >> 8) & 0xFF) / 255.0, b = (c & 0xFF) / 255.0;
     CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b)), d = mx - mn;
     if (mx <= 0 || d < 0.04) return c & 0xFFFFFF;
@@ -200,8 +203,8 @@ static UIColor *CLDGradientColor(CGSize size, uint32_t c1, uint32_t c2) {
             CGGradientRelease(g);
         } else {
             CGFloat m[3];
-            // 2.1.23: the sheen between the colours is lifted less (it washed the gradient out)
-            for (int i = 0; i < 3; i++) m[i] = MIN(1.0, (comps[i] + comps[4 + i]) / 2.0 * 0.82 + 0.18);
+            // 2.1.31: the sheen as up to 2.1.22 (2.1.23 lifted it less; the owner wants the old look back)
+            for (int i = 0; i < 3; i++) m[i] = MIN(1.0, (comps[i] + comps[4 + i]) / 2.0 * 0.6 + 0.4);
             CGFloat c5[16] = { comps[0], comps[1], comps[2], 1,   m[0], m[1], m[2], 1,
                                comps[4], comps[5], comps[6], 1,   comps[4] * 0.85, comps[5] * 0.85, comps[6] * 0.85, 1 };
             CGFloat locs[4] = {0.0, 0.42, 0.72, 1.0};

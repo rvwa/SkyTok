@@ -73,6 +73,7 @@ SkyTok_FILES = Tweak.x \
                   Features/Streak/CLDStreak.m \
                   Features/Streak/CLDRuntimeScanner.m \
                   Features/Streak/CLDStreakHook.x \
+                  Features/Streak/CLDStreakWake.x \
                   Features/Auth/CLDAuthFix.x \
                   Features/Auth/CLDKeychainFix.x \
                   Features/Auth/CLDBundleIdentity.x \

@@ -160,7 +160,7 @@
 - (void)setOn:(BOOL)on animated:(BOOL)animated {
     _on = on;
     CLDDesign d = CLDTheme.shared.design;
-    BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
+    BOOL reduce = NO /* 2.1.31: Reduce Motion does not change the mod (owner) */;
     if (!animated || reduce) { [self paint]; return; }
     // The track colour cross-fades (layer action), the knob travels.
     [CATransaction begin];
@@ -209,7 +209,7 @@
     if (_pressed == p) return;
     _pressed = p;
     CLDDesign d = CLDTheme.shared.design;
-    if (UIAccessibilityIsReduceMotionEnabled()) return;
+    if (NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) return;
     if (d == CLDDesignMaterial) {
         [UIView animateWithDuration:0.25 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0.4
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
@@ -434,7 +434,7 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     _held = held;
     CGPathRef to = CLDTilePath(self.bounds, held ? 16 : _tileTop, held ? 16 : _tileBottom).CGPath;
     UIColor *fill = held ? CLDMixColor(_tileFill, CLDTheme.shared.textPrimary, 0.08) : _tileFill;
-    if (UIAccessibilityIsReduceMotionEnabled()) { _tile.path = to; _tile.fillColor = fill.CGColor; return; }
+    if (NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) { _tile.path = to; _tile.fillColor = fill.CGColor; return; }
     CASpringAnimation *a = [CASpringAnimation animationWithKeyPath:@"path"];
     a.fromValue = (__bridge id)(_tile.presentationLayer.path ?: _tile.path);
     a.toValue = (__bridge id)to;
@@ -451,7 +451,7 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 }
 - (void)touchDown {
     CLDDesign d = CLDTheme.shared.design;
-    BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
+    BOOL reduce = NO /* 2.1.31: Reduce Motion does not change the mod (owner) */;
     if (!_tile.hidden) { [self holdTile:YES]; return; }
     [UIView animateWithDuration:d == CLDDesignNothing ? 0.08 : 0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
         self->_highlight.alpha = 1;
@@ -588,14 +588,25 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
         return;
     }
     CGFloat top = _below ? 56 : H;   // the line with the name
-    BOOL hasIcon = _icon.image != nil;
-    _icon.hidden = !hasIcon;
-    _chip.hidden = hasIcon || !_symbolName.length;
+    // 2.1.31 (owner: «убери значок в начале функций, по типу у конаты заяц, замени их на разные формы Material 3»): a row
+    // starts with a Material 3 Expressive shape of its own (cookie, four-leaf, eight-leaf, burst, sunny — the same one
+    // for the same row every time), in the accent's tonal colour, no picture in it.
+    BOOL hasIcon = NO;
+    _icon.hidden = YES;
+    _chip.hidden = !_symbolName.length;
+    if (!_chip.hidden) {
+        NSUInteger h = 0;
+        NSString *key = _title.text ?: _symbolName;
+        for (NSUInteger i = 0; i < key.length; i++) h = h * 31 + [key characterAtIndex:i];
+        NSInteger kind = 1 + (NSInteger)(h % 5);
+        if (_chip.shapeKind != kind) _chip.shapeKind = kind;
+        if (!_chip.soft) _chip.soft = YES;
+        _chip.glyph.hidden = YES;
+    }
     _highlight.frame = self.bounds;
     _highlight.hidden = !_tile.hidden ? YES : NO;
     _separator.hidden = YES;
-    if (hasIcon) _icon.frame = CGRectMake(pad, (top - 24) / 2, 24, 24);
-    else if (!_chip.hidden) _chip.frame = CGRectMake(pad, (top - 30) / 2, 30, 30);
+    if (!_chip.hidden) _chip.frame = CGRectMake(pad + 1, (top - 26) / 2, 26, 26);
     CGFloat textX = hasIcon || !_chip.hidden ? 56 : pad, rightX = W - pad;
     if (_toggle) { _toggle.frame = CGRectMake(rightX - 52, (top - 32) / 2, 52, 32); rightX -= 52 + 6; }
     if (_info) {
@@ -732,8 +743,12 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
             l.tag = 2;
             l.text = i < labels.count ? labels[i] : nil;
             l.textAlignment = NSTextAlignmentCenter;
+            // 2.1.31 (owner: «в выборе акцента / иконки названия баганно отображаются»): a name gets two lines, never
+            // squeezed into one
+            l.numberOfLines = 2;
+            l.lineBreakMode = NSLineBreakByWordWrapping;
             l.adjustsFontSizeToFitWidth = YES;
-            l.minimumScaleFactor = 0.7;
+            l.minimumScaleFactor = 0.85;
             [t addSubview:l];
             [t addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)]];
             [self addSubview:t];
@@ -745,7 +760,8 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 - (void)layoutSubviews {
     [super layoutSubviews];
     CLDTheme *t = CLDTheme.shared;
-    CGFloat x = 0, gap = 8, H = self.bounds.size.height;
+    // 2.1.31 (owner: «огромный пробел между иконками или цветами»): the tiles sit closer
+    CGFloat x = 0, gap = _dots ? 6 : 6, H = self.bounds.size.height;
     for (UIView *tile in _tiles) {
         BOOL on = tile.tag == _chosen;
         tile.frame = CGRectMake(x, 0, _tile.width, H);
@@ -766,10 +782,10 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
             tile.layer.cornerCurve = kCACornerCurveContinuous;
             tile.layer.borderWidth = on ? 2 : 0;
             tile.layer.borderColor = t.accentBright.CGColor;
-            CGFloat ih = l.text.length ? H - 34 : H - 16;
-            iv.frame = CGRectMake(8, 8, _tile.width - 16, ih);
-            l.frame = CGRectMake(4, H - 24, _tile.width - 8, 18);
-            l.font = [t bodyFontOfSize:12 weight:on ? UIFontWeightSemibold : UIFontWeightRegular];
+            CGFloat ih = l.text.length ? H - 40 : H - 16;
+            iv.frame = CGRectMake(8, 6, _tile.width - 16, ih);
+            l.frame = CGRectMake(3, H - 33, _tile.width - 6, 30);
+            l.font = [t bodyFontOfSize:11 weight:on ? UIFontWeightSemibold : UIFontWeightRegular];
             l.textColor = on ? t.textPrimary : t.textMuted;
             l.hidden = !l.text.length;
         }

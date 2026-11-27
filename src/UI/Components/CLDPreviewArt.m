@@ -87,7 +87,7 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
     CLDEase *all[] = { &_ambient, &_liked, &_date, &_info, &_capsule };
     BOOL moves = NO;
     for (int i = 0; i < 5; i++) if (fabs(all[i]->want - all[i]->now) > 0.001) moves = YES;
-    if (!animate || UIAccessibilityIsReduceMotionEnabled()) {
+    if (!animate || NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) {
         for (int i = 0; i < 5; i++) all[i]->now = all[i]->want;
         [self setNeedsDisplay];
         return;
@@ -451,6 +451,6 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
     _glow.frame = CGRectInset(a, -d / 2, -d / 2);
     _glow.contents = self.framed ? (__bridge id)CLDAvatarFramePreview(200).CGImage : nil;
     [CATransaction commit];
-    [CLDShapes spinLayer:_mask seconds:secs on:spin && !UIAccessibilityIsReduceMotionEnabled() base:_pic];
+    [CLDShapes spinLayer:_mask seconds:secs on:spin && !NO /* 2.1.31: Reduce Motion does not change the mod (owner) */ base:_pic];
 }
 @end

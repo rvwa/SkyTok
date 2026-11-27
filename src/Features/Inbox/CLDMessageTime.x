@@ -62,12 +62,43 @@ static CGRect CLDBubbleIn(UIView *row, UIView *skip) {
     return !CGRectIsNull(named) ? named : any;
 }
 
+// 2.1.31 (owner: «время сообщений полностью у маргиТ возьми: они баганно расположены, и у системных уведомлений они не
+// должны показываться»). As the reference: only a message someone sent gets its time (its bubble rows), never the
+// chat's own notices (dates, «… joined», streak, recall, intro …).
+static BOOL CLDIsPersonMessage(id cell) {
+    static Class user, reply;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ user = objc_getClass("AWEIMUserMessageCellView"); reply = objc_getClass("AWEIMCommonReplyMessageCellView"); });
+    return (user && [cell isKindOfClass:user]) || (reply && [cell isKindOfClass:reply]);
+}
+
+// The reference's «content left»: from the row, down to four levels, always into the biggest visible child; where that
+// chain lands is the message itself (not the avatar beside it). Its left and right edges in the row.
+static CGRect CLDContentIn(UIView *row, UIView *skip) {
+    UIView *node = row;
+    CGRect out = CGRectNull;
+    for (int d = 0; d < 4; d++) {
+        UIView *best = nil;
+        CGFloat area = 0;
+        for (UIView *c in node.subviews) {
+            if (c == skip || c.hidden || c.alpha < 0.05) continue;
+            CGFloat a = c.bounds.size.width * c.bounds.size.height;
+            if (a > area) { area = a; best = c; }
+        }
+        if (!best) break;
+        CGRect f = [best convertRect:best.bounds toView:row];
+        if (f.size.width < row.bounds.size.width - 2) out = f;   // a child narrower than the row: the message's box
+        node = best;
+    }
+    return out;
+}
+
 static BOOL gTaller;   // the row height hook is in: there is a line for the time under the message
 %group TimeHeight
 %hook AWEIMMessageBaseCellView
 - (CGFloat)calculateCellHeight {
     CGFloat h = %orig;
-    if (!CLDTimeOn() || h <= 0) return h;
+    if (!CLDTimeOn() || h <= 0 || !CLDIsPersonMessage(self)) return h;
     id msg = CLDSafeKV(self, @"message");
     return CLDMessageTime(msg) > 0 ? h + kTimeLine : h;
 }
@@ -80,7 +111,7 @@ static BOOL gTaller;   // the row height hook is in: there is a line for the tim
     @try {
         UIView *me = (UIView *)self;
         UILabel *l = objc_getAssociatedObject(me, kTimeKey);
-        NSTimeInterval t = CLDTimeOn() && gTaller ? CLDMessageTime(CLDSafeKV(self, @"message")) : 0;
+        NSTimeInterval t = CLDTimeOn() && gTaller && CLDIsPersonMessage(self) ? CLDMessageTime(CLDSafeKV(self, @"message")) : 0;
         if (t <= 0) { l.hidden = YES; return; }
         if (!l) {
             l = [UILabel new];
@@ -95,15 +126,14 @@ static BOOL gTaller;   // the row height hook is in: there is a line for the tim
         l.textColor = dark ? UIColor.whiteColor : [UIColor colorWithRed:0x16 / 255.0 green:0x18 / 255.0 blue:0x23 / 255.0 alpha:1];
         l.alpha = 0.65;
         CGFloat W = me.bounds.size.width, H = me.bounds.size.height;
-        CGRect bubble = CLDBubbleIn(me, l);
+        CGRect content = CLDBubbleIn(me, l);
+        if (CGRectIsNull(content)) content = CLDContentIn(me, l);
         CGSize ts = [l sizeThatFits:CGSizeMake(200, kTimeLine)];
-        BOOL right = !CGRectIsNull(bubble) && CGRectGetMidX(bubble) > W / 2;
-        // 2.1.28 (owner: «время сообщений полностью как у эталона, то же место»): its place exactly — an incoming message's time
-        // starts at the message's own left edge, an outgoing one's ends at its right edge, and it sits at the bottom of the
-        // 20 pt strip added under the message.
-        CGFloat x = CGRectIsNull(bubble) ? 16 : right ? CGRectGetMaxX(bubble) - ts.width : CGRectGetMinX(bubble);
-        CGFloat y = CGRectIsNull(bubble) ? H - ts.height : CGRectGetMaxY(bubble) + kTimeLine - ts.height;
-        y = MIN(y, H - ts.height - 1);
+        BOOL right = !CGRectIsNull(content) && CGRectGetMidX(content) > W / 2;
+        // 2.1.31: in the 20 pt added at the row's foot, under everything TikTok put in the row (reactions, «seen»):
+        // an incoming message's time from the message's left edge, your own ending at its right edge.
+        CGFloat x = CGRectIsNull(content) ? 16 : right ? CGRectGetMaxX(content) - ts.width : CGRectGetMinX(content);
+        CGFloat y = H - ts.height - 2;
         l.frame = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
         [me bringSubviewToFront:l];
     } @catch (__unused NSException *e) {}

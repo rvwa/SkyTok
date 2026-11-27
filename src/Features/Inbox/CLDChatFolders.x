@@ -561,6 +561,34 @@ static void CLDComposeAll(NSString *fid, UIView *from) {
     }];
 }
 
+// 2.1.30 (owner's log 27.11: «menu entry TTKInboxMenuAction not understood», photo: no «Добавить в папку»): TikTok 47.9
+// makes the chat's menu of its own Swift entries (a kind of entry + a handler), which cannot be made for a new kind, and
+// shows them in a TUXMenu. A TUXMenu takes plain entries too (a title, a picture, a handler): the pressed chat is kept
+// here for a moment, and the next TUXMenu that opens gets «Добавить в папку» at its end.
+static NSString *gMenuKey, *gMenuName;
+static CFTimeInterval gMenuAt;
+static const void *kTUXFolderKey = &kTUXFolderKey;
+static void CLDAddFolderToTUX(UIViewController *menu, BOOL reload) {
+    if (!gMenuKey || CACurrentMediaTime() - gMenuAt > 2.5 || objc_getAssociatedObject(menu, kTUXFolderKey)) return;
+    Class ac = NSClassFromString(@"_TtC8TUXSwift13TUXMenuAction");
+    SEL add = NSSelectorFromString(@"addAction:"), setTitle = NSSelectorFromString(@"setTitle:");
+    SEL setHandler = NSSelectorFromString(@"setHandler:"), setLeft = NSSelectorFromString(@"setLeftImage:");
+    if (!ac || ![menu respondsToSelector:add] || ![ac instancesRespondToSelector:setTitle] || ![ac instancesRespondToSelector:setHandler]) return;
+    NSString *key = gMenuKey, *name = gMenuName;
+    gMenuKey = nil;
+    id a = [ac new];
+    ((void (*)(id, SEL, id))objc_msgSend)(a, setTitle, CLDL(@"Добавить в папку"));
+    if ([a respondsToSelector:setLeft])
+        ((void (*)(id, SEL, id))objc_msgSend)(a, setLeft, [[UIImage systemImageNamed:@"folder.badge.plus"] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]);
+    void (^tap)(id) = ^(__unused id x) { dispatch_async(dispatch_get_main_queue(), ^{ CLDFolderPick(key, name); }); };
+    ((void (*)(id, SEL, id))objc_msgSend)(a, setHandler, [tap copy]);
+    ((void (*)(id, SEL, id))objc_msgSend)(menu, add, a);
+    objc_setAssociatedObject(menu, kTUXFolderKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    SEL rel = NSSelectorFromString(@"reload");
+    if (reload && [menu respondsToSelector:rel]) ((void (*)(id, SEL))objc_msgSend)(menu, rel);
+    CLDLog(@"chat folders: «Добавить в папку» added to TikTok's menu%@", reload ? @" (after it loaded)" : @"");
+}
+
 %group FolderMenu
 %hook AWEIMInboxDMSectionController
 - (id)menuActionsFor:(id)chat {
@@ -570,14 +598,29 @@ static void CLDComposeAll(NSString *fid, UIView *from) {
         if (![orig isKindOfClass:NSArray.class] || ![(NSArray *)orig count] || !key) return orig;
         id u = CLDSafeKV(chat, @"peerUser");
         NSString *name = [CLDSafeKV(u, @"nickname") description] ?: gChats[key][@"name"];
+        gMenuKey = key; gMenuName = name; gMenuAt = CACurrentMediaTime();
         id mine = CLDFolderMenuEntry([(NSArray *)orig firstObject], key, name);
         if (mine) {   // 2.1.20: the fourth row, as in the reference (the end of a long menu was out of sight)
+            gMenuKey = nil;
             NSMutableArray *m = [(NSArray *)orig mutableCopy];
             [m insertObject:mine atIndex:MIN((NSUInteger)3, m.count)];
             return m;
         }
     } @catch (__unused NSException *e) {}
     return orig;
+}
+%end
+%end
+
+%group FolderTUX
+%hook TUXMenu
+- (void)viewDidLoad {
+    @try { CLDAddFolderToTUX((UIViewController *)self, NO); } @catch (__unused NSException *e) {}
+    %orig;
+}
+- (void)viewWillAppear:(BOOL)animated {
+    @try { CLDAddFolderToTUX((UIViewController *)self, YES); } @catch (__unused NSException *e) {}
+    %orig;
 }
 %end
 %end
@@ -595,7 +638,11 @@ static void CLDComposeAll(NSString *fid, UIView *from) {
     Method mm = class_getInstanceMethod(dm, NSSelectorFromString(@"menuActionsFor:"));
     char mrt[4] = {0};
     if (mm) method_getReturnType(mm, mrt, sizeof mrt);
-    if (mm && mrt[0] == '@' && method_getNumberOfArguments(mm) == 3) %init(FolderMenu);
+    if (mm && mrt[0] == '@' && method_getNumberOfArguments(mm) == 3) {
+        %init(FolderMenu);
+        Class tux = NSClassFromString(@"_TtC8TUXSwift7TUXMenu");
+        if (tux && [tux isSubclassOfClass:UIViewController.class]) %init(FolderTUX, TUXMenu = tux);
+    }
     %init(Bar, DMInboxFilterBarCell = bar);
     if (class_getInstanceMethod(bar, @selector(collectionView:didSelectItemAtIndexPath:))) %init(BarSelect, DMInboxFilterBarCell = bar);
     CLDLog(@"chat folders: on");

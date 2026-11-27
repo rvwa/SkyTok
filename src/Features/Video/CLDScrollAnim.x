@@ -89,7 +89,7 @@ static void CLDScrollApply(UIScrollView *tv) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     for (UIView *cell in CLDPages(tv)) {
-        if (mode == 0 || UIAccessibilityIsReduceMotionEnabled()) { CLDFlat(cell); continue; }
+        if (mode == 0 || NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) { CLDFlat(cell); continue; }
         CGFloat p = (cell.frame.origin.y - y) / H;
         if (fabs(p) < 0.001 || fabs(p) >= 1) { CLDFlat(cell); continue; }
         if (mode == 1) {

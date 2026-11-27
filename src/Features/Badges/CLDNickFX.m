@@ -22,7 +22,7 @@
 #import "CLDBadgeView.h"
 
 static BOOL CLDFXAllowed(void) {
-    return !NSProcessInfo.processInfo.isLowPowerModeEnabled && !UIAccessibilityIsReduceMotionEnabled();
+    return !NSProcessInfo.processInfo.isLowPowerModeEnabled && !NO /* 2.1.31: Reduce Motion does not change the mod (owner) */;
 }
 static BOOL CLDFXKey(NSString *k) {
     id v = [CLDSettings.shared objectForKey:k];

@@ -1441,19 +1441,38 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             // 2.1.22 (owner: «рамка иногда отображается даже у того, у кого её нет»): a reused avatar view got someone else's
             // picture before its user was known, and the glow stayed. It now stays only while the very same picture is
             // shown (or the same file): any other picture with no known user takes it off.
+            // 2.1.31 (owner: «во входящих вообще перестали показываться рамки, и много где ещё»): the picture often arrives
+            // AFTER the pass that knew the user (a placeholder first, then the photo), and that new picture took the glow
+            // off for good: later passes there do not know the user. A picture that comes within 2.5 s of the glow is
+            // the same avatar loading, and the glow moves to it; a file that names another user still takes it off.
             static const void *kAngelFileKey = &kAngelFileKey;
             static const void *kAngelPicKey = &kAngelPicKey;
+            static const void *kAngelAtKey = &kAngelAtKey;
             UIImage *shown = [iv isKindOfClass:UIImageView.class] ? iv.image : nil;
             if (uid) {
+                BOOL had = objc_getAssociatedObject(target, kAngelKey) != nil;
                 CLDAngelSet(target, ok);
                 objc_setAssociatedObject(target, kAngelFileKey, ok ? file : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
                 objc_setAssociatedObject(target, kAngelPicKey, ok && shown ? [NSValue valueWithNonretainedObject:shown] : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (ok && !had) objc_setAssociatedObject(target, kAngelAtKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (ok != had) {
+                    static int said;
+                    if (said++ < 40) CLDLog(@"frame: glow %@ %@ in %@", ok ? @"on" : @"off", uid, NSStringFromClass(host.class));
+                }
             } else if (objc_getAssociatedObject(target, kAngelKey)) {
                 NSString *had = objc_getAssociatedObject(target, kAngelFileKey);
                 NSValue *pic = objc_getAssociatedObject(target, kAngelPicKey);
                 BOOL samePicture = (file && had && [file isEqualToString:had]) || (shown && pic.nonretainedObjectValue == shown);
-                if (!samePicture) { CLDAngelSet(target, NO); objc_setAssociatedObject(target, kAngelPicKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-                else CLDAngelFollow(target);
+                BOOL loading = !file && shown && CACurrentMediaTime() - [objc_getAssociatedObject(target, kAngelAtKey) doubleValue] < 2.5;
+                if (!samePicture && loading) {
+                    objc_setAssociatedObject(target, kAngelPicKey, [NSValue valueWithNonretainedObject:shown], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    CLDAngelFollow(target);
+                } else if (!samePicture) {
+                    CLDAngelSet(target, NO);
+                    objc_setAssociatedObject(target, kAngelPicKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    static int said;
+                    if (said++ < 40) CLDLog(@"frame: glow off in %@ (another picture, user unknown)", NSStringFromClass(host.class));
+                } else CLDAngelFollow(target);
             }
             // The overlays and badge rings of older versions come off.
             if (objc_getAssociatedObject(target, kDecoKey)) CLDPlaceDecoKind(target, 0);
