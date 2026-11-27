@@ -464,6 +464,11 @@
   "uk": "- Картки бейджів відкриваються посередині екрана.",
   "be": "- Карткі бэйджаў адкрываюцца пасярэдзіне экрана."
  },
+ "- Кнопка Telegram в профиле теперь в разделе «Приватность».": {
+  "en": "- The Telegram button on your profile is now under «Privacy».",
+  "uk": "- Кнопка Telegram у профілі тепер у розділі «Приватність».",
+  "be": "- Кнопка Telegram у профілі цяпер у раздзеле «Прыватнасць»."
+ },
  "- Кнопка Telegram в профиле у тех, кто привязал Telegram в Sky Patcher.": {
   "en": "- A Telegram button on the profiles of people who linked Telegram in Sky Patcher.",
   "uk": "- Кнопка Telegram у профілі тих, хто прив'язав Telegram у Sky Patcher.",
@@ -523,6 +528,11 @@
   "en": "- Material 3 menu: connected sections with sizes to choose, features get their own pages with a main switch.",
   "uk": "- Меню в стилі Material 3: з'єднані розділи з розмірами на вибір, у функцій свої сторінки з головним перемикачем.",
   "be": "- Меню ў стылі Material 3: злучаныя раздзелы з памерамі на выбар, у функцый свае старонкі з галоўным пераключальнікам."
+ },
+ "- Меню мода разложено по разделам: Оформление, Профиль, Лента и видео, Чаты, Огонёк, Приватность, Смифно.": {
+  "en": "- The mod menu is laid out in sections: Appearance, Profile, Feed and videos, Chats, Streaks, Privacy, Fun.",
+  "uk": "- Меню моду розкладено за розділами: Оформлення, Профіль, Стрічка і відео, Чати, Вогник, Приватність, Смифно.",
+  "be": "- Меню мода раскладзена па раздзелах: Афармленне, Профіль, Стужка і відэа, Чаты, Агеньчык, Прыватнасць, Смифно."
  },
  "- Меню: главное сверху, мелкие разделы объединены с большими.": {
   "en": "- Menu: the main things on top, small sections merged into bigger ones.",

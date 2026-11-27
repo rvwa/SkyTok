@@ -591,9 +591,10 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     // 2.1.31 (owner: «убери значок в начале функций, по типу у конаты заяц, замени их на разные формы Material 3»): a row
     // starts with a Material 3 Expressive shape of its own (cookie, four-leaf, eight-leaf, burst, sunny — the same one
     // for the same row every time), in the accent's tonal colour, no picture in it.
-    BOOL hasIcon = NO;
-    _icon.hidden = YES;
-    _chip.hidden = !_symbolName.length;
+    BOOL hasIcon = _keepsIcon && _icon.image != nil;
+    _icon.hidden = !hasIcon;
+    _chip.hidden = hasIcon || !_symbolName.length;
+    if (hasIcon) _icon.frame = CGRectMake(pad, (top - 24) / 2, 24, 24);
     if (!_chip.hidden) {
         NSUInteger h = 0;
         NSString *key = _title.text ?: _symbolName;
@@ -718,6 +719,11 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 }
 @end
 
+// 2.1.32 (owner's photos 27.11: the icons, accents and design systems lay over each other, with a hole after them): each
+// tile's tag is its number, and its picture and name were found by the tags 1 and 2 — -viewWithTag: answers with the view
+// itself first, so tile 1 «was» its own picture (and was moved onto tile 0) and tile 2 its own name (and was hidden).
+// The picture and the name have tags no tile number can reach.
+static const NSInteger kTilePicTag = 0x71E1, kTileNameTag = 0x71E2;
 @implementation CLDTileChoice {
     NSMutableArray<UIView *> *_tiles;
     NSInteger _chosen;
@@ -737,10 +743,10 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
             t.tag = (NSInteger)i;
             UIImageView *iv = [[UIImageView alloc] initWithImage:i < images.count ? images[i] : nil];
             iv.contentMode = UIViewContentModeScaleAspectFit;
-            iv.tag = 1;
+            iv.tag = kTilePicTag;
             [t addSubview:iv];
             UILabel *l = [UILabel new];
-            l.tag = 2;
+            l.tag = kTileNameTag;
             l.text = i < labels.count ? labels[i] : nil;
             l.textAlignment = NSTextAlignmentCenter;
             // 2.1.31 (owner: «в выборе акцента / иконки названия баганно отображаются»): a name gets two lines, never
@@ -765,8 +771,8 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     for (UIView *tile in _tiles) {
         BOOL on = tile.tag == _chosen;
         tile.frame = CGRectMake(x, 0, _tile.width, H);
-        UIImageView *iv = [tile viewWithTag:1];
-        UILabel *l = [tile viewWithTag:2];
+        UIImageView *iv = [tile viewWithTag:kTilePicTag];
+        UILabel *l = [tile viewWithTag:kTileNameTag];
         if (_dots) {
             tile.backgroundColor = UIColor.clearColor;
             iv.frame = CGRectInset(tile.bounds, on ? 5 : 2, on ? 5 : 2);

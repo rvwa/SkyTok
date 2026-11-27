@@ -1155,7 +1155,10 @@ static AVAudioPlayer *gMeow;
 
 - (NSArray<NSString *> *)tileStyleFor:(NSString *)section {
     NSDictionary<NSString *, NSArray *> *m = @{
-        CLDL(@"Оформление"):        @[@"paintpalette.fill", CLDL(@"акцент, таббар, профиль")],
+        CLDL(@"Оформление"):        @[@"paintpalette.fill", CLDL(@"акцент, таббар, шрифт, движение")],
+        CLDL(@"Профиль"):           @[@"person.crop.circle.fill", CLDL(@"вид профиля, аватар, репосты")],
+        CLDL(@"Лента и видео"):     @[@"play.rectangle.fill", CLDL(@"загрузки, лента, обложки, регион")],
+        CLDL(@"Чаты"):              @[@"bubble.left.and.bubble.right.fill", CLDL(@"входящие, папки, комментарии")],
         CLDL(@"Функции"):           @[@"square.grid.2x2.fill", CLDL(@"загрузки, реклама, обложки")],
         CLDL(@"Приватность"):       @[@"eye.slash.fill", CLDL(@"призрак, удалённые сообщения")],
         CLDL(@"Анимация печати"):   @[@"character.cursor.ibeam", CLDL(@"стиль и скорость")],
@@ -1281,7 +1284,8 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void);
 static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     // 2.1.5 (owner: «самое главное — сверху, менее востребованное — снизу»). The merged small sections (Мой ник, Анимация
     // печати, Иконка приложения, Регион, Скрытие интерфейса) are no longer tiles of their own.
-    return @[@"Функции", @"Оформление", @"Приватность", @"Огонёк", @"Мои бейджи", @"Аватар", @"Шрифт", @"Смифно",
+    // 2.1.32: the reference's order of categories (Оформление, Профиль, Лента и видео, Чаты …)
+    return @[@"Оформление", @"Профиль", @"Лента и видео", @"Чаты", @"Огонёк", @"Приватность", @"Мои бейджи", @"Смифно",
              @"Пожертвования", @"Настройки мода"];
 }
 - (NSString *)tileKeyFor:(NSString *)section {
@@ -1445,10 +1449,8 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     CLDTileChoice *tiles = [[CLDTileChoice alloc] initWithImages:pics labels:[self designNames] chosen:CLDTheme.shared.design tile:CGSizeMake(104, 132)];
     __weak typeof(self) ws = self;
     tiles.onPick = ^(NSInteger i) { dispatch_async(dispatch_get_main_queue(), ^{ [ws applyDesign:i]; }); };
-    CLDRowView *r = [[CLDRowView alloc] initWithSymbol:nil title:nil subtitle:nil trailing:CLDTrailingNone];
     tiles.frame = CGRectMake(0, 0, 300, 132);
-    r.below = tiles;
-    return r;
+    return [self tilesRow:@"square.stack.3d.up" title:CLDL(@"Дизайн-система") choice:tiles];
 }
 // 2.1.31 (owner: «если нужна картинка-аватарка для предпросмотра, то возьми мою»): the owner's picture, not a cat.
 - (UIImage *)menuCat {
@@ -1607,7 +1609,7 @@ static UIImage *CLDAaImage(UIFont *f) {
         [ws askFontRestartWhenFree:0];
         (void)wt;
     };
-    for (UIView *t in tiles.subviews) { UIImageView *iv = [t viewWithTag:1]; if ([iv isKindOfClass:UIImageView.class]) iv.tintColor = CLDTheme.shared.textPrimary; }
+    for (UIView *t in tiles.subviews) for (UIView *iv in t.subviews) if ([iv isKindOfClass:UIImageView.class]) ((UIImageView *)iv).tintColor = CLDTheme.shared.textPrimary;
     return [self tilesRow:@"character" title:CLDL(@"Семейство") choice:tiles];
 }
 - (CLDRowView *)shapeTilesRow {
@@ -1944,20 +1946,39 @@ static const NSInteger kGroupTag = 7707;
         if (r.tag == kGroupTag) { cur = r.titleText; if (cur && !byName[cur]) { byName[cur] = [NSMutableArray array]; [names addObject:cur]; } continue; }
         if (cur) [byName[cur] addObject:r]; else [lead addObject:r];
     }
-    NSUInteger total = rows.count;
-    if (names.count < 2 || total < 7) return NO;
+    // 2.1.32 (owner: «для единственной функции «язык» не надо отдельный подраздел; не 1 раздел для одной функции»): only a
+    // group of three functions or more is a subsection; a smaller group stays on the page, under its small title.
+    NSUInteger total = rows.count, big = 0;
+    for (NSString *n in names) if (byName[n].count >= 3) big++;
+    if (!big || total < 7) return NO;
     if (lead.count) [self.stack addArrangedSubview:[self cardWithRows:lead]];
     NSMutableArray<CLDRowView *> *links = [NSMutableArray array];
     __weak typeof(self) ws = self;
+    void (^flushLinks)(void) = ^{
+        if (!links.count) return;
+        [self.stack addArrangedSubview:[self cardWithRows:[links copy]]];
+        [links removeAllObjects];
+    };
     for (NSString *n in names) {
+        NSArray<CLDRowView *> *its = byName[n];
+        if (its.count < 3) {
+            flushLinks();
+            if (!its.count) continue;
+            UIView *label = [self groupLabel:n];
+            [self.stack addArrangedSubview:label];
+            if (CLDTheme.shared.design == CLDDesignMaterial) [self.stack setCustomSpacing:8 afterView:label];
+            [self.stack addArrangedSubview:[self cardWithRows:its]];
+            continue;
+        }
         NSMutableArray<NSString *> *what = [NSMutableArray array];
-        for (CLDRowView *r in byName[n]) if (r.titleText.length && what.count < 3) [what addObject:r.titleText];
+        for (CLDRowView *r in its) if (r.titleText.length && what.count < 3) [what addObject:r.titleText];
         CLDRowView *link = [[CLDRowView alloc] initWithSymbol:[self symbolForGroup:n] title:n
                                                      subtitle:[[what componentsJoinedByString:@", "] lowercaseString] trailing:CLDTrailingChevron];
+        link.keepsIcon = YES;
         link.onTap = ^{ [ws openSub:n]; };
         [links addObject:link];
     }
-    [self.stack addArrangedSubview:[self cardWithRows:links]];
+    flushLinks();
     return YES;
 }
 // A symbol for a subsection, by its name (the shape around it comes from the row).
@@ -2347,9 +2368,10 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
 
     // 2.1.21 (owner 24.11: «если к патчеру привязан телеграм + тик ток аккаунт, в твоём тик ток профиле есть кнопка
     // телеграма … в настройках мода эту кнопку можно скрыть для всех»): shown once this account signed in to Sky Patcher.
+    CLDRowView *tgToggle = nil;   // 2.1.32 (owner: «скрытие привязки тг перенеси в приватность»): added to «Приватность» below
     NSString *patcherUID = [CLDSettings.shared objectForKey:@"patcher.accountUID"];
     if ([patcherUID isKindOfClass:NSString.class] && [patcherUID isEqualToString:[CLDRegistry.shared currentUID] ?: @""]) {
-        CLDRowView *tgToggle = [[CLDRowView alloc] initWithSymbol:@"paperplane" title:CLDL(@"Кнопка Telegram в профиле")
+        tgToggle = [[CLDRowView alloc] initWithSymbol:@"paperplane" title:CLDL(@"Кнопка Telegram в профиле")
                                                          subtitle:CLDL(@"видят все; Telegram привязывается в Sky Patcher") trailing:CLDTrailingToggle];
         tgToggle.on = ![CLDSettings.shared boolForKey:@"tg.hidden"];
         __weak CLDRowView *wt = tgToggle;
@@ -2361,7 +2383,6 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                                   symbols:@[@"exclamationmark.triangle"] destructive:-1 onPick:^(__unused NSInteger i) {}];
             });
         };
-        [self addSection:@"Sky Patcher" rows:@[tgToggle]];
     }
 
     // Мои значки — the logged-in user picks which badges show on THEM and whose gradient
@@ -2452,12 +2473,6 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self groupRow:CLDL(@"Дизайн-система")],
         // 2.1.31 (owner: «у выбора дизайн-системы как в маргиТ: 3 дизайн-системы, мелкие их превью, нажатием выбираешь»)
         [self designTilesRow],
-        [self valueRow:@"square.stack.3d.up" title:CLDL(@"Дизайн-система") value:[self styleName] tap:^{
-            NSMutableArray *pics = [NSMutableArray array];
-            for (NSInteger i = 0; i < 3; i++) [pics addObject:[ws designPreview:i]];
-            [CLDSheet showOptionsFrom:ws title:CLDL(@"Дизайн-система") options:[ws designNames] images:pics
-                             selected:CLDTheme.shared.design onPick:^(NSInteger i) { [ws applyDesign:i]; }];
-        }],
         [self groupRow:CLDL(@"Акцент")],
         [self accentTilesRow],   // 2.1.26: the colours right in the list (the reference's palette)
         [self valueRow:@"dial.medium" title:CLDL(@"Насыщенность") value:[NSString stringWithFormat:@"%ld%%", (long)lround([CLDTheme accentSaturation] * 100)] tap:^{
@@ -2487,6 +2502,12 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             }];
         }],
         // 2.1.10 (owner: «переливающийся градиент ников» and «частицы по бейджам»): how everyone else's nicknames look here.
+    ]];
+
+    // 2.1.32 (owner: «расположи разделы и функции грамотно, в маргиТ подсмотри»): the reference's categories — Оформление,
+    // Профиль, Лента и видео, Чаты, Приватность, Огонёк, Смифно; small groups stay inside them, big ones are subsections.
+    [self addSection:CLDL(@"Профиль") rows:@[
+        [self groupRow:CLDL(@"Вид профиля")],
         // 2.1.10 (owner, photo 2): plates under the counters and the bio, capsule buttons, the avatar's side.
         [self fn:[self toggleRow:@"person.crop.rectangle" title:CLDL(@"Новый вид профиля")
                         subtitle:CLDL(@"плашки, кнопки-капсулы, сторона аватарки") key:@"feature.m3Profile"]
@@ -2502,8 +2523,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         ]],
     ]];
 
-    // Функции
-    [self addSection:CLDL(@"Функции") rows:@[
+    // Лента и видео
+    [self addSection:CLDL(@"Лента и видео") rows:@[
         [self groupRow:CLDL(@"Видео")],
         [self phonePreviewRow],
         // 2.1.19 (owner: «в настройках скачивания видео без водяного знака можно выбрать битрейт, фпс, разрешение»).
@@ -2583,6 +2604,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self valueRow:@"person.crop.circle.badge.xmark" title:CLDL(@"Скрытые авторы") value:[self handlesSummary:@"feed.blockedAuthors"]
                    tap:^{ [ws editHandles:@"feed.blockedAuthors" title:CLDL(@"Скрытые авторы через пробел")]; }],
         [self toggleRow:@"square.stack" title:CLDL(@"Без подборок") subtitle:CLDL(@"видео из подборок не попадают в ленту") key:@"feed.hideMixes"],
+    ]];
+    [self addSection:CLDL(@"Чаты") rows:@[
         [self groupRow:CLDL(@"Комментарии")],
         [self toggleRow:@"text.alignleft" title:CLDL(@"Полные комменты") subtitle:CLDL(@"комментарии сразу целиком, без «…ещё»") key:@"comments.expandAll"],
         [self valueRow:@"photo.on.rectangle.angled" title:CLDL(@"Фон комментариев")
@@ -2598,6 +2621,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self linkRow:@"folder.badge.plus" title:CLDL(@"Новая папка чатов") subtitle:CLDL(@"чипом рядом с фильтрами «Входящих»")
                   tap:^{ CLDChatFolderCreate(ws); }],
         // 0.104 (owner): «Автопролистывание» removed for now (CLDFeedButtons.x, kAutoScrollRemoved).
+    ]];
+    [self addSection:CLDL(@"Лента и видео") rows:@[
         [self groupRow:CLDL(@"Обложки")],
         [self fn:[self toggleRow:@"rectangle.roundedtop" title:CLDL(@"Обложки") subtitle:CLDL(@"обложки видео в профилях и списках") key:@"feature.roundCovers"]
              key:@"feature.roundCovers" options:@[
@@ -2631,6 +2656,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self toggleRow:@"hand.raised.fill" title:CLDL(@"Защита данных") subtitle:CLDL(@"TikTok не видит контакты, геопозицию и список приложений") key:@"privacy.protect"],
         [self toggleRow:@"trash.slash" title:CLDL(@"Отменённые сообщения") subtitle:CLDL(@"отменённые собеседником остаются в чате, полупрозрачные") key:@"feature.keepDeleted"],
     ]];
+    if (tgToggle) [self addSection:CLDL(@"Приватность") rows:@[ [self groupRow:CLDL(@"Telegram")], tgToggle ]];
 
     if (nickRow) [self addSection:CLDL(@"Оформление") rows:@[ [self groupRow:CLDL(@"Ник")], nickRow ]];   // no badges: here
 
@@ -2665,7 +2691,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     ]];
 
     // Регион
-    [self addSection:CLDL(@"Функции") rows:@[
+    [self addSection:CLDL(@"Лента и видео") rows:@[
         [self groupRow:CLDL(@"Регион")],
         [self toggleRow:@"antenna.radiowaves.left.and.right" title:CLDL(@"Регион") subtitle:CLDL(@"регион TikTok, оператор и часовой пояс · после перезапуска") key:@"feature.regionSpoof"],
         [self valueRow:@"globe" title:CLDL(@"Страна") value:[self regionName] tap:^{
@@ -2722,7 +2748,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     // Аватар
     // 2.1.6: «Форма аватара» is a function with its own page (the shape, banners, the spin); the frame stays a row of
     // the section. The outline colour row is gone with the outline itself (removed in 2.1.4).
-    [self addSection:CLDL(@"Аватар") rows:@[
+    [self addSection:CLDL(@"Профиль") rows:@[
+        [self groupRow:CLDL(@"Аватар")],
         [self avatarPreviewRow],
         [self fn:[self toggleRow:@"person.crop.circle" title:CLDL(@"Форма аватара") subtitle:CLDL(@"у всех аватарок — только на этом устройстве") key:kFlagAvatarShape]
              key:kFlagAvatarShape options:@[
@@ -2761,7 +2788,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     ]];
 
     // Шрифт — выбор семейства/размера сам включает глобальный шрифт.
-    [self addSection:CLDL(@"Шрифт") rows:@[
+    [self addSection:CLDL(@"Оформление") rows:@[
+        [self groupRow:CLDL(@"Шрифт")],
         [self fontToggleRow],
         [self fontPreviewRow],
         [self fontTilesRow],
@@ -2848,7 +2876,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self toggleRow:@"wind" title:CLDL(@"Моушен блюр") subtitle:CLDL(@"размытие в движении при быстрой прокрутке") key:@"fun.motionBlur"],
         pro, dots,
     ]];
-    [self addSection:CLDL(@"Функции") rows:@[
+    [self addSection:CLDL(@"Профиль") rows:@[
         [self groupRow:CLDL(@"Репосты")],
         [self linkRow:@"arrow.2.squarepath" title:CLDL(@"Удалить репосты") subtitle:CLDL(@"по очереди, с двойным подтверждением; можно остановить")
                   tap:^{ CLDDeleteAllReposts(ws); }],
