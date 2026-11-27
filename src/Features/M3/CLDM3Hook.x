@@ -19,6 +19,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <CoreImage/CoreImage.h>
+#import <AVFoundation/AVFoundation.h>
 #import "CLDSafeKV.h"
 #import "CLDSettings.h"
 #import "CLDTheme.h"
@@ -366,18 +367,6 @@ static NSInteger CLDBarDesign(void) {
 
 #pragma mark - Liquid Glass: the drop
 
-// 2.1.39 (owner: «капля и анимации таббара вообще не похожи; механика как в Telegram, вид как у эталона»). The drop moves on
-// Telegram's spring (its tab bar, MainTabsLayout: stiffness 1500, damping ratio 0.75, a slight overshoot). Mass 1.
-typedef struct { CGFloat x, v; } CLDSpring;
-static const CGFloat kSpringK = 1500, kSpringZeta = 0.75;
-static void CLDSpringStep(CLDSpring *s, CGFloat target, CGFloat dt) {
-    const CGFloat c = 2 * sqrt(kSpringK) * kSpringZeta;
-    int n = (int)ceil(dt / 0.004);
-    CGFloat h = dt / MAX(1, n);
-    for (int i = 0; i < n; i++) { CGFloat a = kSpringK * (target - s->x) - c * s->v; s->v += a * h; s->x += s->v * h; }
-}
-static BOOL CLDSpringResting(CLDSpring s, CGFloat target) { return fabs(s.x - target) < 0.25 && fabs(s.v) < 4; }
-
 @interface CLDLiveBlur : UIView
 @property (nonatomic, readonly) BOOL live;   // the backdrop layer is there (else the caller uses the system's material)
 @end
@@ -511,12 +500,23 @@ static id CLDBarMesh(CGSize s);
 @end
 
 // The lit rim of the bar (the reference's rim: 0.8 pt, a diagonal of white 0x8C → 0x14 → 0x50, inset 0.4 pt). Over the tint.
+// 2.1.41: over a page with nothing to bend (no video, no picture under the bar) the reference draws its plain glass, whose
+// rim is 0.65 pt of 0x90 → 0x08 → 0x65.
 @interface CLDBarRim : UIView
+@property (nonatomic) BOOL plain;
 @end
 @implementation CLDBarRim {
     CAGradientLayer *_rim;
     CAShapeLayer *_mask;
     CGSize _size;
+}
+- (void)setPlain:(BOOL)plain {
+    if (_plain == plain && _rim.colors) return;
+    _plain = plain;
+    CGFloat a[3] = { plain ? 0x90 : 0x8C, plain ? 0x08 : 0x14, plain ? 0x65 : 0x50 };
+    _rim.colors = @[(id)[UIColor colorWithWhite:1 alpha:a[0] / 255.0].CGColor, (id)[UIColor colorWithWhite:1 alpha:a[1] / 255.0].CGColor,
+                    (id)[UIColor colorWithWhite:1 alpha:a[2] / 255.0].CGColor];
+    _mask.lineWidth = plain ? 0.65 : 0.8;
 }
 - (instancetype)initWithFrame:(CGRect)f {
     if ((self = [super initWithFrame:f])) {
@@ -798,18 +798,14 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     CLDBarRim *_rim;                   // 2.1.39: the lit rim, over the tint
     CLDBarLens *_barLens;              // 2.1.12: the held lens (a mirror of the bar)
     UILongPressGestureRecognizer *_press;
-    // 2.1.39: the drop (Telegram's mechanics). Its x on a spring; while held, the finger's x plus an offset that springs to 0.
-    CLDSpring _mx;                     // x: NAN = not placed yet
-    CLDSpring _mOff;                   // held: how far the drop still is from the finger
-    CGFloat _mFinger;                  // held: the finger, kept between the first and the last tab's middle
-    CGFloat _mHold;                    // how far the drop has grown into the held lens (0…1)
-    BOOL _mHeld;
-    __weak CLDM3Item *_mOver;          // held: the tab nearest the finger (a tick of the Taptic Engine when it changes)
-    CFTimeInterval _mTickAt;
-    // the whole bar swells to 1.019 while the drop is held, about a point drawn toward the finger (Telegram: 380 ms, ease out quint)
-    CGFloat _bsFrom, _bsTo, _bsF;
-    CFTimeInterval _bsAt;
-    CGPoint _pivot;                    // from the bar's middle
+    // 2.1.41 (owner: «каплю, её анимации при смене вкладки, её размытие, прозрачность, всё полностью перенеси из эталона»):
+    // the reference's drop (NavBar.Capsule): where it is along the bar, how far it has grown into the held lens.
+    CGFloat _mx;                       // NAN = not placed yet
+    CGFloat _mHold;                    // 0 the resting drop … 1 the held lens
+    BOOL _mHeld, _mMoved;
+    CGFloat _mDragX, _mDownX;
+    __weak CLDM3Item *_mFrom;
+    CFTimeInterval _mTickAt, _mTouchedAt;
     UIColor *_quietC, *_litC;         // the tabs' glyphs: away from the drop, and on it
     UIView *_selPill;                  // Liquid Glass: the resting drop (white 34/255 on dark glass, black 20/255 on light)
     CADisplayLink *_dropLink;
@@ -823,6 +819,8 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     BOOL _animating;         // a tab switch is mid-animation; layout must not snap it
     CGRect _lastShadowBounds;      // 2.1.9: the shadow path is made again only when these change
     CGFloat _lastShadowRadius;
+    BOOL _worth, _worthKnown;      // 2.1.41: something to see through the glass under the bar (the reference's live glass)
+    NSTimer *_worthTimer;
 }
 
 - (instancetype)initWithFrame:(CGRect)f {
@@ -830,11 +828,11 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
         _items = [NSMutableArray array];
         _selected = -1;
         _styleBuilt = -1;
-        _mx = (CLDSpring){ NAN, 0 };
-        // 2.1.39 (Telegram, MainTabsLayout): the drop is taken by a long press anywhere on the bar (its long press, 0.75 of
-        // the system's: 0.3 s), even one that has moved meanwhile. A shorter touch is the tab's own tap.
+        _mx = NAN;
+        // The reference: the drop on the OPEN tab is taken at the touch itself (no wait) and slid along the bar; let go over
+        // another tab, that one opens; a touch that did not move is the open tab's own tap. Other tabs are TikTok's own.
         _press = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(pressed:)];
-        _press.minimumPressDuration = 0.3;
+        _press.minimumPressDuration = 0;
         _press.allowableMovement = CGFLOAT_MAX;
         _press.cancelsTouchesInView = YES;
         _press.delaysTouchesBegan = NO;
@@ -856,9 +854,8 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return YES; }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     if (g != _press) return YES;
-    if (CLDBarDesign() != 1 || ![self selectedItem]) return NO;
-    CLDM3Item *it = [self itemAtX:[g locationInView:self].x];
-    return it && !it.plus;
+    CLDM3Item *sel = [self selectedItem];
+    return CLDBarDesign() == 1 && sel && CGRectContainsPoint(CGRectInset(sel.frame, -2, -8), [g locationInView:self]);
 }
 
 - (void)buildStyle {
@@ -897,6 +894,7 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
         for (size_t i = 0; i < sizeof order / sizeof order[0]; i++) if (order[i]) [stack addObject:order[i]];
         for (NSUInteger i = 0; i < stack.count; i++)
             if (i >= self.subviews.count || self.subviews[i] != stack[i]) [self insertSubview:stack[i] atIndex:(NSInteger)i];
+        [self didMoveToWindowForWorth];
     } else {
         [self endDrop];
         for (UIView *v in @[_liveBG ?: NSNull.null, _liveTint ?: NSNull.null, _edge ?: NSNull.null, _rim ?: NSNull.null,
@@ -909,6 +907,64 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
 
 - (CLDM3Item *)selectedItem {
     return _selected >= 0 && _selected < (NSInteger)_items.count && !_items[_selected].plus ? _items[_selected] : nil;
+}
+
+// 2.1.41 (owner: «материал стекла, прозрачность и размытие, как в исходниках эталона»). The reference makes its glass live
+// (the page blurred and bent under it, the surface's colour at 0x2E) only where there is something to see through it: a
+// video, or a picture that is not one colour, under the glass (LiveGlass.worthIt, asked twice a second). Over a plain page
+// it is its plain glass: the surface's colour at 0x18, no blur, the thinner rim.
+static BOOL CLDHasPictureUnder(UIView *root, CGRect area, NSInteger budget) {
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
+    Class avl = AVPlayerLayer.class;
+    for (NSUInteger i = 0; i < q.count && (NSInteger)i < budget; i++) {
+        UIView *v = q[i];
+        if (v.hidden || v.alpha < 0.01) continue;
+        CGRect f = [v convertRect:v.bounds toView:nil];
+        BOOL meets = CGRectIntersectsRect(f, area);
+        if (meets && f.size.width >= 40 && f.size.height >= 40) {
+            if ([v.layer isKindOfClass:avl]) return YES;
+            for (CALayer *l in v.layer.sublayers) if ([l isKindOfClass:avl]) return YES;
+            if ([v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image) return YES;
+            NSString *n = NSStringFromClass(v.class);
+            if ([n containsString:@"Player"] || [n containsString:@"VideoView"] || [n containsString:@"RenderView"]) return YES;
+        }
+        if (!meets && v.clipsToBounds) continue;   // nothing of it reaches the bar
+        [q addObjectsFromArray:v.subviews];
+    }
+    return NO;
+}
+- (void)checkWorth {
+    if (CLDBarDesign() != 1 || !self.window || self.hidden || self.alpha < 0.01) return;
+    UIView *page = CLDTabController(self.tabBar).selectedViewController.view;
+    CGRect area = CGRectInset([self convertRect:self.bounds toView:nil], -8, -8);
+    BOOL worth = YES;
+    if (page.window) {
+        NSInteger role = _selected >= 0 && _selected < (NSInteger)_items.count ? CLDTabRole(_items[_selected].label.text) : -1;
+        worth = role == 0 || role == 1 || CLDHasPictureUnder(page, area, 3000);   // the feeds are video
+    }
+    if (worth == _worth && _worthKnown) return;
+    _worth = worth; _worthKnown = YES;
+    [self applyMaterial];
+}
+- (void)applyMaterial {
+    BOOL live = !_worthKnown || _worth;
+    _liveBG.hidden = !live;
+    _edge.hidden = !live;
+    _rim.plain = !live;
+    _liveTint.backgroundColor = [(_glassLight ? [UIColor colorWithWhite:0.93 alpha:1] : [UIColor colorWithWhite:0.07 alpha:1])
+                                 colorWithAlphaComponent:(live ? 0x2E : 0x18) / 255.0];
+}
+- (void)worthTick:(NSTimer *)t {
+    if (!self.window) { [t invalidate]; _worthTimer = nil; return; }
+    @try { [self checkWorth]; } @catch (__unused NSException *e) {}
+}
+- (void)didMoveToWindowForWorth {
+    [_worthTimer invalidate];
+    _worthTimer = nil;
+    if (!self.window || CLDBarDesign() != 1) return;
+    __weak typeof(self) ws = self;
+    _worthTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) { [ws worthTick:t]; }];
+    _worthTimer.tolerance = 0.15;
 }
 
 // Looks that follow the items' (unchanged) frames: the glass, the drop, Nothing's corners.
@@ -929,9 +985,9 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     CLDM3Item *sel = [self selectedItem];
     _selPill.hidden = sel == nil;
     if (!sel) return;
-    // a drop resting elsewhere travels to the open tab on the spring (also when TikTok switched the tab itself)
-    if (!isnan(_mx.x) && fabs(_mx.x - CGRectGetMidX(sel.frame)) > 0.5 && self.window && !self.hidden) { [self kickDrop]; return; }
-    _mx = (CLDSpring){ CGRectGetMidX(sel.frame), 0 };
+    // a drop resting elsewhere slides to the open tab (also when TikTok switched the tab itself)
+    if (!isnan(_mx) && fabs(_mx - CGRectGetMidX(sel.frame)) > 0.5 && self.window && !self.hidden) { [self kickDrop]; return; }
+    _mx = CGRectGetMidX(sel.frame);
     [self placeRestDrop];
     [self paintGlyphs];
 }
@@ -963,11 +1019,11 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
 
 // The reference's drop and lens sizes: at rest a tab's slot less 2 pt each side and the bar less 4 pt top and bottom; held,
 // 12 / 16 pt wider / taller each side than that, as far as it is held, what is under it 6 % larger.
-static const double kDropGrow = 0.070;     // s: how fast it grows into the lens and back (the reference)
+// Its motion (settleDrop): soft exponential easing, no spring and no overshoot: it follows a finger closely (40 ms) and slides
+// to a newly opened tab softly (90 ms); it grows into the lens and back in 70 ms.
+static const double kDropFollow = 0.040, kDropSlide = 0.090, kDropGrow = 0.070;
 static const CGFloat kLensWider = 12, kLensTaller = 16;
 static const CGFloat kLensMagnify = 0.06;
-static const CGFloat kBarSwell = 0.019;    // Telegram: the bar while the drop is held
-static const double kBarSwellTime = 0.38;
 
 - (CGFloat)slotWidth {
     NSUInteger n = 0;
@@ -978,45 +1034,9 @@ static const double kBarSwellTime = 0.38;
     CGFloat w = MAX(20, [self slotWidth] - 4), h = MAX(20, self.bounds.size.height - 8);
     return CGRectMake(x - w / 2, CGRectGetMidY(self.bounds) - h / 2, w, h);
 }
-// Where a point of the bar is drawn while the bar is swollen (its sublayers are scaled about the pivot).
-- (CGRect)swollen:(CGRect)r {
-    CGFloat s = 1 + kBarSwell * _bsF;
-    if (s == 1) return r;
-    CGPoint c = CGPointMake(CGRectGetMidX(self.bounds) + _pivot.x, CGRectGetMidY(self.bounds) + _pivot.y);
-    return CGRectMake(c.x + (r.origin.x - c.x) * s, c.y + (r.origin.y - c.y) * s, r.size.width * s, r.size.height * s);
-}
-- (void)applySwell {
-    CGFloat s = 1 + kBarSwell * _bsF;
-    CATransform3D t = CATransform3DIdentity;
-    if (s != 1) {
-        t = CATransform3DMakeTranslation(_pivot.x, _pivot.y, 0);
-        t = CATransform3DScale(t, s, s, 1);
-        t = CATransform3DTranslate(t, -_pivot.x, -_pivot.y, 0);
-    }
-    if (!CATransform3DEqualToTransform(self.layer.sublayerTransform, t)) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        self.layer.sublayerTransform = t;
-        [CATransaction commit];
-    }
-}
-// Telegram's checkPivot: the touch drawn toward the edge (r → 1.5 r / (r + 0.5)), three times as far up or down.
-- (void)pivotAt:(CGPoint)p {
-    CGRect b = self.bounds;
-    CGFloat hw = b.size.width / 2, hh = b.size.height / 2;
-    if (hw <= 0 || hh <= 0) return;
-    CGFloat dx = p.x - hw, dy = p.y - hh, nx = dx / hw, ny = dy / hh, r = sqrt(nx * nx + ny * ny);
-    CGFloat k = r > 1e-4 ? (1.5 * r / (r + 0.5)) / r : 1;
-    _pivot = CGPointMake(dx * k, dy * k * 3);
-}
-- (void)swellTo:(CGFloat)to {
-    if (_bsTo == to) return;
-    _bsFrom = _bsF; _bsTo = to; _bsAt = CACurrentMediaTime();
-}
-
 - (void)placeRestDrop {
-    if (isnan(_mx.x)) return;
-    CGRect r = [self restRectAt:_mx.x];
+    if (isnan(_mx)) return;
+    CGRect r = [self restRectAt:_mx];
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _selPill.frame = r;
@@ -1028,9 +1048,9 @@ static const double kBarSwellTime = 0.38;
 }
 // The lens over the bar (CLDBarLens), only while the drop is held or still shrinking back.
 - (void)placeLens {
-    if (CLDBarDesign() != 1 || isnan(_mx.x) || !self.window || !self.superview || ![self selectedItem] || _mHold < 0.01) { _barLens.hidden = YES; return; }
+    if (CLDBarDesign() != 1 || isnan(_mx) || !self.window || !self.superview || ![self selectedItem] || _mHold < 0.01) { _barLens.hidden = YES; return; }
     if (!_barLens) _barLens = [[CLDBarLens alloc] initWithFrame:CGRectZero];
-    CGRect r = [self swollen:CGRectInset([self restRectAt:_mx.x], -kLensWider * _mHold, -kLensTaller * _mHold)];
+    CGRect r = CGRectInset([self restRectAt:_mx], -kLensWider * _mHold, -kLensTaller * _mHold);
     for (UIView *up = self.superview; up && up != self.window; up = up.superview) {   // it rises above the bar
         if (up.clipsToBounds) up.clipsToBounds = NO;
         if (up == self.tabBar) break;
@@ -1055,6 +1075,7 @@ static const double kBarSwellTime = 0.38;
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     if (!self.window) { _barLens.hidden = YES; [_dropLink invalidate]; _dropLink = nil; } else [self placeLens];
+    [self didMoveToWindowForWorth];
 }
 // The tab under the drop is lit; the colour follows the drop as it slides (the reference's «lift»).
 - (void)paintGlyphs {
@@ -1062,7 +1083,7 @@ static const double kBarSwellTime = 0.38;
     CGFloat slot = MAX(1, [self slotWidth]);
     for (CLDM3Item *it in _items) {
         if (it.hidden || it.plus) continue;
-        CGFloat lift = isnan(_mx.x) ? 0 : MAX(0, 1 - fabs(CGRectGetMidX(it.frame) - _mx.x) / slot);
+        CGFloat lift = isnan(_mx) ? 0 : MAX(0, 1 - fabs(CGRectGetMidX(it.frame) - _mx) / slot);
         lift = round(lift * 20) / 20;
         UIColor *c = CLDBlendColor(_quietC, _litC, lift);
         if (!it.avatar && ![it.icon.tintColor isEqual:c]) it.icon.tintColor = c;
@@ -1093,91 +1114,68 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
     _dropLink = nil;
     _mHeld = NO;
     _mHold = 0;
-    _bsF = _bsFrom = _bsTo = 0;
-    [self applySwell];
     if (CLDBarDesign() != 1) _barLens.hidden = YES;
     [self styleLayout];
 }
 
-static CGFloat CLDEaseOutQuint(CGFloat t) { t = MIN(1, MAX(0, t)); CGFloat u = 1 - t; return 1 - u * u * u * u * u; }
-
+// The reference's settleDrop, frame by frame.
 - (void)dropTick:(CADisplayLink *)l {
     if (!self.window || CLDBarDesign() != 1) { [self endDrop]; return; }
     CFTimeInterval now = CACurrentMediaTime();
-    double dt = _mTickAt > 0 ? MIN(0.05, MAX(0.001, now - _mTickAt)) : 1.0 / 60;
+    double dt = _mTickAt > 0 ? MIN(0.064, MAX(0.001, now - _mTickAt)) : 1.0 / 60;
     _mTickAt = now;
+    // a drag whose finger went away without an end or a cancel does not stay held (4 s)
+    if (_mHeld && now - _mTouchedAt > 4.0) _mHeld = NO;
     CLDM3Item *sel = [self selectedItem];
-    if (_mHeld) {
-        // Telegram: the drop sits under the finger; where it was taken from is an offset that springs away
-        CLDSpringStep(&_mOff, 0, dt);
-        _mx = (CLDSpring){ _mFinger + _mOff.x, 0 };
-    } else {
-        CGFloat goal = sel ? CGRectGetMidX(sel.frame) : _mx.x;
-        if (isnan(goal)) { [self endDrop]; return; }
-        if (isnan(_mx.x)) _mx = (CLDSpring){ goal, 0 };
-        CLDSpringStep(&_mx, goal, dt);
-        if (CLDSpringResting(_mx, goal)) _mx = (CLDSpring){ goal, 0 };
-    }
+    CGFloat goal = _mHeld ? _mDragX : sel ? CGRectGetMidX(sel.frame) : _mx;
+    if (isnan(_mx)) _mx = goal;
+    if (isnan(goal)) { [self endDrop]; return; }
+    _mx += (goal - _mx) * (1 - exp(-dt / (_mHeld ? kDropFollow : kDropSlide)));
     CGFloat want = _mHeld ? 1 : 0;
     _mHold += (want - _mHold) * (1 - exp(-dt / kDropGrow));
-    if (fabs(want - _mHold) < 0.005) _mHold = want;
-    CGFloat sp = CLDEaseOutQuint((now - _bsAt) / kBarSwellTime);
-    _bsF = _bsFrom + (_bsTo - _bsFrom) * sp;
-    [self applySwell];
+    BOOL moving = fabs(goal - _mx) > 0.5 || fabs(want - _mHold) > 0.01;
+    if (!moving) { _mx = goal; _mHold = want; }
     [self placeRestDrop];   // and the lens over it
     [self paintGlyphs];
-    BOOL resting = !_mHeld && _mHold == want && sp >= 1 && (!sel || (_mx.x == CGRectGetMidX(sel.frame) && _mx.v == 0));
-    if (resting) { [_dropLink invalidate]; _dropLink = nil; }
+    if (!moving && !_mHeld) { [_dropLink invalidate]; _dropLink = nil; }
 }
 
 - (void)pressed:(UILongPressGestureRecognizer *)g {
     if (CLDBarDesign() != 1) return;
     CGPoint p = [g locationInView:self];
+    CGRect b = self.bounds;
+    _mTouchedAt = CACurrentMediaTime();
     switch (g.state) {
-        case UIGestureRecognizerStateBegan: {
-            CLDM3Item *sel = [self selectedItem];
-            if (!sel) return;
-            _mHeld = YES;
-            _mFinger = [self clampToTabs:p.x];
-            CGFloat from = isnan(_mx.x) ? CGRectGetMidX(sel.frame) : _mx.x;
-            _mOff = (CLDSpring){ from - _mFinger, _mx.v };
-            _mOver = [self tabNearX:_mFinger];
-            [self pivotAt:p];
-            [self swellTo:1];
-            [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft] impactOccurred];
+        case UIGestureRecognizerStateBegan:
+            _mFrom = [self selectedItem];   // only the open tab's drop is held
+            if (!_mFrom) return;
+            _mHeld = YES; _mMoved = NO;
+            _mDragX = _mDownX = p.x;
             [self kickDrop];
-            static CFTimeInterval said;   // once a minute at most, for the developer report
-            if (CACurrentMediaTime() - said > 60) { said = CACurrentMediaTime(); CLDLog(@"lg drop: held on tab %ld", (long)_selected); }
+            {   // once a minute at most, for the developer report
+                static CFTimeInterval said;
+                if (_mTouchedAt - said > 60) { said = _mTouchedAt; CLDLog(@"lg drop: held on tab %ld", (long)_selected); }
+            }
             break;
-        }
-        case UIGestureRecognizerStateChanged: {
+        case UIGestureRecognizerStateChanged:
             if (!_mHeld) return;
-            _mFinger = [self clampToTabs:p.x];
-            [self pivotAt:p];
-            CLDM3Item *over = [self tabNearX:_mFinger];
-            if (over && over != _mOver) { _mOver = over; [[UISelectionFeedbackGenerator new] selectionChanged]; }
+            if (fabs(p.x - _mDownX) > 8) _mMoved = YES;   // the system's touch slop
+            _mDragX = MAX(CGRectGetMinX(b), MIN(CGRectGetMaxX(b), p.x));   // to the bar's very ends
             [self kickDrop];
             break;
-        }
-        case UIGestureRecognizerStateEnded:
-        case UIGestureRecognizerStateCancelled:
-        case UIGestureRecognizerStateFailed: {
+        case UIGestureRecognizerStateEnded: {
             if (!_mHeld) return;
             _mHeld = NO;
-            [self swellTo:0];
-            // Telegram: let go, the drop springs from where it is to the tab nearest the finger, which is opened
-            _mx = (CLDSpring){ _mFinger + _mOff.x, 0 };
-            CLDM3Item *over = [self tabNearX:_mFinger], *sel = [self selectedItem];
-            if (g.state == UIGestureRecognizerStateEnded && over && over != sel) {
-                [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-                _fromDrop = YES;
-                [self tapped:over];
-                _fromDrop = NO;
-            }
+            CLDM3Item *over = [self itemAtX:_mDragX], *from = _mFrom;
             [self kickDrop];
+            if (!_mMoved || !over || over == from) { if (from) [self tapped:from]; }   // not moved: the open tab's own tap
+            else if (!over.plus) { _fromDrop = YES; [self tapped:over]; _fromDrop = NO; }
             break;
         }
-        default: break;
+        default:
+            _mHeld = NO;
+            [self kickDrop];
+            break;
     }
 }
 
@@ -1431,7 +1429,8 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
             // 2.1.37: Telegram tints its glass with the page's colour; lighter here, so the blur under it shows
             // 2.1.38: the reference's tint — the surface's colour (the page mixed 7 % toward the ink) at 0x2E (18 %)
             // 2.1.39: exactly the reference's surface (the page 7 % toward the ink: white 0.93 on light, 0.07 on dark) at 0x2E
-            _liveTint.backgroundColor = light ? [UIColor colorWithWhite:0.93 alpha:46.0 / 255] : [UIColor colorWithWhite:0.07 alpha:46.0 / 255];
+            // live, 0x18 plain (2.1.41)
+            [self applyMaterial];
             _selPill.backgroundColor = light ? [UIColor colorWithWhite:0 alpha:20.0 / 255] : [UIColor colorWithWhite:1 alpha:34.0 / 255];
         }
         self.backgroundColor = UIColor.clearColor;
@@ -1563,10 +1562,11 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
     CLDM3Item *to = sel >= 0 && sel < (NSInteger)_items.count && !_items[sel].plus ? _items[sel] : nil;
     if (from == to) from = nil;
     if (CLDBarDesign() == 1) {
-        // Liquid Glass: the tabs keep their places; the drop goes over to the open tab on Telegram's spring.
+        // Liquid Glass: the tabs keep their places; the drop slides over to the open tab (the reference: 90 ms easing).
         [self layoutItems];
         [self showSelection];
         [self kickDrop];
+        [self checkWorth];
         return;
     }
     to.pill.alpha = 1;

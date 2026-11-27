@@ -170,33 +170,63 @@ static BOOL CLDInMotion(UIView *v) {
 }
 
 // The full-screen block the video view sits in (the feed page's player area).
+// 2.1.41 (owner: «эмбиент не везде работает: должен везде, где чёрный фон у видео: в рекомендациях, когда тебе скинули
+// и т. д.»): it had to start within 60 pt of the screen's top, and a probe 12 % down had to land in the same feed cell.
+// A video opened from a chat or a link lies under its page's own top bar (the back button): the probe hit that bar and the
+// video was taken for covered. Now: the block covers most of the screen's height, at full width, wherever it starts.
 static UIView *CLDAmbientHost(UIView *pv) {
     UIWindow *w = pv.window;
     for (UIView *v = pv; v && v != (UIView *)w; v = v.superview) {
         CGRect r = [v convertRect:v.bounds toView:nil];
-        if (r.size.height >= 400 && fabs(r.size.width - w.bounds.size.width) < 4) return v;
+        CGRect on = CGRectIntersection(r, w.bounds);
+        if (fabs(r.size.width - w.bounds.size.width) < 4 && fabs(r.origin.x) < 4 && on.size.height >= w.bounds.size.height * 0.55) return v;
     }
     return nil;
 }
 
+// The screen (view controller) a view belongs to, and the one shown on top of everything in its window.
+static UIViewController *CLDOwnerVC(UIView *v) {
+    for (UIResponder *r = v; r; r = r.nextResponder) if ([r isKindOfClass:UIViewController.class]) return (UIViewController *)r;
+    return nil;
+}
+static UIViewController *CLDTopVCOf(UIWindow *w) {
+    UIViewController *top = w.rootViewController;
+    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) top = top.presentedViewController;
+    return top;
+}
+
+static CFTimeInterval gWhyAt;
+static void CLDAmbientWhy(NSString *why) {   // once a minute: why a playing video got no glow (for the developer report)
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - gWhyAt < 60) return;
+    gWhyAt = now;
+    CLDLog(@"ambient: no glow (%@)", why);
+}
+
 // The video view resting full-screen and visible (no sheet / page over it), playing.
 static id CLDRestingEngine(UIView **viewOut, UIView **hostOut) {
+    NSString *why = nil;
     for (id e in gEngines.allObjects) {
         UIView *pv = CLDSafeKV(e, @"playerView");
         if (![pv isKindOfClass:UIView.class] || !pv.window || pv.hidden || !pv.window.isKeyWindow) continue;
         if (CLDNumberFrom(e, NSSelectorFromString(@"playbackState")) != 1) continue;   // 1 = playing
         UIView *host = CLDAmbientHost(pv);
-        if (!host) continue;
-        CGRect r = [host convertRect:host.bounds toView:nil];
-        if (fabs(r.origin.y) > 60 || fabs(r.origin.x) > 4) continue;
-        CGPoint probe = CGPointMake(CGRectGetMidX(r), CGRectGetMinY(r) + r.size.height * 0.12);
-        UIView *hit = [host.window hitTest:probe withEvent:nil];
-        UIView *cell = host.superview.superview ?: host.superview;
-        if (hit && cell && ![hit isDescendantOfView:cell] && ![cell isDescendantOfView:hit]) continue;
+        if (!host) { why = @"no full-screen block around the video"; continue; }
+        // on the screen shown on top (a sheet or a page presented over it hides it)
+        UIViewController *top = CLDTopVCOf(host.window);
+        if (top.view && ![host isDescendantOfView:top.view]) { why = [@"covered by " stringByAppendingString:NSStringFromClass(top.class)]; continue; }
+        // and in the middle of the picture nothing of another screen (a panel added over the page)
+        CGRect r = [pv convertRect:pv.bounds toView:nil];
+        UIView *hit = [host.window hitTest:CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r)) withEvent:nil];
+        UIViewController *mine = CLDOwnerVC(host), *theirs = hit ? CLDOwnerVC(hit) : nil;
+        BOOL same = !hit || [hit isDescendantOfView:host] || [host isDescendantOfView:hit] || theirs == mine
+                 || (mine.view && [hit isDescendantOfView:mine.view]) || (theirs.view && [host isDescendantOfView:theirs.view]);
+        if (!same) { why = [@"covered in the middle by " stringByAppendingString:NSStringFromClass(hit.class)]; continue; }
         *viewOut = pv;
         *hostOut = host;
         return e;
     }
+    if (why) CLDAmbientWhy(why);
     return nil;
 }
 
@@ -289,7 +319,7 @@ static void CLDAmbientTick(void) {
     BOOL bars = band.size.height < hb.size.height - 48 || band.size.width < hb.size.width - 48;
     if (!bars) { CLDAmbientOff(host); return; }
     if (!img) img = CLDDrawnFrame(pv, fit);
-    if (!img) { CLDAmbientOff(host); return; }
+    if (!img) { CLDAmbientOff(host); CLDAmbientWhy(@"no frame of the video to take the colour from"); return; }
     CLDAmbientGlow *g = objc_getAssociatedObject(host, kGlowKey);
     if (!g) {
         g = [[CLDAmbientGlow alloc] initWithFrame:hb];
