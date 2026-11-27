@@ -21,6 +21,7 @@ typedef NS_ENUM(NSInteger, CLDMode) {
 };
 
 extern NSString * const CLDSettingsDidChangeNotification;
+BOOL CLDPerfMode(void);   // 2.1.40: «Режим производительности»
 
 @interface CLDSettings : NSObject
 
@@ -33,6 +34,8 @@ extern NSString * const CLDSettingsDidChangeNotification;
 
 // Generic feature flags (keyed, default NO unless registered otherwise)
 - (BOOL)boolForKey:(NSString *)key;
+- (BOOL)storedBoolForKey:(NSString *)key;   // 2.1.40: what the user chose, whatever «Режим производительности» says
+- (BOOL)perfMode;                           // 2.1.40: «Режим производительности» is on
 - (void)setBool:(BOOL)value forKey:(NSString *)key;
 - (NSInteger)integerForKey:(NSString *)key;
 - (void)setInteger:(NSInteger)value forKey:(NSString *)key;

@@ -44,6 +44,10 @@ UIImage *CLDLiftSubject(UIImage *img);
 NSDictionary *CLDSocialRec(NSString *uid);
 NSArray<NSString *> *CLDSocialRecUIDs(void);
 void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *msg));
+BOOL CLDSocialNeedsVerify(void);                                              // CLDSocial.m (2.1.40)
+BOOL CLDVerifyIsVerified(void);                                               // CLDVerify.x (2.1.40)
+void CLDVerifyProbe(void (^done)(BOOL available));                             // CLDVerify.x (2.1.40)
+void CLDVerifyPresent(UIViewController *from, void (^done)(BOOL verified));  // CLDVerify.x (2.1.40)
 BOOL CLDSocialLastWasOtherDevice(void);
 void CLDSocialRequestRebind(void (^done)(BOOL ok, NSString *msg));
 void CLDSocialSetRec(NSString *uid, BOOL on, NSString *reason, void (^done)(BOOL ok, NSString *msg));
@@ -312,6 +316,7 @@ static CGFloat CLDScreenCornerRadius(void) {
 
 @implementation CLDSettingsViewController {
     BOOL _didAnimateEntrance;   // entrance stagger runs once per presentation
+    BOOL _askedVerify;          // 2.1.40: «Мои бейджи» asked to verify the account once per opening
     CFTimeInterval _entranceAt;  // 2.1.34: when the stagger started
     BOOL _rebuildPending;       // 2.1.34: a rebuild waits for the stagger to finish
     NSMutableArray<NSString *> *_tiles;   // home: the sections met during a build, in order
@@ -468,6 +473,17 @@ static CGFloat CLDScreenCornerRadius(void) {
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    // 2.1.40 «Верификация аккаунта»: «Мои бейджи» (nick colour, gradients, badges) is where the account's own look is
+    // changed; an account not verified on this phone is asked to verify as soon as the page opens (once per opening).
+    if ([self.page isEqualToString:CLDL(@"Мои бейджи")] && !_askedVerify && !CLDVerifyIsVerified() && [CLDRegistry.shared currentUID]) {
+        _askedVerify = YES;
+        __weak typeof(self) ws = self;
+        CLDVerifyProbe(^(BOOL available) {
+            CLDSettingsViewController *s = ws;
+            if (!available || !s.view.window || s.presentedViewController) return;
+            CLDVerifyPresent(s, ^(__unused BOOL v) { [ws rebuild]; });
+        });
+    }
     if (_didAnimateEntrance) return;
     _didAnimateEntrance = YES;
     _entranceAt = CACurrentMediaTime();
@@ -1138,6 +1154,7 @@ static AVAudioPlayer *gMeow;
         @"feature.roundCovers": CLDL(@"Обложки видео в профилях, поиске и других списках — со скруглёнными углами. Степень скругления — строкой ниже."),
         @"feature.readAll": CLDL(@"Зажми вкладку «Входящие» — мод предложит прочитать все уведомления и чаты на сервере, чтобы счётчик не висел. Работает и с режимом призрака: на время чтения он отступает."),
         @"feature.konata": CLDL(@"Над таббаром прыгают конаты на волне цвета акцента. Нажми — звук; зажми и перетащи — после броска она упадёт обратно. Всё остальное — в «Настройки конат»."),
+        @"perf.mode": CLDL(@"Выключает всё, что сильно нагружает телефон: размытие в движении, эффекты листания ленты, переливание ников и их частицы, Ambient-свечение у видео, адаптивный интерфейс, невесомость, Конату и фейковые лаги, а у стеклянного таббара изгиб по краю и у капли. Твой выбор этих функций сохраняется и вернётся, когда режим выключишь. Лёгкие анимации остаются: меню, лайк, капля, нажатия."),
         @"fun.motionBlur": CLDL(@"Настоящее размытие в движении: пока лента, комментарии или длинный список (например, «Входящие») прокручиваются, картинка смазывается вдоль движения — чем быстрее, тем длиннее шлейф, как выдержка у камеры. Шапка и нижняя панель остаются чёткими. Не включается в режиме энергосбережения."),
         @"feature.accentText": CLDL(@"Тёмный и серый текст TikTok и значки (иконки вкладок, кнопок) — в тёмных и приглушённых тонах акцента. Белый текст на видео не меняется. Полностью — после перезапуска."),
     };
@@ -1885,7 +1902,7 @@ static UIColor *CLDHexColor(NSString *h) {
 }
 - (CLDRowView *)toggleRow:(NSString *)symbol title:(NSString *)title subtitle:(NSString *)sub key:(NSString *)key {
     CLDRowView *r = [[CLDRowView alloc] initWithSymbol:symbol title:title subtitle:sub trailing:CLDTrailingToggle];
-    r.on = [CLDSettings.shared boolForKey:key];
+    r.on = [CLDSettings.shared storedBoolForKey:key];
     __weak typeof(self) ws = self;
     r.onToggle = ^(BOOL on){
         // 0.84: 120 Hz only where the screen can do it.
@@ -2255,7 +2272,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     l.translatesAutoresizingMaskIntoConstraints = NO;
     UISwitch *sw = [UISwitch new];
     sw.translatesAutoresizingMaskIntoConstraints = NO;
-    sw.on = [CLDSettings.shared boolForKey:key];
+    sw.on = [CLDSettings.shared storedBoolForKey:key];
     [pill addSubview:l];
     [pill addSubview:sw];
     [NSLayoutConstraint activateConstraints:@[
@@ -2887,6 +2904,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     // motion settings go to «Оформление → Движение», deleting reposts to «Функции → Репосты».
     [self addSection:CLDL(@"Оформление") rows:@[
         [self groupRow:CLDL(@"Движение")],
+        [self toggleRow:@"speedometer" title:CLDL(@"Режим производительности") subtitle:CLDL(@"выключает тяжёлые эффекты, лёгкие анимации остаются") key:@"perf.mode"],
         fxPress,
         [self valueRow:@"heart.fill" title:CLDL(@"Анимация лайка") value:[self nameIn:@[CLDL(@"Печенье"), CLDL(@"Летит в кнопку")] at:[CLDSettings.shared integerForKey:@"like.anim"]] tap:^{
             [CLDSheet showOptionsFrom:ws title:CLDL(@"Анимация лайка") options:@[CLDL(@"Печенье — сердце в кнопке становится печеньем"), CLDL(@"Летит в кнопку — двойной тап, сердце летит к лайку")] swatches:nil
@@ -4059,8 +4077,12 @@ extern NSInteger CLDBadgeFrameKind(NSString *bid);
 }
 
 - (void)socialDone:(BOOL)ok msg:(NSString *)msg {
-    [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
     __weak typeof(self) ws = self;
+    if (!ok && CLDSocialNeedsVerify()) {   // 2.1.40: not verified (or the server dropped the token): verify, then do it again
+        CLDVerifyPresent(self, ^(__unused BOOL v) { [ws rebuild]; });
+        return;
+    }
+    [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
     if (!ok && CLDSocialLastWasOtherDevice()) {
         // 2.1.9: the account is held by another device (or another install): ask for the binding, or take the code.
         [CLDSheet showActionsFrom:self title:CLDL(@"Аккаунт на другом устройстве") subtitle:msg

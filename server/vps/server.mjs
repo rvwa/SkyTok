@@ -93,7 +93,8 @@ const accountsHooks = {
 setInterval(() => accounts.sweep(accountsEnv).catch((e) => console.error("accounts sweep:", e)), 5 * 60 * 1000).unref();
 
 const isBadgesPath = (p) =>
-  p === "/badges.json" || p === "/me.json" || p === "/rec.json" || p === "/rebind.json" ||
+  p === "/badges.json" || p === "/me.json" || p === "/rec.json" || p === "/rebind.json" || p === "/verify.json" ||
+  /^\/verify\/\d{1,30}(\/check)?$/.test(p) ||
   /^\/(me|sec|rec)\/\d{1,30}$/.test(p) || /^\/rebind\/\d{1,30}(\/ok)?$/.test(p) || /^\/img\/[A-Za-z0-9_-]{1,64}\.png$/.test(p);
 
 // ---- static big files straight from disk ----------------------------------------------------------------

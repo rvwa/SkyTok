@@ -15,8 +15,10 @@
 //   "ownerGrad": the creator badge's own two colours, set only by its holder.
 //   GET  /rec.json      public: recommended accounts {uid: {by, byName, reason, at}}
 //   PUT  /rec/<uid>     admins only (WRITE_TOKENS): {byName, reason}; DELETE removes it
+//   /verify…            2.1.40: account verification by a comment (verify.js); with it turned on, PUT /me needs its token
 // The mod validates privileged grants itself (only `_owner` may grant owner/developer/custom), so this
 // server only decides who may write at all. Give a token to the owner and to each developer.
+import { handleVerify, enforced, verifiedRequest } from "./verify.js";
 const KEY = "badges";
 const MAX_BYTES = 512 * 1024;
 const ME_BODY_MAX = 400 * 1024;        // one PUT /me (a base64 PNG of ≤128 KB fits)
@@ -135,6 +137,10 @@ async function rebind(request, env, uid, approve) {
 }
 
 async function putMe(request, env, uid) {
+  // 2.1.40: once the owner turns verification on (PUT /verify.json), only a phone that proved the account (verify.js)
+  // or an admin writes its entry. 428, not 403: the front counts 401/403 as a failed sign-in.
+  if (!tokenOK(request, env) && await enforced(env) && !(await verifiedRequest(request, env, uid)))
+    return json({ error: "verify" }, 428);
   const text = await request.text();
   if (text.length > ME_BODY_MAX) return json({ error: "too large" }, 413);
   let body;
@@ -258,11 +264,15 @@ export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
     if (request.method === "OPTIONS") {
-      return new Response(null, { headers: { ...JSON_HEADERS, "access-control-allow-methods": "GET, PUT, DELETE", "access-control-allow-headers": "authorization, content-type" } });
+      return new Response(null, { headers: { ...JSON_HEADERS, "access-control-allow-methods": "GET, PUT, POST, DELETE", "access-control-allow-headers": "authorization, content-type, x-skytok-verify" } });
     }
     const img = pathname.match(IMG_RE);
     if (img) return request.method === "GET" ? image(request, env, img[1]) : serialized(() => image(request, env, img[1]));
 
+    if (pathname === "/verify.json" || pathname.startsWith("/verify/")) {
+      const r = await handleVerify(request, env, pathname, (req) => tokenOK(req, env));
+      if (r) return r;
+    }
     if (pathname === "/me.json" && request.method === "GET")
       return new Response((await env.BADGES.get("me")) || "{}", { headers: JSON_HEADERS });
     if (pathname === "/rec.json" && request.method === "GET")

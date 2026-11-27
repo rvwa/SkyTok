@@ -58,7 +58,25 @@ static void CLDCacheClear(void) {
     return self;
 }
 
+// 2.1.40 «Режим производительности» (perf.mode; owner: «мод вырубает тяжёлые анимации и всё, что сильно влияет на
+// производительность, при этом остаются лёгкие и красивые анимации»). While it is on, the heavy effects read as off, and
+// what the user chose for them stays stored (the menu shows it, and it is back as soon as the mode is off):
+// motion blur, motion cues, zero gravity, fake lags, Konata, the adaptive interface, the ambient glow, the flowing nicks
+// and their particles, the feed's scroll effects. The glass bar drops its bent rim and the bent lens (CLDM3Hook.x).
+static volatile int gPerf = -1;   // -1: not read since the last change
+static BOOL CLDHeavyBool(NSString *k) {
+    static NSSet<NSString *> *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = [NSSet setWithArray:@[@"fun.motionBlur", @"fun.motionCues", @"fun.zeroG", @"fun.lags", @"feature.konata",
+                                     @"feature.adaptiveUI", @"video.ambient", @"nick.shimmer", @"nick.particles"]];
+    });
+    return k && [keys containsObject:k];
+}
+static BOOL CLDHeavyInt(NSString *k) { return [k isEqualToString:@"feed.scrollAnim"]; }
+
 - (void)notifyChanged {
+    gPerf = -1;
     CLDCacheClear();
     [NSNotificationCenter.defaultCenter postNotificationName:CLDSettingsDidChangeNotification object:self];
 }
@@ -108,13 +126,27 @@ static BOOL CLDAlwaysOn(NSString *key) {
     });
     return key && [keys containsObject:key];
 }
-- (BOOL)boolForKey:(NSString *)key {
+- (BOOL)perfMode {
+    int p = gPerf;
+    if (p < 0) {
+        id v = [self cachedObjectForKey:@"perf.mode"];
+        p = [v respondsToSelector:@selector(boolValue)] && [v boolValue] ? 1 : 0;
+        gPerf = p;
+    }
+    return p == 1;
+}
+- (BOOL)storedBoolForKey:(NSString *)key {
     if (CLDFeatureKey(key) && !CLDGuardOK()) return NO;
     if (CLDAlwaysOn(key)) return YES;
     id v = [self cachedObjectForKey:key];
     return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
 }
+- (BOOL)boolForKey:(NSString *)key {
+    if (gPerf != 0 && [self perfMode] && CLDHeavyBool(key)) return NO;
+    return [self storedBoolForKey:key];
+}
 - (NSInteger)integerForKey:(NSString *)key {
+    if (gPerf != 0 && [self perfMode] && CLDHeavyInt(key)) return 0;
     id v = [self cachedObjectForKey:key];
     return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
 }
@@ -131,6 +163,7 @@ static BOOL CLDAlwaysOn(NSString *key) {
 - (id)objectForKey:(NSString *)key {
     // «unset = on» features read the raw object; hand them an explicit off when locked.
     if (CLDFeatureKey(key) && !CLDGuardOK()) return @NO;
+    if (gPerf != 0 && [self perfMode] && (CLDHeavyBool(key) || CLDHeavyInt(key))) return @NO;
     return [self cachedObjectForKey:key];
 }
 - (void)setObject:(id)value forKey:(NSString *)key {
@@ -199,3 +232,5 @@ static BOOL CLDIsJSONValue(id v) {
 }
 
 @end
+
+BOOL CLDPerfMode(void) { return [CLDSettings.shared perfMode]; }

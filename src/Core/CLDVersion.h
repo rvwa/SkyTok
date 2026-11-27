@@ -1,8 +1,8 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 // skytok version shown in the menu and the log. Keep CLD_VERSION equal to `Version:` in
 // src/control (the release tag comes from there); CLD_BUILD counts published releases.
-#define CLD_VERSION @"2.1.39"
-#define CLD_BUILD 148
+#define CLD_VERSION @"2.1.40"
+#define CLD_BUILD 149
 
 // Update display name (shown in the patcher and the mod's menu footer), owner @nebeesny.
 #define CLD_UPDATE_NAME @"Glow Up Update"

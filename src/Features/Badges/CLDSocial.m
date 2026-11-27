@@ -26,6 +26,16 @@ static NSString *CLDSocialBase(void) {
     return r.location != NSNotFound && r.location > 8 ? [feed substringToIndex:r.location] : nil;
 }
 
+NSString *CLDSocialServerBase(void) { return CLDSocialBase(); }   // 2.1.40: for CLDVerify.x
+
+// 2.1.40 «Верификация аккаунта» (CLDVerify.x): every change of the user's own entry carries the token that proved the
+// account; without one the mod asks to verify first (the menu shows the verification on this answer).
+NSString *CLDVerifyToken(NSString *uid);
+void CLDVerifyForget(NSString *uid);
+BOOL CLDVerifyAvailable(void);
+static BOOL gNeedsVerify;
+BOOL CLDSocialNeedsVerify(void) { return gNeedsVerify; }
+
 static void CLDFetch(NSString *path, void (^done)(NSDictionary *)) {
     NSString *base = CLDSocialBase();
     if (!base) return;
@@ -182,6 +192,9 @@ static void CLDSend(NSString *method, NSString *path, NSDictionary *body, NSStri
     req.HTTPMethod = method;
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     if (token.length) [req setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
+    NSString *meUID = [path hasPrefix:@"/me/"] ? [path substringFromIndex:4] : nil;
+    NSString *proof = meUID ? CLDVerifyToken(meUID) : nil;
+    if (proof) [req setValue:proof forHTTPHeaderField:@"x-skytok-verify"];
     if (body) req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
@@ -190,6 +203,8 @@ static void CLDSend(NSString *method, NSString *path, NSDictionary *body, NSStri
         CLDLog(@"social: %@ %@ → %ld %@", method, path, (long)code, msg ?: @"");
         dispatch_async(dispatch_get_main_queue(), ^{
             gOtherDevice = code == 403 && [msg isEqualToString:@"other_device"];
+            gNeedsVerify = code == 428 && [msg isEqualToString:@"verify"];
+            if (gNeedsVerify && meUID) CLDVerifyForget(meUID);   // the server no longer knows this token (an admin reset it)
             if (code == 200) CLDSocialRefresh();
             if (done) done(code == 200, CLDHumanError(msg) ?: (code ? [NSString stringWithFormat:@"%ld", (long)code] : e.localizedDescription));
         });
@@ -226,6 +241,12 @@ void CLDSocialRequestRebind(void (^done)(BOOL ok, NSString *msg)) {
 void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *msg)) {
     NSString *uid = [CLDRegistry.shared currentUID];
     if (!uid) { if (done) done(NO, @"not logged in"); return; }
+    gNeedsVerify = NO;
+    if (!CLDVerifyToken(uid) && CLDVerifyAvailable()) {   // 2.1.40: not verified on this phone: the menu asks for it first
+        gNeedsVerify = YES;
+        if (done) done(NO, CLDL(@"Сначала подтверди аккаунт."));
+        return;
+    }
     NSMutableDictionary *body = [fields mutableCopy];
     body[@"secret"] = CLDSecretFor(uid);
     // 2.1.9: an admin's token goes along: the server then moves the account's binding to this device.
@@ -311,7 +332,8 @@ NSString *CLDRegionJokeKey(void);   // CLDRegionHook.x (2.1.4)
 // The frame and handle the logged-in user shows to everyone (0.84): sent when they change.
 static void CLDSocialSyncSelf(void) {
     NSString *uid = [CLDRegistry.shared currentUID];
-    if (!uid.length) return;
+    // 2.1.40: once the server verifies accounts, only a verified one shows its frame / handle to others
+    if (!uid.length || (CLDVerifyAvailable() && !CLDVerifyToken(uid))) return;
     NSMutableDictionary *f = [NSMutableDictionary dictionary];
     // 2.1.4: the joke «country» this user posts from (or none) — other SkyTok users show it on their videos.
     NSString *jc = CLDRegionJokeKey() ?: @"";

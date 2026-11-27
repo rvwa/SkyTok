@@ -105,13 +105,30 @@ static BOOL gTaller;   // the row height hook is in: there is a line for the tim
 %end
 %end
 
+// 2.1.40 (owner: «время на сообщениях всё так же баганное, я же попросил скопировать из маргиТ»). The reference, exactly:
+//  • the side is who sent it (the message's own sender), never where its bubble happens to lie;
+//  • the time sits right under the message: in the 20 pt added to the row, at its top, under the bubble and what TikTok
+//    hangs under it (reactions, «seen»), not at the row's foot (there it read as the next message's time);
+//  • an incoming message's time starts at its bubble's left edge (not the avatar's), your own ends at its right edge;
+//  • 11 pt, 65 %, white on a dark chat and #161823 on a light one, to the second.
+static UIView *CLDMainBubble(UIView *cell) {
+    id b = CLDSafeKV(cell, @"mainBubbleView");
+    return [b isKindOfClass:UIView.class] && !((UIView *)b).hidden && [(UIView *)b isDescendantOfView:cell] ? b : nil;
+}
+static BOOL CLDSentByMe(id msg, UIView *cell, CGRect bubble) {
+    id v = CLDSafeKV(msg, @"sendFromMe");
+    if ([v respondsToSelector:@selector(boolValue)]) return [v boolValue];
+    return !CGRectIsNull(bubble) && CGRectGetMidX(bubble) > cell.bounds.size.width / 2;
+}
+
 %hook AWEIMMessageBaseCellView
 - (void)layoutSubviews {
     %orig;
     @try {
         UIView *me = (UIView *)self;
         UILabel *l = objc_getAssociatedObject(me, kTimeKey);
-        NSTimeInterval t = CLDTimeOn() && gTaller && CLDIsPersonMessage(self) ? CLDMessageTime(CLDSafeKV(self, @"message")) : 0;
+        id msg = CLDTimeOn() && gTaller && CLDIsPersonMessage(self) ? CLDSafeKV(self, @"message") : nil;
+        NSTimeInterval t = msg ? CLDMessageTime(msg) : 0;
         if (t <= 0) { l.hidden = YES; return; }
         if (!l) {
             l = [UILabel new];
@@ -121,21 +138,31 @@ static BOOL gTaller;   // the row height hook is in: there is a line for the tim
         }
         if (l.superview != me) [me addSubview:l];
         l.hidden = NO;
-        l.text = CLDTimeText(t);
+        NSString *text = CLDTimeText(t);
+        if (![l.text isEqualToString:text]) l.text = text;
         BOOL dark = me.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
         l.textColor = dark ? UIColor.whiteColor : [UIColor colorWithRed:0x16 / 255.0 green:0x18 / 255.0 blue:0x23 / 255.0 alpha:1];
         l.alpha = 0.65;
         CGFloat W = me.bounds.size.width, H = me.bounds.size.height;
-        CGRect content = CLDBubbleIn(me, l);
-        if (CGRectIsNull(content)) content = CLDContentIn(me, l);
+        UIView *bv = CLDMainBubble(me);
+        CGRect bubble = bv ? [bv convertRect:bv.bounds toView:me] : CLDBubbleIn(me, l);
+        if (CGRectIsNull(bubble)) bubble = CLDContentIn(me, l);
+        // the foot of the message: its bubble and whatever TikTok hangs under it, all inside the row's own (old) height
+        CGFloat foot = CGRectIsNull(bubble) ? H - kTimeLine : CGRectGetMaxY(bubble);
+        for (NSString *k in @[@"underBubbleView", @"emojiReplyView", @"bigAImojiReactionView"]) {
+            UIView *u = CLDSafeKV(me, k);
+            if (![u isKindOfClass:UIView.class] || u.hidden || u.alpha < 0.05 || ![u isDescendantOfView:me] || u.bounds.size.height < 1) continue;
+            CGRect f = [u convertRect:u.bounds toView:me];
+            if (CGRectGetMinY(f) >= foot - 4 && CGRectGetMaxY(f) <= H - kTimeLine + 2) foot = MAX(foot, CGRectGetMaxY(f));
+        }
         CGSize ts = [l sizeThatFits:CGSizeMake(200, kTimeLine)];
-        BOOL right = !CGRectIsNull(content) && CGRectGetMidX(content) > W / 2;
-        // 2.1.31: in the 20 pt added at the row's foot, under everything TikTok put in the row (reactions, «seen»):
-        // an incoming message's time from the message's left edge, your own ending at its right edge.
-        CGFloat x = CGRectIsNull(content) ? 16 : right ? CGRectGetMaxX(content) - ts.width : CGRectGetMinX(content);
-        CGFloat y = H - ts.height - 2;
-        l.frame = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
-        [me bringSubviewToFront:l];
+        BOOL mine = CLDSentByMe(msg, me, bubble);
+        CGFloat x = CGRectIsNull(bubble) ? (mine ? W - 16 - ts.width : 16) : mine ? CGRectGetMaxX(bubble) - ts.width : CGRectGetMinX(bubble);
+        // right under the message (the reference: the label's bottom where the added room ends); never past the row
+        CGFloat y = MIN(foot + kTimeLine - ts.height - 3, H - ts.height - 1);
+        CGRect f = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
+        if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
+        if (me.subviews.lastObject != l) [me bringSubviewToFront:l];
     } @catch (__unused NSException *e) {}
 }
 %end

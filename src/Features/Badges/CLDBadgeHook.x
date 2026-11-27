@@ -29,6 +29,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import "CLDSafeKV.h"
+#include <malloc/malloc.h>
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 #import "CLDRegistry.h"
@@ -1540,6 +1541,46 @@ __attribute__((constructor)) static void CLDBadgeSweepInit(void) {
             @try { CLDSweepVisibleNames(); } @catch (__unused NSException *e) {}
         });
     }
+}
+%end
+
+// 2.1.40 (owner: «когда смотришь просмотры своей истории, там не показываются градиенты, бейджи»): the story's viewers are
+// a Swift cell (Story2ViewerListCell) whose name is a TUXLabel next to a user model the generic path cannot read, so it
+// turned every name there down. The cell's own user (its Swift `user` → TTKStoryInteractionUser → AWEUserModel) and
+// name label (lazy storage) are read directly, as the comment rows are.
+static id CLDSwiftObject(id obj, const char *name) {
+    Ivar iv = obj ? class_getInstanceVariable(object_getClass(obj), name) : NULL;
+    if (!iv) return nil;
+    const char *type = ivar_getTypeEncoding(iv);
+    if (type && type[0] == '@') return object_getIvar(obj, iv);
+    if (type && type[0] != '\0') return nil;
+    void *p = *(void **)((uint8_t *)(__bridge void *)obj + ivar_getOffset(iv));
+    if (!p || (uintptr_t)p < 0x100000 || ((uintptr_t)p & 7)) return nil;   // empty Swift storage
+    if ((intptr_t)p >= 0 && malloc_zone_from_ptr(p) == NULL) return nil;   // not a live heap object
+    id o = (__bridge id)p;
+    return [o isKindOfClass:NSObject.class] ? o : nil;
+}
+static void CLDStoryViewerRow(UIView *cell) {
+    UILabel *l = CLDSwiftObject(cell, "$__lazy_storage_$_nameLabel");
+    if (![l isKindOfClass:UILabel.class]) return;
+    id iu = CLDSwiftObject(cell, "user");
+    id user = iu ? CLDValue(iu, @"user") : nil;
+    CLDUserStyle *style = CLDStyleFor(user);
+    objc_setAssociatedObject(l, kHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CLDApplyNickTo(l, style);
+    UIView *host = ((UICollectionViewCell *)cell).contentView;
+    if (!style || !l.window || l.bounds.size.width < 1) { CLDHideBadges(cell); return; }
+    CGRect nf = [l convertRect:l.bounds toView:host];
+    CGFloat midY = CLDLineMidY(l, host), half = MAX(MIN(nf.size.height / 2.0, 12.0), 6.0);
+    CGFloat x = CLDTextMaxX(l, host);
+    CLDRowScanGap(l.superview, host, midY, half, 2, &x, 30);
+    CGFloat room = MIN(CLDRoomEnd(host, l, x, midY, half), host.bounds.size.width - 8);
+    CLDPlaceBadgesIn(cell, host, x, midY, room, style, l);
+}
+%hook _TtC21TikTokSocialImplSwift20Story2ViewerListCell
+- (void)layoutSubviews {
+    %orig;
+    @try { CLDStoryViewerRow((UIView *)self); } @catch (__unused NSException *e) {}
 }
 %end
 

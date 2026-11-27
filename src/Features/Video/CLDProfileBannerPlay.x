@@ -57,16 +57,22 @@ __attribute__((unused)) static void CLDBannerPlay(id comp) {
 @property (nonatomic, strong) AVQueuePlayer *player;
 @property (nonatomic, strong) AVPlayerLooper *looper;
 @property (nonatomic, copy) NSString *url;
+@property (nonatomic, copy) NSString *aid;   // 2.1.40: the post this player is for
 @end
 @implementation CLDBannerPlayerView
 + (Class)layerClass { return AVPlayerLayer.class; }
+static NSString *CLDBannerUA(void) {
+    // TikTok's CDN answers its own app: the same user agent as TikTok's player.
+    return [NSString stringWithFormat:@"com.zhiliaoapp.musically/%@ (iPhone; iOS %@; Scale/3.00)",
+            NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"47.9.0", UIDevice.currentDevice.systemVersion];
+}
+// `u` is the stream's address, or (2.1.40) the path of the banner's file in the mod's cache.
 - (void)playURL:(NSString *)u {
     if ([u isEqualToString:self.url] && self.player) { [self resume]; return; }
     self.url = u;
-    // TikTok's CDN answers its own app: the same user agent as TikTok's player.
-    NSString *ua = [NSString stringWithFormat:@"com.zhiliaoapp.musically/%@ (iPhone; iOS %@; Scale/3.00)",
-                    NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"47.9.0", UIDevice.currentDevice.systemVersion];
-    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL URLWithString:u] options:@{ @"AVURLAssetHTTPHeaderFieldsKey": @{ @"User-Agent": ua } }];
+    BOOL local = [u hasPrefix:@"/"];
+    NSURL *addr = local ? [NSURL fileURLWithPath:u] : [NSURL URLWithString:u];
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:addr options:local ? nil : @{ @"AVURLAssetHTTPHeaderFieldsKey": @{ @"User-Agent": CLDBannerUA() } }];
     AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
     self.player = [AVQueuePlayer queuePlayerWithItems:@[]];
     self.player.muted = YES;
@@ -79,22 +85,22 @@ __attribute__((unused)) static void CLDBannerPlay(id comp) {
     [self.player play];
     // Shown once the first frame is there — never a black box over the still.
     __weak typeof(self) ws = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws revealWhenReady:0]; });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((local ? 0.05 : 0.35) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws revealWhenReady:0]; });
 }
 - (void)revealWhenReady:(int)n {
     AVPlayerLayer *pl = (AVPlayerLayer *)self.layer;
     if (pl.isReadyForDisplay) {
-        [UIView animateWithDuration:0.3 animations:^{ self.alpha = 1; }];
+        [UIView animateWithDuration:0.2 animations:^{ self.alpha = 1; }];
         static int ok; if (ok++ < 3) CLDLog(@"profile banner: preview playing");
         return;
     }
     AVPlayerItem *it = self.player.currentItem;
-    if (it.status == AVPlayerItemStatusFailed || n > 40) {
+    if (it.status == AVPlayerItemStatusFailed || n > 100) {
         static int bad; if (bad++ < 4) CLDLog(@"profile banner: preview failed (%@)", it.error.localizedDescription ?: @"timeout");
         return;
     }
     __weak typeof(self) ws = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws revealWhenReady:n + 1]; });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws revealWhenReady:n + 1]; });
 }
 - (void)resume { if (self.window && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [self.player play]; }
 - (void)didMoveToWindow {
@@ -125,6 +131,85 @@ static const void *kBannerCompKey = &kBannerCompKey;   // on TikTok's banner vie
 // the banner's video info often carries only the post's id (awemeId) and no post (awemeInfo) — TikTok loads the post
 // when the banner is tapped, and so did nothing play before that. The post is now loaded by its id right away
 // (+[AWEAwemeManager requestAwemeItemWithID:completion:]) and kept, and the muted preview starts as soon as it is here.
+// 2.1.40 (owner: «видео-баннеры всё так же не анимируются, пока не нажмёшь; сделай, что при заходе на профиль они скачиваются
+// во временный кэш, очень быстро, для показа»): the banner's video is downloaded into the mod's cache (Caches/skytok-banners,
+// the 16 newest kept) and played from there: it starts at once and loops without the network. The file is named after
+// the post, so the next visit plays it before TikTok has even loaded the post.
+static NSString *CLDBannerCacheDir(void) {
+    static NSString *dir;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dir = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"skytok-banners"];
+        [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    });
+    return dir;
+}
+static NSString *CLDBannerFile(NSString *aid) {
+    if (![aid isKindOfClass:NSString.class] || !aid.length || aid.length > 30) return nil;
+    if ([aid rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location != NSNotFound) return nil;
+    return [CLDBannerCacheDir() stringByAppendingPathComponent:[aid stringByAppendingPathExtension:@"mp4"]];
+}
+static NSString *CLDBannerCached(NSString *aid) {
+    NSString *f = CLDBannerFile(aid);
+    NSDictionary *at = f ? [NSFileManager.defaultManager attributesOfItemAtPath:f error:nil] : nil;
+    return at && [at fileSize] > 4096 ? f : nil;
+}
+static void CLDBannerTrimCache(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *dir = CLDBannerCacheDir();
+    NSMutableArray<NSArray *> *files = [NSMutableArray array];
+    for (NSString *n in [fm contentsOfDirectoryAtPath:dir error:nil] ?: @[]) {
+        NSString *p = [dir stringByAppendingPathComponent:n];
+        NSDate *d = [[fm attributesOfItemAtPath:p error:nil] fileModificationDate] ?: NSDate.distantPast;
+        [files addObject:@[d, p]];
+    }
+    if (files.count <= 16) return;
+    [files sortUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) { return [b[0] compare:a[0]]; }];
+    for (NSUInteger i = 16; i < files.count; i++) [fm removeItemAtPath:files[i][1] error:nil];
+}
+static NSMutableDictionary<NSString *, NSMutableArray *> *gBannerLoads;   // aid → waiting completions
+static void CLDBannerFetch(NSString *aid, NSString *url, void (^done)(NSString *path)) {
+    NSString *dest = CLDBannerFile(aid);
+    if (!dest || ![url hasPrefix:@"http"]) { done(nil); return; }
+    if (!gBannerLoads) gBannerLoads = [NSMutableDictionary dictionary];
+    NSMutableArray *waiting = gBannerLoads[aid];
+    if (waiting) { [waiting addObject:[done copy]]; return; }
+    gBannerLoads[aid] = [NSMutableArray arrayWithObject:[done copy]];
+    static NSURLSession *session;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURLSessionConfiguration *c = NSURLSessionConfiguration.defaultSessionConfiguration;
+        c.HTTPAdditionalHeaders = @{ @"User-Agent": CLDBannerUA() };
+        c.timeoutIntervalForRequest = 20;
+        c.HTTPMaximumConnectionsPerHost = 4;
+        session = [NSURLSession sessionWithConfiguration:c];
+    });
+    CFTimeInterval started = CACurrentMediaTime();
+    NSURLSessionDownloadTask *t = [session downloadTaskWithURL:[NSURL URLWithString:url] completionHandler:^(NSURL *tmp, NSURLResponse *r, NSError *e) {
+        NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+        NSString *got = nil;
+        if (tmp && !e && code >= 200 && code < 300) {
+            NSString *part = [dest stringByAppendingString:@".part"];
+            NSFileManager *fm = NSFileManager.defaultManager;
+            [fm removeItemAtPath:part error:nil];
+            if ([fm moveItemAtURL:tmp toURL:[NSURL fileURLWithPath:part] error:nil]) {
+                [fm removeItemAtPath:dest error:nil];
+                if ([fm moveItemAtPath:part toPath:dest error:nil]) got = dest;
+            }
+            CLDBannerTrimCache();
+        }
+        static int said;
+        if (said++ < 6) CLDLog(@"profile banner: video %@ in %.1f s (%ld)", got ? @"cached" : @"not cached", CACurrentMediaTime() - started, (long)code);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSArray *cbs = gBannerLoads[aid];
+            [gBannerLoads removeObjectForKey:aid];
+            for (void (^cb)(NSString *) in cbs) cb(got);
+        });
+    }];
+    t.priority = NSURLSessionTaskPriorityHigh;
+    [t resume];
+}
+
 static NSMutableDictionary<NSString *, id> *gBannerPosts;
 static NSMutableSet<NSString *> *gBannerAsked;
 static void CLDBannerInline(id comp);
@@ -163,20 +248,26 @@ static void CLDBannerInline(id comp) {
         id info = CLDIvarObject(comp, "backgroundInfo");
         id vinfo = info ? CLDIvarObject(info, "videoInfo") : nil;
         id aweme = vinfo ? CLDIvarObject(vinfo, "awemeInfo") : nil;
-        if (!aweme && vinfo) {
-            id aid = CLDSafeKV(vinfo, @"awemeId");   // a Swift String: only through a real getter, never as an ivar
-            if ([aid isKindOfClass:NSString.class]) aweme = CLDBannerPostFor(aid, comp);
+        id aidObj = vinfo ? CLDSafeKV(vinfo, @"awemeId") : nil;   // a Swift String: only through a real getter, never as an ivar
+        NSString *aid = [aidObj isKindOfClass:NSString.class] ? aidObj : nil;
+        Class awemeCls = NSClassFromString(@"AWEAwemeModel");
+        if (!aid.length && aweme && [aweme isKindOfClass:awemeCls]) {
+            id a2 = CLDSafeKV(aweme, @"awemeId");
+            if ([a2 isKindOfClass:NSString.class]) aid = a2;
+        }
+        NSString *cached = CLDBannerCached(aid);   // 2.1.40: seen before: plays from the cache, no post needed
+        if (!cached && !aweme && aid.length) {
+            aweme = CLDBannerPostFor(aid, comp);
             if (!aweme) return;   // a video banner whose post is on its way: it plays once it is here
         }
-        Class awemeCls = NSClassFromString(@"AWEAwemeModel");
-        if (!aweme || !awemeCls || ![aweme isKindOfClass:awemeCls]) {   // a photo banner, or none: nothing of ours
+        if (!cached && (!aweme || !awemeCls || ![aweme isKindOfClass:awemeCls])) {   // a photo banner, or none: nothing of ours
             if (mine) { [mine stop]; objc_setAssociatedObject(comp, kBannerPlayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
             return;
         }
         // 2.1.6 (owner: «анимированные баннеры… после обновления профиля баннер снова статичный»; the preview did not
         // show): the stream TikTok itself plays (video.playURL / its bit-rate list), the download address only after it.
-        NSString *u = nil;
-        @try {
+        NSString *u = cached;
+        if (!u) @try {
             id video = [aweme valueForKey:@"video"];
             for (NSString *k in @[@"playURL", @"h264URL", @"playLowBitURL"]) {
                 id m = [video respondsToSelector:NSSelectorFromString(k)] ? [video valueForKey:k] : nil;
@@ -189,7 +280,7 @@ static void CLDBannerInline(id comp) {
             }
         } @catch (__unused NSException *e) {}
         if (!u) u = [CLDDownloader noWatermarkURLForAweme:aweme];
-        if (![u hasPrefix:@"http"]) return;
+        if (![u hasPrefix:@"http"] && ![u hasPrefix:@"/"]) return;
         // TikTok's own animated banner is up (after its full-screen preview): ours is not needed then.
         Class tikTokVideo = NSClassFromString(@"_TtC21TikTokUserProfileImpl43TTKProfileBackgroundVideoPreviewContentView");
         for (UIView *sv in bg.subviews) {
@@ -235,7 +326,18 @@ static void CLDBannerInline(id comp) {
             if (still && still.superview == bg) [bg insertSubview:mine aboveSubview:still]; else [bg sendSubviewToBack:mine];
         }
         objc_setAssociatedObject(bg, kBannerCompKey, [CLDBannerCompBox boxWith:comp], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [mine playURL:u];
+        if ([u hasPrefix:@"/"] || !aid.length) { mine.aid = aid; [mine playURL:u]; }
+        else if (![mine.aid isEqualToString:aid] || !mine.player) {
+            // first visit: the file is fetched whole (a banner is a few seconds), then played from the cache; if it cannot
+            // be fetched, it is streamed as before
+            mine.aid = aid;
+            __weak CLDBannerPlayerView *wm = mine;
+            NSString *stream = u, *want = aid;
+            CLDBannerFetch(aid, u, ^(NSString *path) {
+                CLDBannerPlayerView *m = wm;
+                if (m && [m.aid isEqualToString:want]) [m playURL:path ?: stream];
+            });
+        }
         static int n; if (n++ < 3) CLDLog(@"profile banner: inline muted player");
     } @catch (__unused NSException *e) {}
 }

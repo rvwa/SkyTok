@@ -472,6 +472,9 @@ static id CLDBarMesh(CGSize s);
         if (mesh) @try { [_warp.layer setValue:mesh forKey:@"meshTransform"]; } @catch (__unused NSException *e) { _mesh = NO; }
         _meshSize = b.size;
     }
+    // 2.1.40 «Режим производительности»: no bent rim (a live mirror of the page bent on a mesh, every frame)
+    _band.hidden = CLDPerfMode();
+    if (_band.hidden) { [_portal removeFromSuperview]; _portal = nil; _src = nil; [CATransaction commit]; return; }
     if (page && page.window && ![self isDescendantOfView:page]) {
         if (_src != page) {
             [_portal removeFromSuperview];
@@ -764,7 +767,9 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
     if (_portal) CLDPlaceMirror(_portal, bar, c, b.size, m);
     // The mesh: worked out again only when the lens' size or how far it is held changes (not while it slides).
     CGFloat sq = round(st * 50) / 50;
-    if (!_meshTried || (_mesh && (fabs(_meshSize.width - b.size.width) > 0.5 || fabs(_meshSize.height - b.size.height) > 0.5 || fabs(_meshStrength - sq) > 0.001))) {
+    BOOL light = CLDPerfMode();   // 2.1.40: the lens only magnifies (no mesh, no stepped rim)
+    if (light && _mesh) { @try { [_warp.layer setValue:nil forKey:@"meshTransform"]; } @catch (__unused NSException *e) {} _mesh = NO; _meshTried = NO; }
+    if (!light && (!_meshTried || (_mesh && (fabs(_meshSize.width - b.size.width) > 0.5 || fabs(_meshSize.height - b.size.height) > 0.5 || fabs(_meshStrength - sq) > 0.001)))) {
         id mesh = CLDBubbleMesh(b.size, sq);
         if (!_meshTried) CLDLog(@"lg lens: %@", mesh ? @"mesh (bubble)" : @"stepped rim");
         _meshTried = YES;
@@ -774,8 +779,8 @@ static void CLDPlaceMirror(UIView *portal, UIView *bar, CGPoint c, CGSize s, CGF
         _meshStrength = sq;
     }
     // Without the mesh the rim is drawn in a step: what is under the edge band, larger still.
-    _ringClip.hidden = _mesh;
-    if (!_mesh && _ringPortal) CLDPlaceMirror(_ringPortal, bar, c, b.size, m * (1 + 0.06 * st));
+    _ringClip.hidden = _mesh || light;
+    if (!_mesh && !light && _ringPortal) CLDPlaceMirror(_ringPortal, bar, c, b.size, m * (1 + 0.06 * st));
     _shine.opacity = MIN(1, st * 3);
     self.alpha = _fade * (_mesh ? 1 : MIN(1, st * 1.6));
     self.hidden = _fade < 0.01;
@@ -2464,6 +2469,57 @@ static UIColor *CLDProfileGround(UIView *banner) {
     }
     return UIColor.systemBackgroundColor;
 }
+// 2.1.40 (owner: «вместо плавного градиента перехода к баннеру просто чёрная полоска, и не совпадает с цветом профиля»):
+// the first opaque view above the banner is not always what shows under it (a black container, while the page under the
+// banner is accent-tinted grey). The colour is now taken from the screen itself: three points a little under the
+// picture (its left edge, middle and right edge), the median by brightness, worked out again only when the picture,
+// the theme or the accent changes.
+static const void *kBannerGroundKey = &kBannerGroundKey;
+static UIColor *CLDScreenColorAt(UIWindow *win, CGPoint p) {
+    unsigned char px[4] = {0};
+    CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(px, 1, 1, 8, 4, sp, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(sp);
+    if (!ctx) return nil;
+    CGContextTranslateCTM(ctx, -p.x, -p.y);
+    [win.layer renderInContext:ctx];
+    CGContextRelease(ctx);
+    if (px[3] < 200) return nil;
+    return [UIColor colorWithRed:px[0] / 255.0 green:px[1] / 255.0 blue:px[2] / 255.0 alpha:1];
+}
+static UIColor *CLDBannerGround(UIView *banner, UIImageView *pic) {
+    UIWindow *win = banner.window;
+    NSString *sig = [NSString stringWithFormat:@"%p|%ld|%.3f|%.0f", pic.image, (long)banner.traitCollection.userInterfaceStyle,
+                     CLDAccentHue(), round([pic convertRect:pic.bounds toView:nil].size.width)];
+    NSArray *have = objc_getAssociatedObject(banner, kBannerGroundKey);
+    CFTimeInterval now = CACurrentMediaTime();
+    // the same picture and theme: kept, but looked at again twice in the first seconds (the accent tint of the page may
+    // land after the picture)
+    if ([have.firstObject isEqual:sig] && ([have[2] integerValue] >= 3 || now - [have[3] doubleValue] < 0.6)) return have[1];
+    NSInteger tries = [have.firstObject isEqual:sig] ? [have[2] integerValue] + 1 : 1;
+    UIColor *out = nil;
+    if (win) {
+        CGRect r = [pic convertRect:pic.bounds toView:nil];
+        CGFloat y = CGRectGetMaxY(r) + 3;
+        if (y > 0 && y < win.bounds.size.height - 2) {
+            NSMutableArray<UIColor *> *got = [NSMutableArray array];
+            for (NSNumber *fx in @[@0.02, @0.5, @0.98]) {
+                UIColor *c = CLDScreenColorAt(win, CGPointMake(CGRectGetMinX(r) + r.size.width * fx.doubleValue, y));
+                if (c) [got addObject:c];
+            }
+            [got sortUsingComparator:^NSComparisonResult(UIColor *a, UIColor *b) {
+                CGFloat ra = 0, ga = 0, ba = 0, rb = 0, gb = 0, bb = 0;
+                [a getRed:&ra green:&ga blue:&ba alpha:NULL]; [b getRed:&rb green:&gb blue:&bb alpha:NULL];
+                CGFloat la = 0.299 * ra + 0.587 * ga + 0.114 * ba, lb = 0.299 * rb + 0.587 * gb + 0.114 * bb;
+                return la < lb ? NSOrderedAscending : la > lb ? NSOrderedDescending : NSOrderedSame;
+            }];
+            if (got.count) out = got[got.count / 2];
+        }
+    }
+    if (!out) return [CLDProfileGround(banner) resolvedColorWithTraitCollection:banner.traitCollection];
+    objc_setAssociatedObject(banner, kBannerGroundKey, @[sig, out, @(tries), @(now)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return out;
+}
 static void CLDBannerFade(UIView *banner, UIImageView *pic) {
     CAGradientLayer *g = objc_getAssociatedObject(banner, kBannerFadeKey);
     if (!pic) { [g removeFromSuperlayer]; objc_setAssociatedObject(banner, kBannerFadeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
@@ -2473,7 +2529,11 @@ static void CLDBannerFade(UIView *banner, UIImageView *pic) {
         g.locations = @[@0, @0.55, @1];
         objc_setAssociatedObject(banner, kBannerFadeKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    UIColor *ground = [CLDProfileGround(banner) resolvedColorWithTraitCollection:banner.traitCollection];
+    // the fade itself is left out of the sample (it ends where the sample is taken, but its own colour must not count)
+    BOOL was = g.hidden;
+    g.hidden = YES;
+    UIColor *ground = CLDBannerGround(banner, pic);
+    g.hidden = was;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     g.colors = @[(id)[ground colorWithAlphaComponent:0].CGColor, (id)[ground colorWithAlphaComponent:0.62].CGColor, (id)ground.CGColor];
