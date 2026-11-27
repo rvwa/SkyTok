@@ -383,7 +383,7 @@ static NSInteger CLDBarDesign(void) {
         if (bd && F && [self.layer isKindOfClass:bd] && [F respondsToSelector:make]) {
             @try {
                 id blur = ((id (*)(id, SEL, id))objc_msgSend)(F, make, @"gaussianBlur");
-                id sat = ((id (*)(id, SEL, id))objc_msgSend)(F, make, @"colorSaturate");
+
                 // 2.1.13 (owner: «материал стекла как у эталон, 1 в 1»): its live glass blurs only lightly (≈3 dp), the
                 // colours as they are; the edge band bends what is under it (CLDBarRefraction).
                 // 2.1.37: under Apple's glass (iOS 26+) the blur is a frosted one, as Telegram's glass bar
@@ -392,10 +392,11 @@ static NSInteger CLDBarDesign(void) {
                 // quarter of it came out blocky)
                 [blur setValue:@2.3 forKey:@"inputRadius"];
                 [blur setValue:@YES forKey:@"inputNormalizeEdges"];
-                [sat setValue:@1.0 forKey:@"inputAmount"];
-                if (blur && sat) {
-                    self.layer.filters = @[sat, blur];
-                    @try { [self.layer setValue:@0.5 forKey:@"scale"]; } @catch (__unused NSException *e) {}
+                if (blur) {
+                    // 2.1.44: one pass (the saturation filter at 1.0 changed nothing and cost a pass), the backdrop taken
+                    // at a quarter of the screen's resolution, as the system's own materials do
+                    self.layer.filters = @[blur];
+                    @try { [self.layer setValue:@0.25 forKey:@"scale"]; } @catch (__unused NSException *e) {}
                     _live = YES;
                 }
             } @catch (__unused NSException *e) { _live = NO; }
@@ -559,7 +560,7 @@ static id CLDBarMesh(CGSize s);
 // of 0.035 caught along the rim, no tint, no blur). Layers cannot run a shader, but the render server can warp a layer
 // along a mesh: the same formula is worked out here for every point of a fine mesh over the lens (denser at the edges),
 // which tells it where each point's picture comes from. The mirror stays live (a video under the bar keeps playing).
-static Class gBarPortalCls;
+__attribute__((unused)) static Class gBarPortalCls;   // 2.1.38–2.1.43 (the lens mirrored the bar)
 typedef struct { CGFloat x, y, z; } CLDMeshPoint3D;
 typedef struct { CGPoint from; CLDMeshPoint3D to; } CLDMeshVertex;
 typedef struct { unsigned int indices[4]; float w[4]; } CLDMeshFace;
@@ -663,25 +664,25 @@ static id CLDBarMesh(CGSize s) {
 
 @interface CLDBarLens : UIView
 @property (nonatomic) CGFloat fade;   // the bar's own see-through (it fades out with TikTok's bar)
-- (void)showForBar:(UIView *)bar content:(UIView *)content page:(UIView *)page live:(BOOL)live tint:(UIColor *)tint
-              rect:(CGRect)r magnify:(CGFloat)m strength:(CGFloat)st;
+@property (nonatomic, readonly) UIView *twinHost;   // the bar's icons, laid out by the bar in its own coordinates
+- (void)placeOverBar:(UIView *)bar rect:(CGRect)r magnify:(CGFloat)m strength:(CGFloat)st;
 @end
-// The reference's bubble (LiveGlass.bubble) shows the BAR under it (its glass and its icons) a little larger, bent at its
-// rim, with a breath of light in the bevel; where there is no bar (above and below it) it is clear (3.5 % white).
-// 2.1.43 (owner's video of the reference; «капля то более прозрачная, то менее, иконки от её блюра очень сильно дёргаются»):
-// the lens used to mirror the whole bar, its live blur included. A blur inside a mirror blurs what lies under the MIRROR,
-// which is the bar itself with its icons: blurred icons inside the drop, moving against the real ones, and a see-through
-// that changed with whatever was under it. Now the lens is built of the same parts as the bar instead: the page (a live
-// mirror of it) blurred and tinted as the bar's glass, inside the bar's outline, and over it a mirror of the bar's
-// icons and resting drop only; all of it a little larger about the lens' middle and bent along the bubble's mesh.
+// 2.1.44 (owner, with the reference's video: «сделай каплю прям как на видео; она бешено меняет прозрачность и цвет, мигает;
+// картинка под ней теряет качество и трясётся; добавь очень незаметную бликовую обводку»). In the video the held drop is
+// clear glass over the bar: the bar's own glass shows through it unchanged, its icons and names come out larger in the
+// middle (about 1.15×) and bent hard at the rim, and a faint light line runs round it.
+// The lens is built so now: no live mirror of the page any more (a mirror of a playing video draws unreliably on iOS: the
+// drop flickered and changed its see-through; and the mirror, its blur and the bend were three passes off screen, which
+// cost the picture its sharpness). Under the lens the bar's own glass is left as it is; the bar's icons under it are cut
+// out (CLDM3TabBar), and the lens draws its own copy of them (the same pictures, names, colours, the «+» key), larger about
+// its middle and bent along the bubble's mesh. Only that copy goes off screen, and it is small.
 @implementation CLDBarLens {
-    UIView *_clip, *_veil, *_warp, *_glass, *_pageWrap, *_tint, *_pagePortal, *_glyphPortal;
-    CAShapeLayer *_glassMask, *_shineMask;
-    CAGradientLayer *_shine;
-    __weak UIView *_pageSrc, *_glyphSrc;
-    BOOL _meshTried, _mesh, _blurOn;
+    UIView *_clip, *_veil, *_warp;
+    UIView *_twin;
+    CAShapeLayer *_veilMask, *_shineMask, *_lineMask;
+    CAGradientLayer *_shine, *_line;
+    BOOL _meshTried, _mesh;
     CGSize _meshSize, _pathSize;
-    CGFloat _meshStrength;
 }
 - (instancetype)initWithFrame:(CGRect)f {
     if ((self = [super initWithFrame:f])) {
@@ -692,21 +693,20 @@ static id CLDBarMesh(CGSize s) {
         _clip.layer.cornerCurve = kCACornerCurveContinuous;
         _clip.userInteractionEnabled = NO;
         [self addSubview:_clip];
-        _veil = [UIView new];   // the bubble's own breath: max(alpha, 0.035) where nothing is under it
+        // above and below the bar the bubble holds nothing: a breath of white there (the reference: max(alpha, 0.035))
+        _veil = [UIView new];
         _veil.backgroundColor = [UIColor colorWithWhite:1 alpha:0.035];
+        _veilMask = [CAShapeLayer layer];
+        _veilMask.fillRule = kCAFillRuleEvenOdd;
+        _veil.layer.mask = _veilMask;
         [_clip addSubview:_veil];
         _warp = [UIView new];
         _warp.userInteractionEnabled = NO;
+        _warp.clipsToBounds = YES;
         [_clip addSubview:_warp];
-        _glass = [UIView new];
-        _glassMask = [CAShapeLayer layer];
-        _glass.layer.mask = _glassMask;
-        [_warp addSubview:_glass];
-        _pageWrap = [UIView new];
-        _pageWrap.clipsToBounds = YES;
-        [_glass addSubview:_pageWrap];
-        _tint = [UIView new];
-        [_glass addSubview:_tint];
+        _twin = [UIView new];
+        _twin.userInteractionEnabled = NO;
+        [_warp addSubview:_twin];
         // the light in the bevel: from nothing inside it to 0.035 at the edge
         _shine = [CAGradientLayer layer];
         _shine.type = kCAGradientLayerRadial;
@@ -716,74 +716,41 @@ static id CLDBarMesh(CGSize s) {
         _shineMask.fillRule = kCAFillRuleEvenOdd;
         _shine.mask = _shineMask;
         [_clip.layer addSublayer:_shine];
+        // the faint light line round it (the video): 0.75 pt, brighter where the light falls (top left) and leaves
+        _line = [CAGradientLayer layer];
+        _line.startPoint = CGPointMake(0, 0);
+        _line.endPoint = CGPointMake(1, 1);
+        _line.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.20].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.05].CGColor,
+                         (id)[UIColor colorWithWhite:1 alpha:0.14].CGColor];
+        _lineMask = [CAShapeLayer layer];
+        _lineMask.fillColor = UIColor.clearColor.CGColor;
+        _lineMask.strokeColor = UIColor.blackColor.CGColor;
+        _lineMask.lineWidth = 0.75;
+        _line.mask = _lineMask;
+        [self.layer addSublayer:_line];
     }
     return self;
 }
-- (UIView *)portalOf:(UIView *)src {
-    if (!gBarPortalCls) gBarPortalCls = NSClassFromString(@"_UIPortalView");
-    SEL init = NSSelectorFromString(@"initWithSourceView:");
-    if (!src || !gBarPortalCls || ![gBarPortalCls instancesRespondToSelector:init]) return nil;
-    UIView *p = nil;
-    @try {
-        p = ((id (*)(id, SEL, id))objc_msgSend)([gBarPortalCls alloc], init, src);
-        for (NSString *k in @[@"hidesSourceView", @"matchesPosition", @"matchesTransform", @"matchesAlpha"])
-            @try { [p setValue:@NO forKey:k]; } @catch (__unused NSException *e) {}
-        @try { [p setValue:@NO forKey:@"allowsHitTesting"]; } @catch (__unused NSException *e) {}
-    } @catch (__unused NSException *e) { p = nil; }
-    p.userInteractionEnabled = NO;
-    return p;
-}
-// A mirror of `src` (whose rect in the lens is `inLens`) drawn m times larger about the lens' middle `c`.
-static void CLDPlaceMagnified(UIView *portal, UIView *src, CGRect inLens, CGPoint c, CGFloat m) {
-    CGRect bnd = CGRectMake(0, 0, src.bounds.size.width, src.bounds.size.height);
-    CGPoint ctr = CGPointMake(c.x + m * (CGRectGetMidX(inLens) - c.x), c.y + m * (CGRectGetMidY(inLens) - c.y));
-    CGAffineTransform t = CGAffineTransformMakeScale(m, m);
-    if (!CGRectEqualToRect(portal.bounds, bnd)) portal.bounds = bnd;
-    if (!CGAffineTransformEqualToTransform(portal.transform, t)) portal.transform = t;
-    portal.center = ctr;
-}
-static id CLDLensBlur(void) {
-    Class F = NSClassFromString(@"CAFilter");
-    SEL make = NSSelectorFromString(@"filterWithType:");
-    if (![F respondsToSelector:make]) return nil;
-    id blur = nil;
-    @try {
-        blur = ((id (*)(id, SEL, id))objc_msgSend)(F, make, @"gaussianBlur");
-        [blur setValue:@2.3 forKey:@"inputRadius"];   // the bar's own blur (CLDLiveBlur)
-        [blur setValue:@YES forKey:@"inputNormalizeEdges"];
-    } @catch (__unused NSException *e) { blur = nil; }
-    return blur;
-}
-- (void)showForBar:(UIView *)bar content:(UIView *)content page:(UIView *)page live:(BOOL)live tint:(UIColor *)tint
-              rect:(CGRect)r magnify:(CGFloat)m strength:(CGFloat)st {
+- (UIView *)twinHost { return _twin; }
+static CGFloat CLDPixel(CGFloat v) { CGFloat s = UIScreen.mainScreen.scale; return round(v * s) / s; }
+- (void)placeOverBar:(UIView *)bar rect:(CGRect)r magnify:(CGFloat)m strength:(CGFloat)st {
     UIView *host = bar.superview;
     if (!host) return;
     // 2.1.15: added once and otherwise moved in place (taken out and put back, it made TikTok lay its bar out again)
     if (self.superview != host) { [self removeFromSuperview]; [host insertSubview:self aboveSubview:bar]; }
     else if ([host.subviews indexOfObject:self] < [host.subviews indexOfObject:bar]) [host insertSubview:self aboveSubview:bar];
-    if (_glyphSrc != content) {
-        [_glyphPortal removeFromSuperview];
-        _glyphPortal = [self portalOf:content];
-        if (_glyphPortal) [_warp addSubview:_glyphPortal];
-        _glyphSrc = content;
-    }
-    if (page && !page.window) page = nil;
-    if (_pageSrc != page) {
-        [_pagePortal removeFromSuperview];
-        _pagePortal = [self portalOf:page];
-        if (_pagePortal) [_pageWrap addSubview:_pagePortal];
-        _pageSrc = page;
-    }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    self.frame = [host convertRect:r fromView:bar];
+    CGRect f = [host convertRect:r fromView:bar];
+    f = CGRectMake(CLDPixel(f.origin.x), CLDPixel(f.origin.y), CLDPixel(f.size.width), CLDPixel(f.size.height));   // no shimmer
+    self.frame = f;
     CGRect b = self.bounds;
     CGFloat rad = b.size.height / 2, t = MAX(2, MIN(b.size.height / 5, 8));
     if (!CGSizeEqualToSize(_pathSize, b.size)) {   // only for a new size (it grows only while it is taken or let go)
         _pathSize = b.size;
         _clip.frame = b; _clip.layer.cornerRadius = rad;
-        for (UIView *v in @[_veil, _warp, _glass, _pageWrap, _tint]) v.frame = b;
-        _glassMask.frame = b;
+        _veil.frame = b; _veilMask.frame = b;
+        _warp.frame = b;
         UIBezierPath *ring = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:rad];
         [ring appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, t, t) cornerRadius:MAX(0, rad - t)]];
         _shine.frame = b;
@@ -791,34 +758,32 @@ static id CLDLensBlur(void) {
         CGFloat in = MAX(0, MIN(1, 1 - t / MAX(1, rad)));
         _shine.locations = @[@0, @(in), @1];
         _shine.colors = @[(id)UIColor.clearColor.CGColor, (id)UIColor.clearColor.CGColor, (id)[UIColor colorWithWhite:1 alpha:0.035].CGColor];
+        _line.frame = b; _lineMask.frame = b;
+        _lineMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 0.375, 0.375) cornerRadius:MAX(0, rad - 0.375)].CGPath;
     }
+    // the bar's icons, larger about the lens' middle: the copy lies in the bar's own coordinates
     CGPoint c = CGPointMake(b.size.width / 2, b.size.height / 2);
-    // the bar's glass: only inside the bar's own outline (larger, as all of the bar is in the bubble)
     CGRect bar0 = [bar convertRect:bar.bounds toView:self];
-    CGRect barM = CGRectMake(c.x + m * (bar0.origin.x - c.x), c.y + m * (bar0.origin.y - c.y), bar0.size.width * m, bar0.size.height * m);
-    _glassMask.path = [UIBezierPath bezierPathWithRoundedRect:barM cornerRadius:barM.size.height / 2].CGPath;
-    if (_pagePortal) CLDPlaceMagnified(_pagePortal, page, [page convertRect:page.bounds toView:self], c, m);
-    if (_glyphPortal) CLDPlaceMagnified(_glyphPortal, content, [content convertRect:content.bounds toView:self], c, m);
-    if (live != _blurOn || (live && !_pageWrap.layer.filters.count)) {
-        _blurOn = live;
-        id blur = live ? CLDLensBlur() : nil;
-        @try { _pageWrap.layer.filters = blur ? @[blur] : nil; } @catch (__unused NSException *e) {}
-    }
-    if (tint && ![_tint.backgroundColor isEqual:tint]) _tint.backgroundColor = tint;
-    // the bubble's mesh: worked out again only when the lens' size or how far it is held changes (not while it slides)
-    CGFloat sq = round(st * 50) / 50;
+    _twin.bounds = CGRectMake(0, 0, bar.bounds.size.width, bar.bounds.size.height);
+    _twin.transform = CGAffineTransformMakeScale(m, m);
+    _twin.center = CGPointMake(CLDPixel(c.x + m * (CGRectGetMidX(bar0) - c.x)), CLDPixel(c.y + m * (CGRectGetMidY(bar0) - c.y)));
+    UIBezierPath *outside = [UIBezierPath bezierPathWithRect:b];
+    [outside appendPath:[UIBezierPath bezierPathWithRoundedRect:bar0 cornerRadius:bar0.size.height / 2]];
+    _veilMask.path = outside.CGPath;
+    // the bubble's mesh: one for each size of the lens (the bend scales with it; worked out again only for a new size)
     BOOL light = CLDPerfMode();   // 2.1.40: in «Режим производительности» the lens only magnifies
     if (light && _mesh) { @try { [_warp.layer setValue:nil forKey:@"meshTransform"]; } @catch (__unused NSException *e) {} _mesh = NO; _meshTried = NO; }
-    if (!light && (!_meshTried || (_mesh && (fabs(_meshSize.width - b.size.width) > 0.5 || fabs(_meshSize.height - b.size.height) > 0.5 || fabs(_meshStrength - sq) > 0.001)))) {
-        id mesh = CLDBubbleMesh(b.size, sq);
+    CGSize held = CGSizeMake(round(b.size.width / 4) * 4, round(b.size.height / 4) * 4);   // steps of 4 pt: few meshes while it grows
+    if (!light && (!_meshTried || (_mesh && !CGSizeEqualToSize(_meshSize, held)))) {
+        id mesh = CLDBubbleMesh(held, 1);
         if (!_meshTried) CLDLog(@"lg lens: %@", mesh ? @"mesh (bubble)" : @"no mesh, magnified only");
         _meshTried = YES;
         _mesh = mesh != nil;
         if (mesh) @try { [_warp.layer setValue:mesh forKey:@"meshTransform"]; } @catch (__unused NSException *e) { _mesh = NO; }
-        _meshSize = b.size;
-        _meshStrength = sq;
+        _meshSize = held;
     }
     _shine.opacity = MIN(1, st * 3);
+    _line.opacity = MIN(1, st * 2);
     self.alpha = _fade;
     self.hidden = _fade < 0.01;
     [CATransaction commit];
@@ -859,8 +824,13 @@ static id CLDLensBlur(void) {
     BOOL _worth, _worthKnown;      // 2.1.41: something to see through the glass under the bar (the reference's live glass)
     NSInteger _worthMisses;        // 2.1.43: plain only after 6 looks in a row found nothing (3 s), as the reference
     NSTimer *_worthTimer;
-    UIView *_content;              // 2.1.43: the resting drop and the tabs, apart from the glass (the lens mirrors only these)
-    BOOL _mTravel;                 // 2.1.43: on its way to a newly opened tab, the drop rises into the lens and settles back
+    UIView *_content;              // 2.1.43: the resting drop and the tabs, apart from the glass
+    CAShapeLayer *_cut;            // 2.1.44: the tabs under the lens are cut out (the lens draws its own copy of them)
+    NSMutableArray<UIView *> *_twins;   // 2.1.44: that copy, one view per tab, in the lens
+    UIView *_twinPill;             // and of the resting drop
+    BOOL _tActive;                 // 2.1.44: a tap's trip: the drop rises into the lens, goes over, settles into the tab
+    CFTimeInterval _tStart;
+    CGFloat _tFrom, _tHold0;
 }
 
 - (instancetype)initWithFrame:(CGRect)f {
@@ -927,7 +897,9 @@ static id CLDLensBlur(void) {
             _selPill = [UIView new];
             _selPill.userInteractionEnabled = NO;
             _selPill.layer.cornerCurve = kCACornerCurveContinuous;
-            _edge = [[CLDBarEdge alloc] initWithFrame:CGRectZero];
+            // 2.1.44 (owner: «очень сильно оптимизируй всё стекло, оно очень лагает»): the bar's bent rim was a live mirror of
+            // the whole page (a playing video) bent on a mesh and drawn off screen on every frame: the heaviest thing on
+            // screen, for an 11 pt band. It is gone; the glass is the one light blur, its tint and its lit rim.
             _rim = [[CLDBarRim alloc] initWithFrame:CGRectZero];
         }
         // bottom to top: the bent band, the blur (of the page and the band), the tint, the rim, the resting drop, the tabs
@@ -965,6 +937,7 @@ static BOOL CLDHasPictureUnder(UIView *root, CGRect area, NSInteger budget) {
         if (v.hidden || v.alpha < 0.01) continue;
         CGRect f = [v convertRect:v.bounds toView:nil];
         BOOL meets = CGRectIntersectsRect(f, area);
+        if (!meets && i > 0) continue;   // 2.1.44: only what reaches the bar is looked into
         if (meets && f.size.width >= 40 && f.size.height >= 40) {
             if ([v.layer isKindOfClass:avl]) return YES;
             for (CALayer *l in v.layer.sublayers) if ([l isKindOfClass:avl]) return YES;
@@ -972,24 +945,24 @@ static BOOL CLDHasPictureUnder(UIView *root, CGRect area, NSInteger budget) {
             NSString *n = NSStringFromClass(v.class);
             if ([n containsString:@"Player"] || [n containsString:@"VideoView"] || [n containsString:@"RenderView"]) return YES;
         }
-        if (!meets && v.clipsToBounds) continue;   // nothing of it reaches the bar
         [q addObjectsFromArray:v.subviews];
     }
     return NO;
 }
 - (void)checkWorth {
     if (CLDBarDesign() != 1 || !self.window || self.hidden || self.alpha < 0.01) return;
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     UIView *page = CLDTabController(self.tabBar).selectedViewController.view;
     CGRect area = CGRectInset([self convertRect:self.bounds toView:nil], -8, -8);
     BOOL worth = YES;
     if (page.window) {
         NSInteger role = _selected >= 0 && _selected < (NSInteger)_items.count ? CLDTabRole(_items[_selected].label.text) : -1;
-        worth = role == 0 || role == 1 || CLDHasPictureUnder(page, area, 3000);   // the feeds are video
+        worth = role == 0 || role == 1 || CLDHasPictureUnder(page, area, 700);   // the feeds are video
     }
     // the reference: live once is live until it has been plain six looks in a row (one look that missed the video used to
     // drop the glass to a tint and back: the see-through flickered)
     if (worth) _worthMisses = 0;
-    else if (++_worthMisses < 6 && _worthKnown) return;
+    else if (++_worthMisses < 3 && _worthKnown) return;   // 3 looks a second apart: the reference's 3 s
     if (worth == _worth && _worthKnown) return;
     _worth = worth; _worthKnown = YES;
     [self applyMaterial];
@@ -1011,8 +984,8 @@ static BOOL CLDHasPictureUnder(UIView *root, CGRect area, NSInteger budget) {
     _worthTimer = nil;
     if (!self.window || CLDBarDesign() != 1) return;
     __weak typeof(self) ws = self;
-    _worthTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) { [ws worthTick:t]; }];
-    _worthTimer.tolerance = 0.15;
+    _worthTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) { [ws worthTick:t]; }];
+    _worthTimer.tolerance = 0.3;
 }
 
 // Looks that follow the items' (unchanged) frames: the glass, the drop, Nothing's corners.
@@ -1035,8 +1008,8 @@ static BOOL CLDHasPictureUnder(UIView *root, CGRect area, NSInteger budget) {
     if (!sel) return;
     // a drop resting elsewhere slides to the open tab (also when TikTok switched the tab itself)
     if (!isnan(_mx) && fabs(_mx - CGRectGetMidX(sel.frame)) > 0.5 && self.window && !self.hidden) {
-        if (!_mHeld && fabs(_mx - CGRectGetMidX(sel.frame)) > [self slotWidth] * 0.5) _mTravel = YES;
-        [self kickDrop];
+        if (!_mHeld && !_tActive && fabs(_mx - CGRectGetMidX(sel.frame)) > [self slotWidth] * 0.5) [self startTrip];
+        else [self kickDrop];
         return;
     }
     _mx = CGRectGetMidX(sel.frame);
@@ -1075,7 +1048,7 @@ static BOOL CLDHasPictureUnder(UIView *root, CGRect area, NSInteger budget) {
 // to a newly opened tab softly (90 ms); it grows into the lens and back in 70 ms.
 static const double kDropFollow = 0.040, kDropSlide = 0.090, kDropGrow = 0.070;
 static const CGFloat kLensWider = 12, kLensTaller = 16;
-static const CGFloat kLensMagnify = 0.06;
+static const CGFloat kLensMagnify = 0.15;   // 2.1.44: what the reference's video shows (about 1.15× in the middle)
 
 - (CGFloat)slotWidth {
     NSUInteger n = 0;
@@ -1100,17 +1073,114 @@ static const CGFloat kLensMagnify = 0.06;
 }
 // The lens over the bar (CLDBarLens), only while the drop is held or still shrinking back.
 - (void)placeLens {
-    if (CLDBarDesign() != 1 || isnan(_mx) || !self.window || !self.superview || ![self selectedItem] || _mHold < 0.01) { _barLens.hidden = YES; return; }
+    if (CLDBarDesign() != 1 || isnan(_mx) || !self.window || !self.superview || ![self selectedItem] || _mHold < 0.01) {
+        _barLens.hidden = YES;
+        [self cutLens:CGRectNull];
+        return;
+    }
     if (!_barLens) _barLens = [[CLDBarLens alloc] initWithFrame:CGRectZero];
     CGRect r = CGRectInset([self restRectAt:_mx], -kLensWider * _mHold, -kLensTaller * _mHold);
     for (UIView *up = self.superview; up && up != self.window; up = up.superview) {   // it rises above the bar
         if (up.clipsToBounds) up.clipsToBounds = NO;
         if (up == self.tabBar) break;
     }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     _barLens.fade = self.hidden ? 0 : self.alpha;
-    BOOL live = !_worthKnown || _worth;
-    [_barLens showForBar:self content:_content page:CLDTabController(self.tabBar).selectedViewController.view live:live
-                    tint:_liveTint.backgroundColor rect:r magnify:1 + kLensMagnify * _mHold strength:_mHold];
+    [self syncTwin];
+    [_barLens placeOverBar:self rect:r magnify:1 + kLensMagnify * _mHold strength:_mHold];
+    [self cutLens:_barLens.hidden ? CGRectNull : r];
+    [CATransaction commit];
+}
+// The tabs (and the resting drop) under the lens are cut out of the bar: the lens shows its own copy, larger.
+- (void)cutLens:(CGRect)r {
+    if (CGRectIsNull(r)) { if (_content.layer.mask) _content.layer.mask = nil; return; }
+    if (!_cut) { _cut = [CAShapeLayer layer]; _cut.fillRule = kCAFillRuleEvenOdd; }
+    _cut.frame = _content.bounds;
+    UIBezierPath *path = [UIBezierPath bezierPathWithRect:CGRectInset(_content.bounds, -200, -200)];
+    [path appendPath:[UIBezierPath bezierPathWithRoundedRect:r cornerRadius:r.size.height / 2]];
+    _cut.path = path.CGPath;
+    if (_content.layer.mask != _cut) _content.layer.mask = _cut;
+}
+// The lens' copy of the tabs: the same pictures, names, colours, badges and «+» key, in the bar's own coordinates.
+static void CLDCopyLabel(UILabel *to, UILabel *from) {
+    if (!from) { to.hidden = YES; return; }
+    if (!CGRectEqualToRect(to.frame, from.frame)) to.frame = from.frame;
+    if (to.text != from.text && ![to.text isEqualToString:from.text]) to.text = from.text;
+    if (![to.font isEqual:from.font]) to.font = from.font;
+    if (![to.textColor isEqual:from.textColor]) to.textColor = from.textColor;
+    if (to.backgroundColor != from.backgroundColor && ![to.backgroundColor isEqual:from.backgroundColor]) to.backgroundColor = from.backgroundColor;
+    to.textAlignment = from.textAlignment;
+    to.adjustsFontSizeToFitWidth = from.adjustsFontSizeToFitWidth;
+    to.minimumScaleFactor = from.minimumScaleFactor;
+    to.layer.cornerRadius = from.layer.cornerRadius;
+    to.clipsToBounds = from.clipsToBounds;
+    to.alpha = from.alpha;
+    to.hidden = from.hidden;
+}
+- (void)syncTwin {
+    UIView *host = _barLens.twinHost;
+    if (!host) return;
+    if (!_twins) _twins = [NSMutableArray array];
+    if (!_twinPill) { _twinPill = [UIView new]; _twinPill.layer.cornerCurve = kCACornerCurveContinuous; }
+    if (_twinPill.superview != host) [host insertSubview:_twinPill atIndex:0];
+    _twinPill.frame = _selPill.frame;
+    _twinPill.layer.cornerRadius = _selPill.layer.cornerRadius;
+    _twinPill.backgroundColor = _selPill.backgroundColor;
+    _twinPill.alpha = _selPill.alpha;
+    _twinPill.hidden = _selPill.hidden;
+    while (_twins.count < _items.count) {
+        UIView *tw = [UIView new];
+        tw.userInteractionEnabled = NO;
+        UIView *pill = [UIView new];
+        pill.layer.cornerCurve = kCACornerCurveContinuous;
+        UIImageView *icon = [UIImageView new];
+        UILabel *label = [UILabel new], *badge = [UILabel new];
+        for (UIView *v in @[pill, icon, label, badge]) [tw addSubview:v];
+        [host addSubview:tw];
+        [_twins addObject:tw];
+    }
+    while (_twins.count > _items.count) { [_twins.lastObject removeFromSuperview]; [_twins removeLastObject]; }
+    for (NSUInteger i = 0; i < _items.count; i++) {
+        CLDM3Item *it = _items[i];
+        UIView *tw = _twins[i];
+        if (tw.superview != host) [host addSubview:tw];
+        tw.hidden = it.hidden;
+        if (it.hidden) continue;
+        tw.bounds = it.bounds; tw.center = it.center; tw.transform = it.transform; tw.alpha = it.alpha;
+        UIView *pill = tw.subviews[0];
+        UIImageView *icon = (UIImageView *)tw.subviews[1];
+        UILabel *label = (UILabel *)tw.subviews[2], *badge = (UILabel *)tw.subviews[3];
+        // the «+» key and its accent edge
+        pill.frame = it.pill.frame;
+        pill.backgroundColor = it.pill.backgroundColor;
+        pill.layer.cornerRadius = it.pill.layer.cornerRadius;
+        pill.alpha = it.pill.alpha;
+        pill.hidden = it.pill.hidden;
+        CALayer *edge = nil, *myEdge = pill.layer.sublayers.firstObject;
+        for (CALayer *l in it.pill.layer.sublayers) if ([l.name isEqualToString:@"cld.plusEdge"]) edge = l;
+        if (edge) {
+            if (!myEdge) { myEdge = [CALayer layer]; [pill.layer insertSublayer:myEdge atIndex:0]; }
+            myEdge.frame = edge.frame; myEdge.cornerRadius = edge.cornerRadius; myEdge.backgroundColor = edge.backgroundColor;
+            myEdge.zPosition = edge.zPosition; myEdge.hidden = NO;
+        } else myEdge.hidden = YES;
+        // the icon (the profile's picture in its shape)
+        if (!CGRectEqualToRect(icon.frame, it.icon.frame)) icon.frame = it.icon.frame;
+        if (icon.image != it.icon.image) icon.image = it.icon.image;
+        if (![icon.tintColor isEqual:it.icon.tintColor]) icon.tintColor = it.icon.tintColor;
+        icon.contentMode = it.icon.contentMode;
+        icon.alpha = it.icon.alpha;
+        icon.hidden = it.icon.hidden;
+        CAShapeLayer *shape = [it.icon.layer.mask isKindOfClass:CAShapeLayer.class] ? (CAShapeLayer *)it.icon.layer.mask : nil;
+        if (shape) {
+            CAShapeLayer *mine = [icon.layer.mask isKindOfClass:CAShapeLayer.class] ? (CAShapeLayer *)icon.layer.mask : nil;
+            if (!mine) { mine = [CAShapeLayer layer]; icon.layer.mask = mine; }
+            mine.frame = shape.frame;
+            if (mine.path != shape.path) mine.path = shape.path;
+        } else if (icon.layer.mask) icon.layer.mask = nil;
+        CLDCopyLabel(label, it.label);
+        CLDCopyLabel(badge, it.badge);
+    }
 }
 - (UIView *)lensView { return _barLens; }
 - (void)setHidden:(BOOL)hidden {
@@ -1128,7 +1198,12 @@ static const CGFloat kLensMagnify = 0.06;
 }
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (!self.window) { _barLens.hidden = YES; [_dropLink invalidate]; _dropLink = nil; } else [self placeLens];
+    if (!self.window) {
+        // off screen mid-trip or mid-hold: it comes back resting, never as a lens left hanging
+        _barLens.hidden = YES; [_dropLink invalidate]; _dropLink = nil;
+        _mHeld = NO; _tActive = NO; _mHold = 0;
+        [self cutLens:CGRectNull];
+    } else [self placeLens];
     [self didMoveToWindowForWorth];
 }
 // The tab under the drop is lit; the colour follows the drop as it slides (the reference's «lift»).
@@ -1153,6 +1228,14 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
     return [UIColor colorWithRed:r1 + (r2 - r1) * t green:g1 + (g2 - g1) * t blue:b1 + (b2 - b1) * t alpha:a1 + (a2 - a1) * t];
 }
 
+- (void)startTrip {
+    if (CLDBarDesign() != 1 || isnan(_mx) || _mHeld || !self.window) return;
+    _tActive = YES;
+    _tStart = CACurrentMediaTime();
+    _tFrom = _mx;
+    _tHold0 = _mHold;
+    [self kickDrop];
+}
 - (void)kickDrop {
     if (CLDBarDesign() != 1 || !self.window) return;
     if (!_dropLink) {
@@ -1168,7 +1251,8 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
     _dropLink = nil;
     _mHeld = NO;
     _mHold = 0;
-    if (CLDBarDesign() != 1) _barLens.hidden = YES;
+    _tActive = NO;
+    if (CLDBarDesign() != 1) { _barLens.hidden = YES; [self cutLens:CGRectNull]; }
     [self styleLayout];
 }
 
@@ -1185,14 +1269,31 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
     if (isnan(_mx)) _mx = goal;
     if (isnan(goal)) { [self endDrop]; return; }
     _mx += (goal - _mx) * (1 - exp(-dt / (_mHeld ? kDropFollow : kDropSlide)));
-    // 2.1.43 (owner: «капля должна появляться, когда с одной вкладки на другую переходишь: появляется, переходит на выбранную
-    // вкладку и в неё переходит»): on its way to a newly opened tab the drop rises into the lens, and settles back into the
-    // resting drop as it arrives.
-    BOOL travelling = _mTravel && !_mHeld && fabs(goal - _mx) > [self slotWidth] * 0.15;
-    CGFloat want = _mHeld || travelling ? 1 : 0;
+    // 2.1.44 (owner: «так и не сделано, что капля показывается, когда тапом между вкладками переключаешься»): a tap's trip
+    // runs on the clock, not on easing toward the goal (that was over in a moment, and TikTok, busy opening the tab, ate
+    // most of its frames): the drop rises into the lens where it was (0.14 s), goes over to the new tab (0.3–0.5 s, eased in
+    // and out) and settles into its resting drop there (0.18 s).
+    if (_tActive && !_mHeld) {
+        double e = now - _tStart;
+        const double lead = 0.06, grow = 0.14, fall = 0.18;
+        CGFloat slots = MAX(1, fabs(goal - _tFrom) / MAX(1, [self slotWidth]));
+        double T = 0.26 + 0.06 * MIN(4, slots);
+        double pr = MIN(1, MAX(0, (e - lead) / T));
+        double ease = pr < 0.5 ? 4 * pr * pr * pr : 1 - pow(-2 * pr + 2, 3) / 2;
+        _mx = _tFrom + (goal - _tFrom) * ease;
+        if (e < lead + T) _mHold = _tHold0 + (1 - _tHold0) * (1 - pow(1 - MIN(1, e / grow), 3));
+        else { double q = MIN(1, (e - lead - T) / fall); _mHold = 1 - (q < 0.5 ? 2 * q * q : 1 - pow(-2 * q + 2, 2) / 2); }
+        BOOL done = e >= lead + T + fall;
+        if (done) { _tActive = NO; _mx = goal; _mHold = 0; }
+        [self placeRestDrop];
+        [self paintGlyphs];
+        if (done) { [_dropLink invalidate]; _dropLink = nil; }
+        return;
+    }
+    CGFloat want = _mHeld ? 1 : 0;
     _mHold += (want - _mHold) * (1 - exp(-dt / kDropGrow));
     BOOL moving = fabs(goal - _mx) > 0.5 || fabs(want - _mHold) > 0.01;
-    if (!moving) { _mx = goal; _mHold = want; _mTravel = NO; }
+    if (!moving) { _mx = goal; _mHold = want; }
     [self placeRestDrop];   // and the lens over it
     [self paintGlyphs];
     if (!moving && !_mHeld) { [_dropLink invalidate]; _dropLink = nil; }
@@ -1207,6 +1308,7 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
         case UIGestureRecognizerStateBegan:
             _mFrom = [self selectedItem];   // only the open tab's drop is held
             if (!_mFrom) return;
+            _tActive = NO;
             _mHeld = YES; _mMoved = NO;
             _mDragX = _mDownX = p.x;
             [self kickDrop];
@@ -1550,7 +1652,9 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         UIFont *tf = design == 1 ? [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium] : [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
         if (![it.label.font isEqual:tf]) it.label.font = tf;
         it.label.textAlignment = design == 1 ? NSTextAlignmentCenter : NSTextAlignmentNatural;
-        BOOL glyphShadow = design == 1 && !_glassLight;   // dark glass: legible over bright video
+        // 2.1.44: no shadows on the glass bar's glyphs (the reference has none; each shadow was drawn off screen again with
+        // every change of the glyph's colour while the drop moved)
+        BOOL glyphShadow = NO;
         it.label.layer.shadowOpacity = glyphShadow ? 0.35 : 0;
         it.label.layer.shadowRadius = 3;
         it.label.layer.shadowOffset = CGSizeZero;
@@ -1623,8 +1727,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         // Liquid Glass: the tabs keep their places; the drop slides over to the open tab (the reference: 90 ms easing).
         [self layoutItems];
         [self showSelection];
-        if (!_mHeld && !_fromDrop) _mTravel = YES;
-        [self kickDrop];
+        if (!_mHeld && !_fromDrop) [self startTrip]; else [self kickDrop];
         [self checkWorth];
         return;
     }
