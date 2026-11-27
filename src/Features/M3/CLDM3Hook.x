@@ -829,6 +829,7 @@ static CGFloat CLDPixel(CGFloat v) { CGFloat s = UIScreen.mainScreen.scale; retu
     NSMutableArray<UIView *> *_twins;   // 2.1.44: that copy, one view per tab, in the lens
     UIView *_twinPill;             // and of the resting drop
     BOOL _tActive;                 // 2.1.44: a tap's trip: the drop rises into the lens, goes over, settles into the tab
+    CFTimeInterval _pickedAt;      // 2.1.45: when a tab was tapped (TikTok's report of the old one is not believed just then)
     CFTimeInterval _tStart;
     CGFloat _tFrom, _tHold0;
 }
@@ -1399,6 +1400,7 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
     [[UISelectionFeedbackGenerator new] selectionChanged];
     if (!it.plus && idx != NSNotFound && idx != _selected && _selected >= 0) {
         NSInteger old = _selected;
+        _pickedAt = CACurrentMediaTime();
         _selected = idx;   // gLastSelected stays: a bar TikTok re-creates now still animates old → new
         NSArray<UIView *> *btns = self.tabBar ? CLDTabButtons(self.tabBar) : nil;
         if (btns.count == _items.count) [self fill:btns];
@@ -1455,6 +1457,14 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
             NSArray<UIView *> *now = CLDTabButtons(s.tabBar);
             NSInteger cur = [s selectionIn:now];
             if (cur < 0 || cur == s->_selected) return;
+            // 2.1.45 (owner: «при переключении вкладок на стеклянном таббаре на секунду пропадает иконка выбранной вкладки»):
+            // right after a tap TikTok still reports the tab it is leaving; the bar went back to it and over again (the open
+            // tab's icon blinked, the drop made a second trip). Its report is believed again 0.8 s after the tap.
+            if (CACurrentMediaTime() - s->_pickedAt < 0.8) {
+                __weak CLDM3TabBar *again = s;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.85 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [again sync:YES]; });
+                return;
+            }
             NSInteger old = s->_selected;
             s->_selected = cur;
             gLastSelected = cur;

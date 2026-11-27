@@ -92,6 +92,15 @@ async function verifySignature(keyB64, nonce, method, path, sigB64) {
 const MAX_ADMIN_KEYS = 3;
 
 async function identify(request, env) {
+  // 2.1.43 (owner 27.11: «убери токены беты, теперь она автоматически выдаётся всем, у кого есть саппорт»): on the VPS,
+  // server.mjs puts the role of a Sky Patcher session here (it removes any such header a client sent).
+  if (env.ACCOUNT_ROLES) {
+    const err = request.headers.get("x-skytok-account-error");
+    if (err) return { error: err, status: 403 };
+    const role = request.headers.get("x-skytok-account-role");
+    if (role === "admin") return { role: "admin", account: true };
+    if (role === "tester") return { role: "tester", account: true, rec: { name: request.headers.get("x-skytok-account-name") || "tester" } };
+  }
   const token = normalize((request.headers.get("authorization") || "").replace(/^Bearer\s+/i, ""));
   const device = (request.headers.get("x-skytok-device") || "").toUpperCase();
   const keyB64 = request.headers.get("x-skytok-key") || "";
@@ -128,6 +137,8 @@ async function identify(request, env) {
     if (keys.length) return { error: "need_signature", status: 401 };
     return { role: "admin" };
   }
+  // Tester tokens are switched off with the account roles: only the owner's own token still opens the channel.
+  if (env.ACCOUNT_ROLES) return { error: "tokens_off", status: 403 };
   const key = `tokens/${hash}`;
   const rec = await env.RELEASES.get(key, "json");
   if (!rec) return { error: "bad_token", status: 401 };
@@ -200,7 +211,8 @@ export async function beta(request, env, url, sub) {
   if (tk && (request.method === "GET" || request.method === "HEAD")) {
     const rec = await env.RELEASES.get(`tokens/${tk[1]}`, "json");
     const owner = env.ADMIN_TOKEN_SHA256 && tk[1] === env.ADMIN_TOKEN_SHA256.trim().toLowerCase();
-    const alive = owner || (rec && !rec.revoked);
+    // 2.1.43: with tokens off, a beta build made with a tester token stops working (it gets 410 «revoked»).
+    const alive = owner || (!env.ACCOUNT_ROLES && rec && !rec.revoked);
     return json(alive ? { ok: true } : { revoked: true }, alive ? 200 : 410);
   }
   const who = await identify(request, env);
@@ -245,6 +257,7 @@ export async function beta(request, env, url, sub) {
     tokens.sort((a, b) => (b.created || "").localeCompare(a.created || ""));
     return json({ tokens });
   }
+  if (sub === "admin/tokens" && method === "POST" && env.ACCOUNT_ROLES) return json({ error: "tokens_off" }, 410);
   if (sub === "admin/tokens" && method === "POST") {
     const body = await request.json().catch(() => ({}));
     const name = String(body.name || "").trim().slice(0, 60);

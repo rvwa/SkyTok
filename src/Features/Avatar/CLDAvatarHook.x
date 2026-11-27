@@ -1264,6 +1264,15 @@ static BOOL CLDPicShaped(UIView *pic) {
 
 // Where the glow lives: the first ancestor clearly bigger than the picture (outside every same-size wrapper and its
 // shape mask), preferring one that does not clip; `block` is the child of it that holds the picture.
+// 2.1.45 (owner's photo of the inbox's story row: «рамки обрезаются, сделай, чтобы они просто налезали друг на друга»):
+// a list's cell (and its content) clipped the rays at its own edges, where the next cell begins. Such a cell is no longer a
+// limit for the glow: it stops clipping, and the glows of neighbours simply lie over each other.
+static BOOL CLDIsListCell(UIView *v) {
+    if ([v isKindOfClass:UICollectionViewCell.class] || [v isKindOfClass:UITableViewCell.class]) return YES;
+    UIView *up = v.superview;
+    return ([up isKindOfClass:UICollectionViewCell.class] && ((UICollectionViewCell *)up).contentView == v)
+        || ([up isKindOfClass:UITableViewCell.class] && ((UITableViewCell *)up).contentView == v);
+}
 static UIView *CLDAngelHost(UIView *pic, UIView **blockOut) {
     CGFloat D = pic.bounds.size.width;
     UIView *block = pic, *host = pic.superview, *firstBig = nil, *firstBlock = nil;
@@ -1271,6 +1280,10 @@ static UIView *CLDAngelHost(UIView *pic, UIView **blockOut) {
         if ([host isKindOfClass:UIWindow.class]) break;
         BOOL big = host.bounds.size.width >= D * 1.08 && host.bounds.size.height >= D * 1.08;
         if (!big) continue;
+        if (CLDClips(host) && !host.layer.mask && CLDIsListCell(host) && host.bounds.size.width < D * 3) {
+            CLDSetUnclip(host, YES);   // a cell of a row of avatars: the rays may leave it
+            continue;
+        }
         if (!firstBig) { firstBig = host; firstBlock = block; }
         if (!CLDClips(host) || [host isKindOfClass:UIScrollView.class]) { *blockOut = block; return host; }
         if (host.bounds.size.width > D * 4) break;   // past the avatar's block: a clipping card / cell is the limit

@@ -92,7 +92,7 @@ static NSString * const kDeleted   = @"_deleted";            // local tombstone:
         d.bid = bid; d.title = title; d.desc = desc; d.symbol = sym; d.c1 = c1; d.c2 = c2;
         return d;
     };
-    NSString *bug = [UIImage systemImageNamed:@"ladybug.fill"] ? @"ladybug.fill" : @"ant.fill";   // iOS 16+
+    NSString *bug = @"cld:net";   // 2.1.45 (owner): a butterfly net, drawn (CLDBadgeView.m)
     NSString *cake = [UIImage systemImageNamed:@"birthday.cake.fill"] ? @"birthday.cake.fill" : @"gift.fill";
     return @{
         @"owner"     : mk(@"owner",     @"Owner",      CLDL(@"Создатель skytok."),                          @"crown.fill",  0xFFD65A, 0xF0932B),

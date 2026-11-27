@@ -85,11 +85,9 @@ const badgesWorker = (await import(process.env.BADGES_WORKER || "../badges-worke
 const ACCOUNTS = new DiskKV(path.join(DATA, "accounts"));
 const accountsEnv = { ACCOUNTS, BADGES, WRITE_TOKENS: process.env.WRITE_TOKENS || "" };
 const accounts = await import(process.env.ACCOUNTS_MODULE || "./accounts.mjs");
-const { issueToken, tokenAlive } = await import(process.env.RELEASES_BETA || "../releases-worker/beta.js");
-const accountsHooks = {
-  issueToken: (name) => issueToken(releasesEnv, name),
-  tokenAlive: (hash) => tokenAlive(releasesEnv, hash),
-};
+const accountsHooks = {};
+// 2.1.43: the beta channel goes by the account (supporter / developer / owner, verified), not by tester tokens.
+releasesEnv.ACCOUNT_ROLES = true;
 setInterval(() => accounts.sweep(accountsEnv).catch((e) => console.error("accounts sweep:", e)), 5 * 60 * 1000).unref();
 
 const isBadgesPath = (p) =>
@@ -312,6 +310,17 @@ const server = http.createServer(async (req, res) => {
       if (write || response.status >= 500) audit({ ip, m: req.method, p: p.replace(/[a-z0-9]{16}$/, "…"), s: response.status, ua: String(req.headers["user-agent"] || "").slice(0, 80) });
       await sendResponse(res, response, req.method);
       return;
+    }
+    // 2.1.43: /beta/* with a Sky Patcher session — the role comes from accounts.mjs (badges + verification), never from
+    // the client: any x-skytok-account-* header it sent is dropped first.
+    if (p.startsWith("/beta/")) {
+      for (const h of Object.keys(req.headers)) if (h.startsWith("x-skytok-account-")) delete req.headers[h];
+      const sess = req.headers["x-skytok-session"];
+      if (sess) {
+        const who = await accounts.betaIdentity(String(sess), accountsEnv);
+        if (who.error) req.headers["x-skytok-account-error"] = who.error;
+        else { req.headers["x-skytok-account-role"] = who.role; req.headers["x-skytok-account-name"] = who.name; req.headers["x-skytok-account-uid"] = who.uid; }
+      }
     }
     const request = await toRequest(req, isBadgesPath(p) ? 1024 * 1024 : 8 * 1024 * 1024);
     const waits = [];

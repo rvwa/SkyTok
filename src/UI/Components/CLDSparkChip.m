@@ -28,6 +28,10 @@
         _glyph.image = [UIImage systemImageNamed:symbol ?: @"circle"];
         [self addSubview:_glyph];
         [self applyTheme];
+        // 2.1.45 (owner: «формы Material 3 в меню мода часто не под цвет акцента»): the shape took the accent once, when its
+        // row was made; a new accent (or the adaptive interface's live one) left it in the old colour. It follows now.
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applyTheme) name:@"CLDSettingsDidChangeNotification" object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applyTheme) name:@"CLDAdaptiveDidChangeNotification" object:nil];
     }
     return self;
 }
@@ -60,6 +64,10 @@
     [self setNeedsLayout];
 }
 
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) [self applyTheme];   // a row kept from before shows the accent of now
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
     CLDDesign d = CLDTheme.shared.design;

@@ -11,15 +11,17 @@
 //   4. patcher  POST /account/login/claim   {code, secret}                  → {session, user} (202 {pending} until 3)
 //   The secret never leaves the patcher, so whoever sees the code in a URL cannot take the session.
 // Session: Authorization: Bearer <session> (only sha256 stored).
-//   GET  /account/me                    {user, owner, betaPending}
+//   GET  /account/me                    {user, owner, beta: "admin"|"tester"|null, verified}
 //   POST /account/settings              {hideTg}
 //   POST /account/logout
 //   POST /account/tg/start              → {url} https://t.me/<bot>?start=link_<code>
 //   DELETE /account/tg                  unlink Telegram
-//   POST /account/beta/claim            → {token} once: a beta token the owner gave this account through the bot
 // Mod (no session, like me.json):
 //   POST /account/refresh               {uid, handle, nick, avatar?}  updates an existing account's profile
 //   POST /account/tg/visibility         {uid, hidden}                 «скрыть кнопку Telegram» from the mod's settings
+//   POST /account/beta-check            {uid} + x-skytok-verify       a beta build asks whether its account has the beta
+// Beta (2.1.43): login/confirm also takes "verify" (the mod's verification token); the session keeps its hash. The beta
+// channel (/beta/*) takes the session in X-Skytok-Session: server.mjs asks betaIdentity() and passes the role on.
 // Public:
 //   GET  /products.json                 catalog with ratings
 //   GET  /reviews/<product>.json        {summary:{avg,count,dist}, items:[…]}
@@ -31,7 +33,6 @@
 // Telegram bot (localhost + a badge server WRITE_TOKEN):
 //   GET  /account/bot/tglink/<code>     {uid, handle, nick}
 //   POST /account/bot/tglink/<code>     {tg_id, tg_username, tg_name}     links (one Telegram ↔ one account)
-//   POST /account/bot/beta              {tg_username | tg_id, by}         a tester token for that account; 404 not_linked
 //   POST /account/bot/unlink            {tg_username | tg_id}
 import fsp from "node:fs/promises";
 
@@ -161,6 +162,48 @@ function styleFor(uid, docs) {
   return { nick, badges: badges.map(({ at, ...b }) => b) };
 }
 
+// ---- beta access (2.1.43, owner 27.11: «бета автоматически выдаётся всем, у кого есть саппорт … также у бейджей
+// разработчик/овнер … каждый заход проверяет»). The badges come from badges.json (only admins with a write token change
+// it); a developer badge counts only as the owner's grant, like in the mod; the owner is the file's "_owner" uid.
+function roleFor(uid, docs) {
+  const owner = String(docs.badges._owner || "");
+  if (uid && uid === owner) return "admin";
+  const e = docs.badges[uid];
+  const list = e && Array.isArray(e.badges) ? e.badges.map(String) : [];
+  const grants = (e && e.grants) || {};
+  if ((list.includes("developer") || list.includes("beta")) && String(grants.developer?.by || grants.beta?.by || "") === owner) return "tester";
+  if (list.includes("supporter")) return "tester";
+  return null;
+}
+
+// sha256 of the account's verification token when the badge server knows it (vt:<uid>), else null.
+async function verifyHash(env, uid, token) {
+  const t = String(token || "").trim();
+  if (!/^[0-9a-f]{64}$/.test(t) || !UID_RE.test(uid)) return null;
+  const h = await sha256(t);
+  return (await verifyKnown(env, uid, h)) ? h : null;
+}
+async function verifyKnown(env, uid, h) {
+  if (!h) return false;
+  let vt = null;
+  try { vt = JSON.parse((await env.BADGES.get("vt:" + uid)) || "null"); } catch { vt = null; }
+  return !!(vt && Array.isArray(vt.tokens) && vt.tokens.some((x) => x && x.h === h));
+}
+
+// Who may use the beta channel with this session: {role, uid, name} or {error}. server.mjs asks this for /beta/*.
+export async function betaIdentity(sessionToken, env) {
+  const t = String(sessionToken || "").trim();
+  if (!/^[A-Za-z0-9_-]{32,80}$/.test(t)) return { error: "login_required" };
+  const rec = await env.ACCOUNTS.get(`sessions/${await sha256(t)}`, "json");
+  const u = rec ? await getUser(env, rec.uid) : null;
+  if (!u) return { error: "login_required" };
+  if (!(await verifyKnown(env, u.uid, rec.vh))) return { error: "verify_required" };
+  badgeCache.at = 0;   // the badge list as it is now: a badge taken away closes the beta at once
+  const role = roleFor(u.uid, await badgeDocs(env));
+  if (!role) return { error: "no_support" };
+  return { role, uid: u.uid, name: "@" + u.handle };
+}
+
 // ---- storage helpers -----------------------------------------------------------------------------------------------
 const userKey = (uid) => `users/${uid}`;
 async function getUser(env, uid) { return UID_RE.test(uid) ? env.ACCOUNTS.get(userKey(uid), "json") : null; }
@@ -173,7 +216,7 @@ async function session(request, env) {
   const s = await env.ACCOUNTS.get(`sessions/${await sha256(t)}`, "json");
   if (!s) return null;
   const user = await getUser(env, s.uid);
-  return user ? { user, key: `sessions/${await sha256(t)}` } : null;
+  return user ? { user, rec: s, key: `sessions/${await sha256(t)}` } : null;
 }
 
 function publicUser(u, docs) {
@@ -273,7 +316,7 @@ export async function sweep(env) {
 export const isAccountsPath = (p) =>
   p === "/products.json" || p === "/tg.json" || p.startsWith("/account/") || p.startsWith("/reviews/") || /^\/u\/\d{1,30}\.json$/.test(p);
 
-export async function handle(request, env, { local, issueToken, tokenAlive }) {
+export async function handle(request, env, { local }) {
   const url = new URL(request.url);
   const p = url.pathname;
   const m = request.method;
@@ -374,6 +417,11 @@ export async function handle(request, env, { local, issueToken, tokenAlive }) {
       if (!u) return json({ error: "bad_profile" }, 400);
       await putUser(env, u);
       rec.uid = u.uid;
+      // 2.1.43 (owner 27.11: «не дай возможность подделать саппорта»): the uid alone proves nothing, so the session gets
+      // the beta only when the mod also shows the account's verification token (badge server, verify.js: a code left
+      // as a comment by the account itself). Its hash rides with the session and is checked on every beta request.
+      const vh = await verifyHash(env, u.uid, b.verify);
+      if (vh) rec.vh = vh;
       await env.ACCOUNTS.put(`login/${c}`, JSON.stringify(rec));
       return json({ ok: true });
     });
@@ -392,9 +440,10 @@ export async function handle(request, env, { local, issueToken, tokenAlive }) {
       const u = await getUser(env, rec.uid);
       if (!u) return json({ error: "expired" }, 410);
       const t = code(40).replace(/[^a-z0-9]/g, "");
-      await env.ACCOUNTS.put(`sessions/${await sha256(t)}`, JSON.stringify({ uid: u.uid, at: new Date().toISOString() }));
+      await env.ACCOUNTS.put(`sessions/${await sha256(t)}`, JSON.stringify({ uid: u.uid, at: new Date().toISOString(), vh: rec.vh || null }));
       const docs = await badgeDocs(env);
-      return json({ session: t, user: privateUser(u, docs), owner: String(docs.badges._owner || "") === u.uid });
+      return json({ session: t, user: privateUser(u, docs), owner: String(docs.badges._owner || "") === u.uid,
+                    beta: rec.vh ? roleFor(u.uid, docs) : null, verified: !!rec.vh });
     });
   }
   if (sub === "login/cancel" && m === "POST") {
@@ -406,6 +455,18 @@ export async function handle(request, env, { local, issueToken, tokenAlive }) {
       if (rec && !rec.uid) { rec.cancel = true; await env.ACCOUNTS.put(`login/${c}`, JSON.stringify(rec)); }
       return json({ ok: true });
     });
+  }
+
+  // ---- the mod's check in a beta build (2.1.43, owner: «если просто ипа кинут тому, у кого нету саппорта, ничего не
+  // заработает»): the account logged in on that phone, proved by its verification token, must have the beta now.
+  if (sub === "beta-check" && m === "POST") {
+    const b = await body();
+    const uid = String(b.uid || "").replace(/\D/g, "");
+    const h = await verifyHash(env, uid, request.headers.get("x-skytok-verify"));
+    if (!h) return json({ error: "verify_required" }, 401);
+    badgeCache.at = 0;
+    const role = roleFor(uid, await badgeDocs(env));
+    return role ? json({ ok: true, role }) : json({ error: "no_support" }, 403);
   }
 
   // ---- from the mod, no session ----
@@ -464,22 +525,6 @@ export async function handle(request, env, { local, issueToken, tokenAlive }) {
         return json({ ok: true, uid: u.uid, handle: u.handle });
       });
     }
-    if (sub === "bot/beta" && m === "POST") {
-      const b = await body();
-      return serialized(async () => {
-        const uid = await uidByTg(env, b);
-        const u = uid ? await getUser(env, uid) : null;
-        if (!u || !u.tg) return json({ error: "not_linked" }, 404);
-        if (u.beta && u.beta.hash && await tokenAlive(u.beta.hash)) {
-          if (u.beta.pending) return json({ ok: true, already: "pending", uid: u.uid, handle: u.handle, tg_id: u.tg.id });
-          return json({ ok: true, already: "active", uid: u.uid, handle: u.handle, tg_id: u.tg.id });
-        }
-        const t = await issueToken(`@${u.handle} (tg @${u.tg.username || u.tg.id})`);
-        u.beta = { hash: t.hash, id: t.id, pending: t.token, at: new Date().toISOString(), by: clean(b.by, 40) || null };
-        await putUser(env, u);
-        return json({ ok: true, uid: u.uid, handle: u.handle, tg_id: u.tg.id, token_id: t.id });
-      });
-    }
     if (sub === "bot/unlink" && m === "POST") {
       const b = await body();
       return serialized(async () => {
@@ -500,7 +545,9 @@ export async function handle(request, env, { local, issueToken, tokenAlive }) {
   const u = s.user;
   if (sub === "me" && m === "GET") {
     const docs = await badgeDocs(env);
-    return json({ user: privateUser(u, docs), owner: String(docs.badges._owner || "") === u.uid, betaPending: !!(u.beta && u.beta.pending) });
+    const verified = await verifyKnown(env, u.uid, s.rec.vh);
+    return json({ user: privateUser(u, docs), owner: String(docs.badges._owner || "") === u.uid,
+                  beta: verified ? roleFor(u.uid, docs) : null, verified });
   }
   if (sub === "logout" && m === "POST") { await env.ACCOUNTS.delete(s.key); return json({ ok: true }); }
   if (sub === "settings" && m === "POST") {
@@ -523,17 +570,6 @@ export async function handle(request, env, { local, issueToken, tokenAlive }) {
       await unlinkTg(env, cur);
       await putUser(env, cur);
       return json({ ok: true });
-    });
-  }
-  if (sub === "beta/claim" && m === "POST") {
-    return serialized(async () => {
-      const cur = await getUser(env, u.uid);
-      if (!cur.beta || !cur.beta.pending) return json({ error: "none" }, 404);
-      const token = cur.beta.pending;
-      delete cur.beta.pending;
-      cur.beta.claimed = new Date().toISOString();
-      await putUser(env, cur);
-      return json({ token });
     });
   }
   return json({ error: "not_found" }, 404);

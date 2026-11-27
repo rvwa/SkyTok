@@ -739,7 +739,10 @@ static const NSInteger kTilePicTag = 0x71E1, kTileNameTag = 0x71E2;
         _tile = tile;
         self.showsHorizontalScrollIndicator = NO;
         self.alwaysBounceHorizontal = YES;
-        self.clipsToBounds = NO;
+        // 2.1.45 (owner: «в превью акцентов, иконок и т. д., когда листаешь, они выходят за окно, где находятся»): the row
+        // keeps its tiles inside itself while they scroll; 2 pt of room at its ends so a chosen tile's ring is whole
+        self.clipsToBounds = YES;
+        self.contentInset = UIEdgeInsetsMake(0, 2, 0, 2);
         _tiles = [NSMutableArray array];
         NSUInteger n = MAX(images.count, labels.count);
         for (NSUInteger i = 0; i < n; i++) {

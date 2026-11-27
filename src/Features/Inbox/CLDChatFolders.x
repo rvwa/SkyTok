@@ -56,16 +56,32 @@ static NSArray<NSString *> *CLDMembers(NSString *fid) {
     return [m isKindOfClass:NSArray.class] ? m : @[];
 }
 
-// A chat's key: the other person's id (a one-to-one chat), else the conversation's id (a group).
-static NSString *CLDChatKey(id model) {
+// A chat's keys: the other person's id (a one-to-one chat), and the conversation's id. 2.1.45 (owner: «люди просто не
+// добавляются в папки»): the chat a long press hands over and the chat the list shows may be different objects, one with
+// the person's id and the other with only the conversation's; a chat added under one key was not found under the other.
+// Every key a chat has is known now, and a folder holds the chat if it holds any of them.
+static NSArray<NSString *> *CLDChatKeys(id model) {
+    NSMutableArray *out = [NSMutableArray array];
     id p = CLDSafeKV(model, @"peerID");
-    if ([p isKindOfClass:NSString.class] && [p length]) return p;
-    id conv = CLDSafeKV(model, @"conversation");
-    for (NSString *k in @[@"conversationID", @"conversationId", @"identifier"]) {
-        id c = CLDSafeKV(conv, k);
-        if ([c isKindOfClass:NSString.class] && [c length]) return [@"c:" stringByAppendingString:c];
+    if (![p isKindOfClass:NSString.class] || ![p length]) {
+        id u = CLDSafeKV(model, @"peerUser");
+        for (NSString *k in @[@"userID", @"uid"]) { id v = CLDSafeKV(u, k); if ([v isKindOfClass:NSString.class] && [v length]) { p = v; break; } }
     }
-    return nil;
+    if ([p isKindOfClass:NSString.class] && [p length]) [out addObject:p];
+    for (id conv in @[CLDSafeKV(model, @"conversation") ?: NSNull.null, model ?: NSNull.null]) {
+        if (conv == NSNull.null) continue;
+        for (NSString *k in @[@"conversationID", @"conversationId", @"identifier"]) {
+            id c = CLDSafeKV(conv, k);
+            if ([c isKindOfClass:NSString.class] && [c length]) { NSString *ck = [@"c:" stringByAppendingString:c]; if (![out containsObject:ck]) [out addObject:ck]; break; }
+        }
+    }
+    return out;
+}
+static NSString *CLDChatKey(id model) { return CLDChatKeys(model).firstObject; }
+static BOOL CLDFolderHolds(NSString *fid, NSArray<NSString *> *keys) {
+    NSArray *m = CLDMembers(fid);
+    for (NSString *k in keys) if ([m containsObject:k]) return YES;
+    return NO;
 }
 static void CLDNoteChat(id model, NSString *key) {
     if (!key) return;
@@ -111,9 +127,9 @@ static void CLDRefreshInbox(void) {
     CGSize r = %orig;
     @try {
         gDMSection = self;
-        NSString *key = CLDChatKey(model);
-        CLDNoteChat(model, key);
-        if (gOpenFolder && (!key || ![CLDMembers(gOpenFolder) containsObject:key])) r.height = 0.01;   // not in the open folder
+        NSArray<NSString *> *keys = CLDChatKeys(model);
+        CLDNoteChat(model, keys.firstObject);
+        if (gOpenFolder && !CLDFolderHolds(gOpenFolder, keys)) r.height = 0.01;   // not in the open folder
     } @catch (__unused NSException *e) {}
     return r;
 }
@@ -363,6 +379,18 @@ static void CLDLayoutChips(UIView *bar) {
             else if (!plainLook.fg || (NSInteger)i != odd) { plainLook.bg = box.backgroundColor; plainLook.fg = t.textColor; }
         }
     }
+    // 2.1.45 (owner: «если переходишь в папку, вкладка, в которой ты был, до сих пор горит»): TikTok draws its chosen chip
+    // from the cell's own «selected» state too, past the colours below. While a folder is open that cell is not selected
+    // (only its look: the list's selection stays, the folder filters TikTok's own list); it is selected again on leaving.
+    {
+        NSArray<NSIndexPath *> *picked = cv.indexPathsForSelectedItems ?: @[];
+        for (UICollectionViewCell *cell in theirs) {
+            NSIndexPath *ip = [cv indexPathForCell:cell];
+            BOOL listChose = ip && [picked containsObject:ip];
+            if (gOpenFolder && cell.isSelected) cell.selected = NO;
+            else if (!gOpenFolder && listChose && !cell.isSelected) cell.selected = YES;
+        }
+    }
     // TikTok's chosen chip, dressed down while a folder is open (its own colours back when it is not)
     for (UICollectionViewCell *cell in theirs) {
         UILabel *t = nil; UIView *box = CLDChipBox(cell, &t);
@@ -457,6 +485,15 @@ static void CLDLayoutChips(UIView *bar) {
 - (void)layoutSubviews {
     %orig;
     @try { CLDLayoutChips((UIView *)self); } @catch (__unused NSException *e) {}
+}
+%end
+%end
+
+%group BarTab
+%hook DMInboxFilterTabCell
+// TikTok selects its chip again on its own (a reload of the row): not while a folder is open
+- (void)setSelected:(BOOL)selected {
+    %orig(selected && gOpenFolder ? NO : selected);
 }
 %end
 %end
@@ -585,8 +622,10 @@ static void CLDComposeAll(NSString *fid, UIView *from) {
 // makes the chat's menu of its own Swift entries (a kind of entry + a handler), which cannot be made for a new kind, and
 // shows them in a TUXMenu. A TUXMenu takes plain entries too (a title, a picture, a handler): the pressed chat is kept
 // here for a moment, and the next TUXMenu that opens gets «Добавить в папку» at its end.
-static NSString *gMenuKey, *gMenuName;
+static NSString *gMenuKey, *gMenuName, *gMenuHandle;
 static CFTimeInterval gMenuAt;
+BOOL CLDChatIsLocked(NSString *handle);      // CLDPrivacy.x (2.1.45)
+void CLDToggleChatLock(NSString *handle);
 static const void *kTUXFolderKey = &kTUXFolderKey;
 static void CLDAddFolderToTUX(UIViewController *menu, BOOL reload) {
     if (!gMenuKey || CACurrentMediaTime() - gMenuAt > 2.5 || objc_getAssociatedObject(menu, kTUXFolderKey)) return;
@@ -594,15 +633,31 @@ static void CLDAddFolderToTUX(UIViewController *menu, BOOL reload) {
     SEL add = NSSelectorFromString(@"addAction:"), setTitle = NSSelectorFromString(@"setTitle:");
     SEL setHandler = NSSelectorFromString(@"setHandler:"), setLeft = NSSelectorFromString(@"setLeftImage:");
     if (!ac || ![menu respondsToSelector:add] || ![ac instancesRespondToSelector:setTitle] || ![ac instancesRespondToSelector:setHandler]) return;
-    NSString *key = gMenuKey, *name = gMenuName;
-    gMenuKey = nil;
+    NSString *key = gMenuKey, *name = gMenuName, *handle = gMenuHandle;
+    gMenuKey = nil; gMenuHandle = nil;
     id a = [ac new];
     ((void (*)(id, SEL, id))objc_msgSend)(a, setTitle, CLDL(@"Добавить в папку"));
     if ([a respondsToSelector:setLeft])
         ((void (*)(id, SEL, id))objc_msgSend)(a, setLeft, [[UIImage systemImageNamed:@"folder.badge.plus"] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]);
-    void (^tap)(id) = ^(__unused id x) { dispatch_async(dispatch_get_main_queue(), ^{ CLDFolderPick(key, name); }); };
+    // 2.1.45: the choice opens once TikTok's menu has gone (opened while it went, it could be lost with it)
+    void (^tap)(id) = ^(__unused id x) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDFolderPick(key, name); });
+    };
     ((void (*)(id, SEL, id))objc_msgSend)(a, setHandler, [tap copy]);
     ((void (*)(id, SEL, id))objc_msgSend)(menu, add, a);
+    // 2.1.45 (owner: «пароль для чатов задаётся по зажатию, как и добавление в папки»): the chat's password, on or off
+    if (handle.length) {
+        BOOL locked = CLDChatIsLocked(handle);
+        id lk = [ac new];
+        ((void (*)(id, SEL, id))objc_msgSend)(lk, setTitle, locked ? CLDL(@"Убрать пароль с чата") : CLDL(@"Пароль на чат"));
+        if ([lk respondsToSelector:setLeft])
+            ((void (*)(id, SEL, id))objc_msgSend)(lk, setLeft, [[UIImage systemImageNamed:locked ? @"lock.open" : @"lock"] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]);
+        void (^lockTap)(id) = ^(__unused id x) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDToggleChatLock(handle); });
+        };
+        ((void (*)(id, SEL, id))objc_msgSend)(lk, setHandler, [lockTap copy]);
+        ((void (*)(id, SEL, id))objc_msgSend)(menu, add, lk);
+    }
     objc_setAssociatedObject(menu, kTUXFolderKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     SEL rel = NSSelectorFromString(@"reload");
     if (reload && [menu respondsToSelector:rel]) ((void (*)(id, SEL))objc_msgSend)(menu, rel);
@@ -618,7 +673,12 @@ static void CLDAddFolderToTUX(UIViewController *menu, BOOL reload) {
         if (![orig isKindOfClass:NSArray.class] || ![(NSArray *)orig count] || !key) return orig;
         id u = CLDSafeKV(chat, @"peerUser");
         NSString *name = [CLDSafeKV(u, @"nickname") description] ?: gChats[key][@"name"];
-        gMenuKey = key; gMenuName = name; gMenuAt = CACurrentMediaTime();
+        NSString *handle = nil;
+        for (NSString *k in @[@"uniqueID", @"customID", @"uniqueId"]) {
+            id h = CLDSafeKV(u, k);
+            if ([h isKindOfClass:NSString.class] && [h length]) { handle = [(NSString *)h lowercaseString]; break; }
+        }
+        gMenuKey = key; gMenuName = name; gMenuHandle = handle; gMenuAt = CACurrentMediaTime();
         id mine = CLDFolderMenuEntry([(NSArray *)orig firstObject], key, name);
         if (mine) {   // 2.1.20: the fourth row, as in the reference (the end of a long menu was out of sight)
             gMenuKey = nil;
@@ -664,6 +724,8 @@ static void CLDAddFolderToTUX(UIViewController *menu, BOOL reload) {
         if (tux && [tux isSubclassOfClass:UIViewController.class]) %init(FolderTUX, TUXMenu = tux);
     }
     %init(Bar, DMInboxFilterBarCell = bar);
+    Class tabCell = NSClassFromString(@"_TtC17TikTokIMImplSwift20DMInboxFilterTabCell");
+    if (tabCell) %init(BarTab, DMInboxFilterTabCell = tabCell);
     if (class_getInstanceMethod(bar, @selector(collectionView:didSelectItemAtIndexPath:))) %init(BarSelect, DMInboxFilterBarCell = bar);
     CLDLog(@"chat folders: on");
 }

@@ -2690,8 +2690,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             [self valueRow:@"slider.horizontal.3" title:CLDL(@"Что скрыть") value:[self ghostSummary] tap:^{ [ws pickGhostKinds]; }],
         ]],
         [self valueRow:@"lock.fill" title:CLDL(@"Пароль на TikTok") value:lockSet ? CLDL(@"включён") : CLDL(@"нет") tap:^{ [ws editAppLock]; }],
-        [self valueRow:@"lock.bubble" title:CLDL(@"Чаты под паролем") value:[self handlesSummary:@"privacy.lockedChats"]
-                   tap:^{ [ws editHandles:@"privacy.lockedChats" title:CLDL(@"@юзернеймы чатов через пробел")]; }],
+        // 2.1.45 (owner): a chat's password is set from its long-press menu in «Входящие», no longer here
         [self toggleRow:@"hand.raised.fill" title:CLDL(@"Защита данных") subtitle:CLDL(@"TikTok не видит контакты, геопозицию и список приложений") key:@"privacy.protect"],
         [self toggleRow:@"trash.slash" title:CLDL(@"Отменённые сообщения") subtitle:CLDL(@"отменённые собеседником остаются в чате, полупрозрачные") key:@"feature.keepDeleted"],
     ]];

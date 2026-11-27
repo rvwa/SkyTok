@@ -184,17 +184,14 @@ static UIView *CLDAmbientHost(UIView *pv) {
     return nil;
 }
 
-// The screen (view controller) a view belongs to, and the one shown on top of everything in its window.
-static UIViewController *CLDOwnerVC(UIView *v) {
-    for (UIResponder *r = v; r; r = r.nextResponder) if ([r isKindOfClass:UIViewController.class]) return (UIViewController *)r;
-    return nil;
-}
+// The screen shown on top of everything in a window.
 static UIViewController *CLDTopVCOf(UIWindow *w) {
     UIViewController *top = w.rootViewController;
     while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) top = top.presentedViewController;
     return top;
 }
 
+static const void *kHostRectKey = &kHostRectKey;   // on the host: where it was at the last look
 static CFTimeInterval gWhyAt;
 static void CLDAmbientWhy(NSString *why) {   // once a minute: why a playing video got no glow (for the developer report)
     CFTimeInterval now = CACurrentMediaTime();
@@ -215,13 +212,16 @@ static id CLDRestingEngine(UIView **viewOut, UIView **hostOut) {
         // on the screen shown on top (a sheet or a page presented over it hides it)
         UIViewController *top = CLDTopVCOf(host.window);
         if (top.view && ![host isDescendantOfView:top.view]) { why = [@"covered by " stringByAppendingString:NSStringFromClass(top.class)]; continue; }
-        // and in the middle of the picture nothing of another screen (a panel added over the page)
-        CGRect r = [pv convertRect:pv.bounds toView:nil];
-        UIView *hit = [host.window hitTest:CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r)) withEvent:nil];
-        UIViewController *mine = CLDOwnerVC(host), *theirs = hit ? CLDOwnerVC(hit) : nil;
-        BOOL same = !hit || [hit isDescendantOfView:host] || [host isDescendantOfView:hit] || theirs == mine
-                 || (mine.view && [hit isDescendantOfView:mine.view]) || (theirs.view && [host isDescendantOfView:theirs.view]);
-        if (!same) { why = [@"covered in the middle by " stringByAppendingString:NSStringFromClass(hit.class)]; continue; }
+        // 2.1.45 (owner: «когда ставишь видео на ×2, эмбиент пропадает»): the probe in the middle of the picture hit the
+        // speed's own label there and the video was taken for covered. A screen shown on top is the only cover now.
+        // (owner's video 1: black boxes flew about while a video opened from search zoomed in and out): a video whose block
+        // is moving (TikTok's zoom from a grid, a swipe back) gets no glow; only a block resting where it was 0.5 s ago.
+        CGRect where = [host convertRect:host.bounds toView:nil];
+        BOOL moving = host.layer.animationKeys.count > 0;
+        for (UIView *up = host.superview; up && !moving; up = up.superview) if (up.layer.animationKeys.count) moving = YES;
+        NSValue *last = objc_getAssociatedObject(host, kHostRectKey);
+        objc_setAssociatedObject(host, kHostRectKey, [NSValue valueWithCGRect:where], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (moving || !last || !CGRectEqualToRect(last.CGRectValue, where)) { why = @"the video is moving"; continue; }
         *viewOut = pv;
         *hostOut = host;
         return e;

@@ -25,6 +25,11 @@
 // READS_PER_MIN times a minute for everyone together.
 
 const AWEME = "7712247526111317270";            // the author's video the code goes under (the owner's link)
+// 2.1.45 (owner 27.11): the code may go under any of these videos of his (the mod posts it under one of them at random);
+// any other video of his is still taken, after a look at its page
+const VIDEOS = ["7712247526111317270", "7711112281345543446", "7710678832746974486", "7709641738192751894",
+  "7708852990991453462", "7708323326476782870", "7707294608442526998", "7706118036377341206",
+  "7704749705783168278", "7704718717166325014", "7704361408892472598", "7703566683591462166"];
 const LINK = "https://vm.tiktok.com/ZN8HeL5M2/";
 const AUTHOR_ID = "7555802330240336918";        // @nebeesny: any of this account's videos will do
 const AUTHOR_NAME = "nebeesny";
@@ -83,7 +88,7 @@ async function tiktok(url, kind) {
 // Whether a video is the author's (read off its own page). The owner's link is known; others are asked once.
 const authorOf = new Map();
 async function isAuthorsVideo(aweme) {
-  if (aweme === AWEME) return true;
+  if (aweme === AWEME || VIDEOS.includes(aweme)) return true;
   if (authorOf.has(aweme)) return authorOf.get(aweme) === AUTHOR_ID;
   if (!aReadToSpare()) throw Object.assign(new Error("busy"), { busy: true });
   const html = await tiktok(`https://www.tiktok.com/@${AUTHOR_NAME}/video/${aweme}`, "text");
@@ -158,7 +163,7 @@ async function ask(request, env, uid) {
     asks.splice(ASKERS);
   }
   await env.BADGES.put("vf:" + uid, JSON.stringify({ asks }));
-  return json({ code: mine.code, holder: mine.holder, until: mine.made + CODE_LIVES, aweme: AWEME, link: LINK, author: AUTHOR_NAME });
+  return json({ code: mine.code, holder: mine.holder, until: mine.made + CODE_LIVES, aweme: AWEME, link: LINK, author: AUTHOR_NAME, videos: VIDEOS });
 }
 
 async function check(request, env, uid) {
@@ -207,7 +212,7 @@ export async function handleVerify(request, env, path, isAdmin) {
   if (path === "/verify.json") {
     if (request.method === "GET") {
       const s = await settings(env);
-      return json({ enforce: !!s.enforce, aweme: AWEME, link: LINK, author: AUTHOR_NAME });
+      return json({ enforce: !!s.enforce, aweme: AWEME, link: LINK, author: AUTHOR_NAME, videos: VIDEOS });
     }
     if (request.method === "PUT") {
       if (!isAdmin(request)) return json({ error: "bad token" }, 401);

@@ -71,6 +71,16 @@ static BOOL CLDIsFeed(UIScrollView *sv) {
         }
         // never the comments, a profile grid or a horizontal pager inside a video
         if ([cn containsString:@"Comment"] || [cn containsString:@"Profile"] || [cn containsString:@"Live"]) feed = NO;
+        // 2.1.45 (owner's video 2: «при анимации «Стопка» видео багается», a photo post with a tall screenshot): a post's own
+        // vertical scroller (a long picture paged inside its page) was taken for the feed, and its slices were stacked.
+        // The feed is never inside another vertical, screen-tall scroller (the feed itself); a horizontal pager around
+        // it (TikTok's «Подписки / Рекомендации») is fine.
+        CGFloat screenH = UIScreen.mainScreen.bounds.size.height;
+        for (UIView *up = sv.superview; up && feed; up = up.superview) {
+            if (![up isKindOfClass:UIScrollView.class]) continue;
+            UIScrollView *o = (UIScrollView *)up;
+            if (o.bounds.size.height >= screenH * 0.6 && o.contentSize.height > o.bounds.size.height * 1.5) feed = NO;
+        }
     }
     objc_setAssociatedObject(sv, kFeedKey, @(feed), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return feed;

@@ -60,7 +60,46 @@ static UIImage *CLDDrawnGlyph(NSString *name, CGFloat pointSize) {
         CGContextRef cx = rc.CGContext;
         CGFloat c = S / 2;
         [UIColor.blackColor setFill];
-        if ([name isEqualToString:@"cld:helper"]) {
+        if ([name isEqualToString:@"cld:net"]) {
+            // 2.1.45 (owner: «иконку баг-хантера переделай в сачок для ловли бабочек»): a handle from the lower left up to a
+            // hoop, and the net hanging from the hoop with its mesh
+            [UIColor.blackColor setStroke];
+            CGFloat lw = MAX(1.2, S * 0.085);
+            CGPoint hc = CGPointMake(S * 0.62, S * 0.36);
+            CGFloat hr = S * 0.25;
+            UIBezierPath *handle = [UIBezierPath bezierPath];
+            [handle moveToPoint:CGPointMake(S * 0.12, S * 0.88)];
+            [handle addLineToPoint:CGPointMake(hc.x - hr * 0.74, hc.y + hr * 0.74)];
+            handle.lineWidth = lw * 1.2;
+            handle.lineCapStyle = kCGLineCapRound;
+            [handle stroke];
+            UIBezierPath *hoop = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(hc.x - hr, hc.y - hr, hr * 2, hr * 2)];
+            hoop.lineWidth = lw;
+            [hoop stroke];
+            // the net: from the hoop's two sides down to a rounded tip below it
+            CGPoint a = CGPointMake(hc.x - hr * 0.95, hc.y + hr * 0.30), b = CGPointMake(hc.x + hr * 0.95, hc.y + hr * 0.30);
+            CGPoint tip = CGPointMake(hc.x + hr * 0.30, S * 0.92);
+            UIBezierPath *bag = [UIBezierPath bezierPath];
+            [bag moveToPoint:a];
+            [bag addQuadCurveToPoint:tip controlPoint:CGPointMake(hc.x - hr * 0.55, S * 0.86)];
+            [bag addQuadCurveToPoint:b controlPoint:CGPointMake(hc.x + hr * 1.15, S * 0.80)];
+            bag.lineWidth = lw * 0.8;
+            bag.lineJoinStyle = kCGLineJoinRound;
+            [bag stroke];
+            CGContextSaveGState(cx);
+            [bag addClip];
+            UIBezierPath *mesh = [UIBezierPath bezierPath];
+            for (int i = 1; i <= 2; i++) {   // two strings down the net and one across it
+                CGFloat f = i / 3.0;
+                [mesh moveToPoint:CGPointMake(a.x + (b.x - a.x) * f, a.y)];
+                [mesh addQuadCurveToPoint:tip controlPoint:CGPointMake(a.x + (b.x - a.x) * f + hr * 0.1, (a.y + tip.y) / 2)];
+            }
+            [mesh moveToPoint:CGPointMake(a.x, (a.y + tip.y) / 2)];
+            [mesh addLineToPoint:CGPointMake(b.x + hr * 0.2, (a.y + tip.y) / 2 - hr * 0.05)];
+            mesh.lineWidth = lw * 0.5;
+            [mesh stroke];
+            CGContextRestoreGState(cx);
+        } else if ([name isEqualToString:@"cld:helper"]) {
             // Gear: radius swings between an outer and inner value with 8 rounded teeth.
             UIBezierPath *gear = [UIBezierPath bezierPath];
             const int N = 160;
@@ -172,7 +211,7 @@ UIImage *CLDBadgeSymbol(CLDBadgeDef *def, CGFloat pointSize) {
     NSString *name = def.symbol ?: @"seal.fill";
     // 2.1.32 (owner: «верни иконки бейджей до того, как ты их менял, когда на овнере была корона просто»): the badges'
     // own symbols again, as up to 2.1.22 — no clouds (CLDCloudGlyph is kept below, unused).
-    if ([name isEqualToString:@"cld:helper"] || [name isEqualToString:@"cld:custom"]) return CLDDrawnGlyph(name, pointSize);
+    if ([name isEqualToString:@"cld:helper"] || [name isEqualToString:@"cld:custom"] || [name isEqualToString:@"cld:net"]) return CLDDrawnGlyph(name, pointSize);
     if ([name isEqualToString:@"cld:tester"]) {
         static UIImage *tester;
         static dispatch_once_t once;
