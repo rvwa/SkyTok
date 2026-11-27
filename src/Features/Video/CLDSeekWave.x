@@ -6,6 +6,7 @@
 // view, so it shows whenever the seek bar does — TikTok's thumb only appeared while scrubbing.
 // The wave moves by a repeating layer animation (no per-frame redraw: the feed keeps up to
 // four of these bars alive). On while the accent tint is on (feature.accentTint).
+#import "CLDRate.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import "CLDSettings.h"
@@ -70,6 +71,7 @@ static const CGFloat kLambda = 34;   // wave length, pt (stretched, photo 1)
     flow.duration = 1.7;   // one wavelength; scaled with kLambda so the glide speed stays gentle
     flow.repeatCount = HUGE_VALF;
     flow.removedOnCompletion = NO;   // survives the cell going off screen and back
+    CLDCapRate(flow, 60);
     [_wave addAnimation:flow forKey:@"cld.flow"];
     UIBezierPath *r = [UIBezierPath bezierPath];
     [r moveToPoint:CGPointMake(0, mid)];

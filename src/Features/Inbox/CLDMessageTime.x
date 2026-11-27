@@ -11,6 +11,7 @@
 #import <objc/runtime.h>
 #import "CLDSettings.h"
 #import "CLDSafeKV.h"
+#import "CLDLogger.h"
 
 static const CGFloat kTimeLine = 20;
 static const void *kTimeKey = &kTimeKey;
@@ -147,19 +148,41 @@ static BOOL CLDSentByMe(id msg, UIView *cell, CGRect bubble) {
         UIView *bv = CLDMainBubble(me);
         CGRect bubble = bv ? [bv convertRect:bv.bounds toView:me] : CLDBubbleIn(me, l);
         if (CGRectIsNull(bubble)) bubble = CLDContentIn(me, l);
-        // the foot of the message: its bubble and whatever TikTok hangs under it, all inside the row's own (old) height
+        // the foot of the message: its bubble and everything TikTok hangs under it.
+        // 2.1.47 (owner: «надпись прочитано её перекрывает, возьми прям всё из маргиТ, положение»): «Прочитано» is
+        // TikTok's under-cell view (laid out below the bubble's own under-views), which was not looked at, so the time
+        // went over it. The reference puts the time in the room it adds BELOW all of the row's content: here the lowest
+        // visible thing under the bubble (the named under-views, then any other piece of the row) is the foot.
         CGFloat foot = CGRectIsNull(bubble) ? H - kTimeLine : CGRectGetMaxY(bubble);
-        for (NSString *k in @[@"underBubbleView", @"emojiReplyView", @"bigAImojiReactionView"]) {
+        for (NSString *k in @[@"underBubbleView", @"emojiReplyView", @"bigAImojiReactionView", @"underCellView"]) {
             UIView *u = CLDSafeKV(me, k);
             if (![u isKindOfClass:UIView.class] || u.hidden || u.alpha < 0.05 || ![u isDescendantOfView:me] || u.bounds.size.height < 1) continue;
             CGRect f = [u convertRect:u.bounds toView:me];
-            if (CGRectGetMinY(f) >= foot - 4 && CGRectGetMaxY(f) <= H - kTimeLine + 2) foot = MAX(foot, CGRectGetMaxY(f));
+            if (CGRectGetMinY(f) >= foot - 4) foot = MAX(foot, CGRectGetMaxY(f));
+        }
+        if (!CGRectIsNull(bubble)) {
+            NSMutableArray<UIView *> *level = [NSMutableArray arrayWithArray:me.subviews];
+            for (int d = 0; d < 3 && level.count; d++) {
+                NSMutableArray *next = [NSMutableArray array];
+                for (UIView *v in level) {
+                    if (v == l || v.hidden || v.alpha < 0.05) continue;
+                    CGRect f = [v convertRect:v.bounds toView:me];
+                    if (f.size.height >= H - kTimeLine - 1) { [next addObjectsFromArray:v.subviews]; continue; }   // a row-tall box
+                    if (f.size.height < 6 || f.size.width < 6) continue;
+                    if (CGRectGetMinY(f) >= CGRectGetMaxY(bubble) - 2 && CGRectGetMaxY(f) <= H - 1) foot = MAX(foot, CGRectGetMaxY(f));
+                }
+                level = next;
+            }
+        }
+        if (foot > H - kTimeLine + 2) {
+            static int told;
+            if (told++ < 3) CLDLog(@"message time: the row's content reaches %.0f of %.0f, the time goes at the foot", foot, H);
         }
         CGSize ts = [l sizeThatFits:CGSizeMake(200, kTimeLine)];
         BOOL mine = CLDSentByMe(msg, me, bubble);
         CGFloat x = CGRectIsNull(bubble) ? (mine ? W - 16 - ts.width : 16) : mine ? CGRectGetMaxX(bubble) - ts.width : CGRectGetMinX(bubble);
-        // right under the message (the reference: the label's bottom where the added room ends); never past the row
-        CGFloat y = MIN(foot + kTimeLine - ts.height - 3, H - ts.height - 1);
+        // under all of it (the reference: the label's bottom where the added room ends); never past the row
+        CGFloat y = MIN(foot + kTimeLine - ts.height - 2, H - ts.height - 1);
         CGRect f = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
         if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
         if (me.subviews.lastObject != l) [me bringSubviewToFront:l];

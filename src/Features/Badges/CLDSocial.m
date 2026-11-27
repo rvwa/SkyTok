@@ -44,6 +44,16 @@ static void CLDFetch(NSString *path, void (^done)(NSDictionary *)) {
     NSURLRequest *req = [NSURLRequest requestWithURL:[NSURL URLWithString:url]
                                          cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        // 2.1.47: the same bytes as last time are not parsed again (the lists are big and mostly unchanged)
+        static NSMutableDictionary<NSString *, NSData *> *seen;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ seen = [NSMutableDictionary dictionary]; });
+        if (d && ![path isEqualToString:@"/rec.json"]) {   // rec.json: admin overrides may expire with the same bytes
+            @synchronized (seen) {
+                if ([seen[path] isEqualToData:d]) return;
+                seen[path] = d;
+            }
+        }
         id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
         if (![j isKindOfClass:NSDictionary.class]) return;
         dispatch_async(dispatch_get_main_queue(), ^{ done(j); });
@@ -76,15 +86,23 @@ static void CLDRecOverride(NSString *uid, NSDictionary *entry) {
 }
 
 void CLDSocialRefresh(void) {
+    // 2.1.47 (owner: «мод нагревает телефон»): the lists come every 30-90 s and are mostly the same; only a list that
+    // changed is stored (quietly: no app-wide «settings changed») and makes the screens look at their names again.
     CLDFetch(@"/me.json", ^(NSDictionary *j) {
+        static NSDictionary *last;
+        if (last && [last isEqualToDictionary:j]) return;
+        last = j;
         gMe = j;
-        [CLDSettings.shared setObject:j forKey:@"social.meCache"];
+        [CLDSettings.shared setQuietObject:j forKey:@"social.meCache"];
         [CLDRegistry.shared indexHandlesFrom:j];   // 0.98: handles of colour-only users (reposts show @handles)
         [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
     });
     CLDFetch(@"/rec.json", ^(NSDictionary *j) {
+        static NSDictionary *last;
+        if (last && [last isEqualToDictionary:j] && !gRecOverrides.count) return;
+        last = j;
         gRec = CLDRecWithOverrides(j);
-        [CLDSettings.shared setObject:j forKey:@"social.recCache"];
+        [CLDSettings.shared setQuietObject:j forKey:@"social.recCache"];
         [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
     });
 }
@@ -370,9 +388,10 @@ __attribute__((constructor)) static void CLDSocialStart(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CLDSocialRefresh();
         // Everyone's frames, badge words, colours: every 1.5 minutes while the app is open.
-        [NSTimer scheduledTimerWithTimeInterval:90 repeats:YES block:^(__unused NSTimer *t) {
+        NSTimer *tick = [NSTimer scheduledTimerWithTimeInterval:90 repeats:YES block:^(__unused NSTimer *t) {
             if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) CLDSocialRefresh();
         }];
+        tick.tolerance = 15;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDSocialSyncSelf(); });
         // 2.1.42: what waited for the account to be verified (frame, handle, picked gradient) goes out once it is
         [NSNotificationCenter.defaultCenter addObserverForName:@"CLDVerifyChanged" object:nil queue:NSOperationQueue.mainQueue

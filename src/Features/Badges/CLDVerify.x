@@ -85,13 +85,13 @@ BOOL CLDVerifyIsVerified(void) { return CLDVerifyToken([CLDRegistry.shared curre
 static int gAvail = -1;
 BOOL CLDVerifyAvailable(void) { return gAvail == 1; }
 static void CLDVerifyTakeConfig(NSDictionary *j) {
-    if ([j[@"aweme"] isKindOfClass:NSString.class]) [CLDSettings.shared setObject:j[@"aweme"] forKey:@"verify.aweme"];
-    if ([j[@"author"] isKindOfClass:NSString.class]) [CLDSettings.shared setObject:j[@"author"] forKey:@"verify.author"];
+    if ([j[@"aweme"] isKindOfClass:NSString.class]) [CLDSettings.shared setQuietObject:j[@"aweme"] forKey:@"verify.aweme"];
+    if ([j[@"author"] isKindOfClass:NSString.class]) [CLDSettings.shared setQuietObject:j[@"author"] forKey:@"verify.author"];
     NSArray *vids = j[@"videos"];
     if ([vids isKindOfClass:NSArray.class] && vids.count) {
         NSMutableArray *ok = [NSMutableArray array];
         for (id v in vids) if ([v isKindOfClass:NSString.class] && [(NSString *)v length] < 30) [ok addObject:v];
-        if (ok.count) [CLDSettings.shared setObject:ok forKey:@"verify.videos"];
+        if (ok.count) [CLDSettings.shared setQuietObject:ok forKey:@"verify.videos"];
     }
 }
 void CLDVerifyProbe(void (^done)(BOOL available)) {
@@ -206,7 +206,7 @@ static void CLDVerifyNotePost(void) {
     NSMutableArray *recent = [NSMutableArray array];
     for (id t in [was isKindOfClass:NSArray.class] ? was : @[]) if ([t respondsToSelector:@selector(doubleValue)] && now - [t doubleValue] < 86400) [recent addObject:t];
     [recent addObject:@(now)];
-    [CLDSettings.shared setObject:recent forKey:@"verify.posts"];
+    [CLDSettings.shared setQuietObject:recent forKey:@"verify.posts"];
 }
 
 // Posts `text` under `aweme` from the logged-in account with TikTok's own comment service. done: the comment's id when

@@ -108,7 +108,7 @@ static void CLDChatLookApply(UIViewController *vc) {
     CGFloat H = root.bounds.size.height, W = root.bounds.size.width;
     Class listCls = NSClassFromString(@"AWEIMMessageListCollectionView");
     NSMutableArray<UIView *> *headRight = [NSMutableArray array], *bottom = [NSMutableArray array], *chips = [NSMutableArray array];
-    UIView *inputBox = nil;
+    UIView *inputBox = nil, *backBtn = nil;
     NSMutableArray<NSArray *> *q = [NSMutableArray array];
     for (UIView *v in root.subviews) [q addObject:@[v, @NO]];
     for (int k = 0; q.count && k < 900; k++) {
@@ -132,7 +132,7 @@ static void CLDChatLookApply(UIViewController *vc) {
         // small buttons in the header: the back button a tonal circle, the ones on the right a connected group
         if (!inList && [v isKindOfClass:UIButton.class] && CGRectGetMaxY(f) < H * 0.16 && f.size.width >= 24 && f.size.width <= 56 && f.size.height >= 24 && f.size.height <= 56) {
             CLDClearPlates(v);
-            if (CGRectGetMidX(f) < W * 0.25) CLDRestyle(v, plain, MIN(f.size.width, f.size.height) / 2);
+            if (CGRectGetMidX(f) < W * 0.25) backBtn = v;
             else if (CGRectGetMidX(f) > W * 0.5) [headRight addObject:v];
             else CLDRestyle(v, plain, 14);
             continue;
@@ -177,6 +177,38 @@ static void CLDChatLookApply(UIViewController *vc) {
         CGFloat big = MIN(f.size.width, f.size.height) / 2, small = 5;
         CLDRestyle(v, tonal, 0);
         CLDGroupMask(v, joinL ? small : big, joinR ? small : big, joinR ? small : big, joinL ? small : big);
+    }
+    // 2.1.47 (owner: «кружок для стрелочки назад чуть меньше»): the back button's circle was the button's own size, a
+    // few points under the call · menu group beside it. The circle is now as tall as that group (a plate behind the
+    // arrow, centred on it; the button and its hit area stay TikTok's).
+    if (backBtn) {
+        CGFloat own = MIN(backBtn.bounds.size.width, backBtn.bounds.size.height), D = own;
+        for (UIView *h in headRight) D = MAX(D, MIN(h.bounds.size.width, h.bounds.size.height));
+        D = MIN(D, 48);
+        static const void *kPlateKey = &kPlateKey;
+        CALayer *plate = objc_getAssociatedObject(backBtn, kPlateKey);
+        if (D - own < 1) {
+            [plate removeFromSuperlayer];
+            objc_setAssociatedObject(backBtn, kPlateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            CLDRestyle(backBtn, plain, own / 2);
+        } else {
+            CLDRestyle(backBtn, UIColor.clearColor, own / 2);
+            if (!plate) {
+                plate = [CALayer layer];
+                plate.name = @"cld.backPlate";
+                plate.cornerCurve = kCACornerCurveContinuous;
+                objc_setAssociatedObject(backBtn, kPlateKey, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            if (plate.superlayer != backBtn.layer || backBtn.layer.sublayers.firstObject != plate) [backBtn.layer insertSublayer:plate atIndex:0];
+            CGRect b = backBtn.bounds;
+            plate.frame = CGRectMake(CGRectGetMidX(b) - D / 2, CGRectGetMidY(b) - D / 2, D, D);
+            plate.cornerRadius = D / 2;
+            plate.backgroundColor = plain.CGColor;
+            if (backBtn.layer.masksToBounds) backBtn.layer.masksToBounds = NO;
+            [CATransaction commit];
+        }
     }
     for (UIView *v in bottom) {
         if (inputBox && [v isDescendantOfView:inputBox]) continue;   // the mic inside the input stays plain
@@ -248,14 +280,31 @@ static BOOL CLDHoldsMessageList(UIViewController *vc, int depth) {
     for (UIViewController *c in vc.childViewControllers) if (CLDHoldsMessageList(c, depth + 1)) return YES;
     return NO;
 }
+// 2.1.47 (owner: «в новом виде чатов материал 3 появляется только после любого взаимодействия с чатом»): the first
+// passes came while the chat was still sliding in (no window yet), and each one used up the half-second limit; the
+// header and the input TikTok lays out right after were then left as they were until a touch laid the screen out again.
+// A pass without a window does not count, a pass the limit holds back runs at the end of it, and the look is put on
+// again a little after the chat has opened.
 static void CLDChatLookPass(UIViewController *vc) {
     @try {
         UIViewController *screen = CLDChatScreen(vc);
+        if (!screen.view.window) return;
         if (!CLDHoldsMessageList(screen, 0)) return;   // the input is a chat's only when a list of messages is beside it
         static CFTimeInterval last;
         static __weak UIViewController *lastScreen;
+        static BOOL trailing;
         CFTimeInterval now = CACurrentMediaTime();
-        if (now - last < 0.5 && lastScreen == screen) return;   // at most 2 passes a second per screen
+        if (now - last < 0.5 && lastScreen == screen) {   // at most 2 passes a second per screen; the held one comes after
+            if (!trailing) {
+                trailing = YES;
+                __weak UIViewController *ws = screen;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((0.5 - (now - last) + 0.02) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    trailing = NO;
+                    if (ws) CLDChatLookPass(ws);
+                });
+            }
+            return;
+        }
         last = now;
         lastScreen = screen;
         objc_setAssociatedObject(screen, kSavedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -273,7 +322,12 @@ static void CLDChatLookPass(UIViewController *vc) {
     if (!CLDChatLookOn()) return;
     UIViewController *vc = (UIViewController *)self;
     // the input and the header are laid out after the list: one more pass once all of it is there
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDChatLookPass(vc); });
+    __weak UIViewController *wvc = vc;
+    for (NSNumber *after in @[@0.05, @0.6, @1.6]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(after.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (wvc) CLDChatLookPass(wvc);
+        });
+    }
 }
 %end
 

@@ -280,8 +280,9 @@ BOOL CLDModDisabled(void);
         CLDAdaptiveSwitch([CLDSettings.shared boolForKey:@"feature.adaptiveUI"]);
     }];
     // A sample every 0.4 s while on (cheap: one small view into a 12×16 bitmap); the display link does the motion.
-    [NSTimer scheduledTimerWithTimeInterval:0.4 repeats:YES block:^(__unused NSTimer *t) {
+    NSTimer *tick = [NSTimer scheduledTimerWithTimeInterval:0.4 repeats:YES block:^(__unused NSTimer *t) {
         if (gOn) CLDSample();
     }];
+    tick.tolerance = 0.08;
     %init;
 }

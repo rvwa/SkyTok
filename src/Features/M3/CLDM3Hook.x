@@ -2660,7 +2660,46 @@ static UIColor *CLDScreenColorAt(UIWindow *win, CGPoint p) {
     if (px[3] < 200) return nil;
     return [UIColor colorWithRed:px[0] / 255.0 green:px[1] / 255.0 blue:px[2] / 255.0 alpha:1];
 }
-static UIColor *CLDBannerGround(UIView *banner, UIImageView *pic) {
+// 2.1.47 (owner: «не пофикшен, что вместо перехода к баннеру плавного просто полоска чёрная»): the colour was read 3 pt
+// under the picture, and there TikTok often has a dark band (the banner view's own lower part, or a container showing
+// through) before the page starts: the fade went to black and the band stayed. Now two columns of the screen are read
+// under the banner (one render each), down to 56 pt: the page's colour is where both settle, the band above it is the
+// strip, and the strip is filled with the page's colour (a layer right above the banner, under the header's content).
+static const void *kBannerStripFillKey = &kBannerStripFillKey;
+static BOOL CLDScreenColumn(UIWindow *win, CGFloat x, CGFloat y0, int n, uint8_t *out) {
+    CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(out, 1, (size_t)n, 8, 4, sp, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(sp);
+    if (!ctx) return NO;
+    CGContextTranslateCTM(ctx, 0, n);
+    CGContextScaleCTM(ctx, 1, -1);
+    CGContextTranslateCTM(ctx, -x, -y0);
+    [win.layer renderInContext:ctx];
+    CGContextRelease(ctx);
+    return YES;
+}
+static CGFloat CLDPxDist(const uint8_t *a, const uint8_t *b) {
+    return (fabs((double)a[0] - b[0]) + fabs((double)a[1] - b[1]) + fabs((double)a[2] - b[2])) / (3 * 255.0);
+}
+// The page's colour under the banner and how tall the band between them is (0: none).
+static UIColor *CLDBannerPageUnder(UIWindow *win, CGRect pic, CGFloat bottom, CGFloat *strip) {
+    enum { N = 56 };
+    uint8_t L[N * 4], R[N * 4];
+    memset(L, 0, sizeof L); memset(R, 0, sizeof R);
+    if (bottom + N > win.bounds.size.height - 2) return nil;
+    if (!CLDScreenColumn(win, CGRectGetMinX(pic) + pic.size.width * 0.03, bottom, N, L)) return nil;
+    if (!CLDScreenColumn(win, CGRectGetMinX(pic) + pic.size.width * 0.97, bottom, N, R)) return nil;
+    // the page: the deepest rows where both columns agree and are opaque
+    const uint8_t *g = NULL;
+    for (int i = N - 1; i >= N / 2 && !g; i--)
+        if (L[i * 4 + 3] > 200 && R[i * 4 + 3] > 200 && CLDPxDist(L + i * 4, R + i * 4) < 0.05) g = L + i * 4;
+    if (!g) return nil;
+    int band = 0;
+    while (band < N / 2 && (CLDPxDist(L + band * 4, g) > 0.06 || CLDPxDist(R + band * 4, g) > 0.06)) band++;
+    if (strip) *strip = band;
+    return [UIColor colorWithRed:g[0] / 255.0 green:g[1] / 255.0 blue:g[2] / 255.0 alpha:1];
+}
+static UIColor *CLDBannerGround(UIView *banner, UIImageView *pic, CGFloat *stripOut) {
     UIWindow *win = banner.window;
     NSString *sig = [NSString stringWithFormat:@"%p|%ld|%.3f|%.0f", pic.image, (long)banner.traitCollection.userInterfaceStyle,
                      CLDAccentHue(), round([pic convertRect:pic.bounds toView:nil].size.width)];
@@ -2668,13 +2707,21 @@ static UIColor *CLDBannerGround(UIView *banner, UIImageView *pic) {
     CFTimeInterval now = CACurrentMediaTime();
     // the same picture and theme: kept, but looked at again twice in the first seconds (the accent tint of the page may
     // land after the picture)
-    if ([have.firstObject isEqual:sig] && ([have[2] integerValue] >= 3 || now - [have[3] doubleValue] < 0.6)) return have[1];
+    if ([have.firstObject isEqual:sig] && ([have[2] integerValue] >= 3 || now - [have[3] doubleValue] < 0.6)) {
+        if (stripOut) *stripOut = [have[4] doubleValue];
+        return have[1];
+    }
     NSInteger tries = [have.firstObject isEqual:sig] ? [have[2] integerValue] + 1 : 1;
     UIColor *out = nil;
+    CGFloat strip = 0;
     if (win) {
         CGRect r = [pic convertRect:pic.bounds toView:nil];
+        CGRect br = [banner convertRect:banner.bounds toView:nil];
+        CGFloat bottom = MAX(CGRectGetMaxY(r), MIN(CGRectGetMaxY(br), CGRectGetMaxY(r) + 80));
+        out = CLDBannerPageUnder(win, r, bottom, &strip);
+        if (out) strip += bottom - CGRectGetMaxY(r);   // the banner's own part under the picture is band too
         CGFloat y = CGRectGetMaxY(r) + 3;
-        if (y > 0 && y < win.bounds.size.height - 2) {
+        if (!out && y > 0 && y < win.bounds.size.height - 2) {
             NSMutableArray<UIColor *> *got = [NSMutableArray array];
             for (NSNumber *fx in @[@0.02, @0.5, @0.98]) {
                 UIColor *c = CLDScreenColorAt(win, CGPointMake(CGRectGetMinX(r) + r.size.width * fx.doubleValue, y));
@@ -2690,30 +2737,67 @@ static UIColor *CLDBannerGround(UIView *banner, UIImageView *pic) {
         }
     }
     if (!out) return [CLDProfileGround(banner) resolvedColorWithTraitCollection:banner.traitCollection];
-    objc_setAssociatedObject(banner, kBannerGroundKey, @[sig, out, @(tries), @(now)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(banner, kBannerGroundKey, @[sig, out, @(tries), @(now), @(strip)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    static int told;
+    if (strip > 0.5 && told++ < 3) CLDLog(@"banner: %.0f pt band under the banner filled with the page colour", strip);
+    if (stripOut) *stripOut = strip;
     return out;
+}
+// The page colour found under this banner (nil: not looked at yet); TikTok's own fades take it too (CLDAccentTint.x).
+UIColor *CLDBannerPageColor(UIView *banner) {
+    NSArray *have = objc_getAssociatedObject(banner, kBannerGroundKey);
+    return have.count > 1 && [have[1] isKindOfClass:UIColor.class] ? have[1] : nil;
 }
 static void CLDBannerFade(UIView *banner, UIImageView *pic) {
     CAGradientLayer *g = objc_getAssociatedObject(banner, kBannerFadeKey);
-    if (!pic) { [g removeFromSuperlayer]; objc_setAssociatedObject(banner, kBannerFadeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
+    CALayer *fill = objc_getAssociatedObject(banner, kBannerStripFillKey);
+    if (!pic) {
+        [g removeFromSuperlayer]; objc_setAssociatedObject(banner, kBannerFadeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [fill removeFromSuperlayer]; objc_setAssociatedObject(banner, kBannerStripFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
     if (!g) {
         g = [CAGradientLayer layer];
         g.name = @"cld.bannerFade";
-        g.locations = @[@0, @0.55, @1];
         objc_setAssociatedObject(banner, kBannerFadeKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    // the fade itself is left out of the sample (it ends where the sample is taken, but its own colour must not count)
-    BOOL was = g.hidden;
+    // the fade and the fill are left out of the sample (their own colour must not count)
+    BOOL was = g.hidden, fillWas = fill.hidden;
     g.hidden = YES;
-    UIColor *ground = CLDBannerGround(banner, pic);
+    fill.hidden = YES;
+    CGFloat strip = 0;
+    UIColor *ground = CLDBannerGround(banner, pic, &strip);
     g.hidden = was;
+    fill.hidden = fillWas;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    g.colors = @[(id)[ground colorWithAlphaComponent:0].CGColor, (id)[ground colorWithAlphaComponent:0.62].CGColor, (id)ground.CGColor];
     CGRect b = pic.frame;
-    g.frame = CGRectMake(b.origin.x, CGRectGetMaxY(b) - b.size.height * 0.55, b.size.width, b.size.height * 0.55 + 1);
+    // over the picture's lower 55 %, and on down over the banner's own part under it (solid there)
+    CGFloat top = CGRectGetMaxY(b) - b.size.height * 0.55, low = MAX(CGRectGetMaxY(b), MIN(CGRectGetMaxY(banner.bounds), CGRectGetMaxY(b) + 80));
+    CGFloat H = MAX(1, low - top + 1), k = (CGRectGetMaxY(b) - top) / H;
+    g.colors = @[(id)[ground colorWithAlphaComponent:0].CGColor, (id)[ground colorWithAlphaComponent:0.62].CGColor, (id)ground.CGColor, (id)ground.CGColor];
+    g.locations = @[@0, @(0.55 * k), @(k), @1];
+    g.frame = CGRectMake(b.origin.x, top, b.size.width, H);
     if (g.superlayer != banner.layer) [banner.layer addSublayer:g];
     else if (banner.layer.sublayers.lastObject != g) { [g removeFromSuperlayer]; [banner.layer addSublayer:g]; }
+    // the band below the banner: a fill right above the banner in its superview (the header's content stays on top)
+    CGFloat below = strip - (low - CGRectGetMaxY(b));
+    UIView *sup = banner.superview;
+    if (below > 0.5 && below <= 48 && sup) {
+        if (!fill) {
+            fill = [CALayer layer];
+            fill.name = @"cld.bannerStrip";
+            objc_setAssociatedObject(banner, kBannerStripFillKey, fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        CGRect inSup = [banner convertRect:CGRectMake(b.origin.x, low - 1, b.size.width, below + 2) toView:sup];
+        fill.frame = inSup;
+        fill.backgroundColor = ground.CGColor;
+        fill.hidden = NO;
+        if (fill.superlayer != sup.layer) { [fill removeFromSuperlayer]; [sup.layer insertSublayer:fill above:banner.layer]; }
+    } else if (fill) {
+        [fill removeFromSuperlayer];
+        objc_setAssociatedObject(banner, kBannerStripFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     [CATransaction commit];
 }
 static void CLDBannerRevealImage(UIView *banner) {

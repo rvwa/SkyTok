@@ -41,6 +41,7 @@ BOOL CLDPerfMode(void);   // 2.1.40: «Режим производительно
 - (void)setInteger:(NSInteger)value forKey:(NSString *)key;
 - (id)objectForKey:(NSString *)key;                  // plist types (string, dict, array); may be nil
 - (void)setObject:(id)value forKey:(NSString *)key;  // nil removes
+- (void)setQuietObject:(id)value forKey:(NSString *)key;  // a data cache: no change broadcast, skipped when equal
 
 // Register a default so a flag starts enabled before the user ever opens settings.
 - (void)registerDefaults:(NSDictionary<NSString *, id> *)defaults;

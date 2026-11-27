@@ -25,6 +25,7 @@
 #import "CLDDownloadHUD.h"
 #import "CLDDownloader.h"
 #import "CLDTheme.h"
+#import "CLDRegistry.h"
 
 static id CLDKV(id o, NSString *k) {
     if (!o) return nil;
@@ -50,7 +51,7 @@ static long long CLDOfflineCount(void) {
 %end
 
 void CLDOfflineApply(long long n) {
-    [CLDSettings.shared setObject:@(n) forKey:@"offline.count"];
+    [CLDSettings.shared setQuietObject:@(n) forKey:@"offline.count"];
     Class c = NSClassFromString(@"AWEOfflineVideoConfigUtils");
     SEL s = NSSelectorFromString(@"setShouldDownloadCount:");
     if (n && [c respondsToSelector:s]) ((void (*)(id, SEL, long long))objc_msgSend)(c, s, n);
@@ -316,16 +317,22 @@ static void CLDDeleteStep(UICollectionView *cv, NSMutableSet *done, int idle) {
 // the list is loaded by TikTok's own repost list data manager (TTKUserProfileUpvoteItemListDataManager for your uid,
 // the same one the tab uses), page by page, wherever you start it; each video's own upvote data controller gives the
 // delete model. The visible list is only a fallback, and every message is shown in full in the progress window.
+// 2.1.47 (owner: «удаления репостов должно работать даже без захода во вкладку»): the manager was never made, because
+// +[AWEUserModel currentUser] is not in TikTok 47.9, so every run fell back to the list on screen. The uid now comes
+// from the registry (the logged-in account), and a new manager is made after an account switch.
 static id CLDRepostManager(void) {
     static id mgr;
-    if (mgr) return mgr;
+    static NSString *mgrUID;
+    NSString *uid = [CLDRegistry.shared currentUID];
+    if (mgr && (!uid.length || [uid isEqualToString:mgrUID])) return mgr;
     Class c = NSClassFromString(@"TTKUserProfileUpvoteItemListDataManager");
-    Class au = NSClassFromString(@"AWEUserModel");
-    id me = [au respondsToSelector:NSSelectorFromString(@"currentUser")] ? ((id (*)(id, SEL))objc_msgSend)(au, NSSelectorFromString(@"currentUser")) : nil;
-    NSString *uid = [CLDKV(me, @"userID") description];
     SEL init = NSSelectorFromString(@"initWithUserID:");
-    if (!c || !uid.length || ![c instancesRespondToSelector:init]) return nil;
+    if (!c || !uid.length || ![c instancesRespondToSelector:init]) {
+        CLDLog(@"reposts: no list manager (class %d, uid %d)", c != nil, uid.length > 0);
+        return nil;
+    }
     mgr = ((id (*)(id, SEL, id))objc_msgSend)([c alloc], init, uid);
+    mgrUID = uid;
     @try {
         [mgr setValue:@YES forKey:@"isCurrentUser"];
         [mgr setValue:@YES forKey:@"isProfile"];
@@ -357,6 +364,8 @@ static void CLDRepostLoad(BOOL more, void (^done)(NSArray *awemes)) {
         NSMutableArray *out = [NSMutableArray array];
         id src = CLDKV(mgr, @"dataSource");
         if ([src isKindOfClass:NSArray.class]) for (id it in (NSArray *)src) { id a = CLDAwemeOfItem(it); if (a) [out addObject:a]; }
+        CLDLog(@"reposts: %@ gave %lu videos (%lu items)", more ? @"next page" : @"refresh", (unsigned long)out.count,
+               (unsigned long)([src isKindOfClass:NSArray.class] ? [(NSArray *)src count] : 0));
         done(out);
     };
     // The completion's arguments differ between builds: the block takes none (extra ones are ignored by the calling

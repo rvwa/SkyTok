@@ -22,6 +22,7 @@
 // VERIFY ON DEVICE: the URL fallback assumes TikTok's ".../<hash>~tplv-…" avatar
 // URLs; a story ring or border drawn on the image layer itself gets clipped
 // to the shape too.
+#import "CLDRate.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -584,9 +585,14 @@ static const CGFloat kDecoScale = 0.60;
 // (the run-loop observer in CLDDecoClockStart), so the overlay and the list move in the same frame.
 // While something between them animates (a cell sliding in, a panel easing), the model already
 // holds the END of the move: the on-screen (presentation) position is followed instead.
+// 2.1.47 (owner: «мод нагревает телефон»): the frames' display link ran at up to 120 Hz for as long as any framed
+// avatar existed, so the screen never dropped to the video's rate. Now it sleeps once nothing has moved for half a
+// second, and the run-loop observer (any touch, scroll, layout or new animation) wakes it.
+static BOOL gDecoMoved;
 static CGRect CLDPicRect(UIView *pic, UIView *host) {
     BOOL animating = NO;
     for (UIView *v = pic; v && v != host; v = v.superview) if (v.layer.animationKeys.count) { animating = YES; break; }
+    if (animating) gDecoMoved = YES;
     if (animating) {
         CALayer *pl = pic.layer.presentationLayer, *hl = host.layer.presentationLayer;
         if (pl && hl) {
@@ -864,6 +870,7 @@ static void CLDLayoutDeco(CLDFrameDeco *d) {
     BOOL moved = fabs(cur.origin.x - f.origin.x) > 0.2 || fabs(cur.origin.y - f.origin.y) > 0.2 ||
                  fabs(cur.size.width - f.size.width) > 0.2 || fabs(cur.size.height - f.size.height) > 0.2;
     if (!moved && fabs(d.alpha - alpha) <= 0.01 && !d.layer.mask && cut <= 0.5) return;   // nothing to write this frame
+    gDecoMoved = YES;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (moved) d.frame = f;
@@ -891,8 +898,12 @@ static void CLDLayoutDeco(CLDFrameDeco *d) {
 @interface CLDDecoClock : NSObject
 @end
 static CADisplayLink *gDecoLink;
-static CFTimeInterval gDecoSheetCheckAt;
+static CFTimeInterval gDecoSheetCheckAt, gDecoBusyUntil;
 static BOOL gDecoSheetUp;
+static void CLDDecoWake(void) {
+    gDecoBusyUntil = CACurrentMediaTime() + 0.5;
+    if (gDecoLink.paused) gDecoLink.paused = NO;
+}
 static void CLDDecoSweep(void) {
     for (CLDFrameDeco *d in gDecos.allObjects) { d.coveredAt = 0; CLDLayoutDeco(d); }   // a fresh occlusion answer
     if (!gDecos.count) { [gDecoLink invalidate]; gDecoLink = nil; }
@@ -907,7 +918,10 @@ static void CLDDecoSweep(void) {
     }
     if (gDecoSheetUp) return;
     if (!gDecos.count) { [gDecoLink invalidate]; gDecoLink = nil; return; }
+    gDecoMoved = NO;
     for (CLDFrameDeco *d in gDecos.allObjects) CLDLayoutDeco(d);
+    if (gDecoMoved) gDecoBusyUntil = now + 0.5;
+    else if (now > gDecoBusyUntil) link.paused = YES;   // at rest: no frames until something happens
 }
 @end
 static void CLDDecoClockStart(void) {
@@ -918,11 +932,14 @@ static void CLDDecoClockStart(void) {
         obs = CFRunLoopObserverCreateWithHandler(NULL, kCFRunLoopBeforeWaiting, true, 1999000,
                                                  ^(__unused CFRunLoopObserverRef o, __unused CFRunLoopActivity a) {
             if (!gDecos.count || gDecoSheetUp) return;
+            gDecoMoved = NO;
             @try { for (CLDFrameDeco *d in gDecos.allObjects) CLDLayoutDeco(d); } @catch (__unused NSException *e) {}
+            if (gDecoMoved) CLDDecoWake();
         });
         CFRunLoopAddObserver(CFRunLoopGetMain(), obs, kCFRunLoopCommonModes);
     }
-    if (gDecoLink) return;
+    if (gDecoLink) { CLDDecoWake(); return; }
+    gDecoBusyUntil = CACurrentMediaTime() + 0.5;
     static CLDDecoClock *clock;
     if (!clock) clock = [CLDDecoClock new];
     gDecoLink = [CADisplayLink displayLinkWithTarget:clock selector:@selector(tick:)];
@@ -1303,15 +1320,26 @@ static CGFloat CLDAngelAlpha(UIView *pic, UIView *host) {
 }
 
 static void CLDAngelFollow(UIView *pic);
+static BOOL gAngelMoved;
+static CFTimeInterval gAngelBusyUntil;
 @interface CLDAngelClock : NSObject
 @end
 @implementation CLDAngelClock
 - (void)tick:(CADisplayLink *)l {
     NSArray *pics = gAngelPics.allObjects;
     if (!pics.count) { [gAngelLink invalidate]; gAngelLink = nil; return; }
+    gAngelMoved = NO;
     for (UIView *p in pics) CLDAngelFollow(p);
+    // 2.1.47: asleep once no glow has moved for half a second (the run-loop observer wakes it), like the frames
+    CFTimeInterval now = CACurrentMediaTime();
+    if (gAngelMoved) gAngelBusyUntil = now + 0.5;
+    else if (now > gAngelBusyUntil) l.paused = YES;
 }
 @end
+static void CLDAngelWake(void) {
+    gAngelBusyUntil = CACurrentMediaTime() + 0.5;
+    if (gAngelLink.paused) gAngelLink.paused = NO;
+}
 
 static void CLDAngelOff(UIView *pic) {
     CALayer *g = objc_getAssociatedObject(pic, kAngelKey);
@@ -1346,8 +1374,9 @@ static void CLDAngelFollow(UIView *pic) {
         [host.layer insertSublayer:g below:below];
         [g setValue:[NSValue valueWithNonretainedObject:block] forKey:@"cldBlock"];
     }
-    if (fabs(g.position.x - c.x) > 0.1 || fabs(g.position.y - c.y) > 0.1) g.position = c;
-    if (fabs(g.opacity - alpha) > 0.01) g.opacity = alpha;
+    if (fabs(g.position.x - c.x) > 0.1 || fabs(g.position.y - c.y) > 0.1) { g.position = c; gAngelMoved = YES; }
+    if (fabs(g.opacity - alpha) > 0.01) { g.opacity = alpha; gAngelMoved = YES; }
+    for (UIView *v = pic; v && v != host; v = v.superview) if (v.layer.animationKeys.count) { gAngelMoved = YES; break; }
     BOOL shaped = CLDPicShaped(pic), spin = shaped && gSpin && gEnabled;
     NSInteger sig = ((NSInteger)lround(D * 4) << 8) | (shaped ? gShape : 0) | (spin ? 64 : 0);
     if ([[g valueForKey:@"cldSig"] integerValue] != sig) {
@@ -1389,6 +1418,7 @@ static void CLDAngelSet(UIView *pic, BOOL on) {
         b.repeatCount = HUGE_VALF;
         b.removedOnCompletion = NO;
         b.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        CLDCapRate(b, 30);
         [rays addAnimation:b forKey:@"cld.breathe"];
         [g addSublayer:rays];
         CAShapeLayer *rim = [CAShapeLayer layer];
@@ -1404,9 +1434,22 @@ static void CLDAngelSet(UIView *pic, BOOL on) {
     CLDAngelFollow(pic);
     // The avatar's block can move without the picture's own layout (a header that slides, a ring that appears):
     // while glows exist, each is put back on its picture every frame (a position write only when it moved).
+    if (gAngelLink) CLDAngelWake();
     if (!gAngelLink) {
         static CLDAngelClock *clock;
         if (!clock) clock = [CLDAngelClock new];
+        static CFRunLoopObserverRef obs;
+        if (!obs) {
+            obs = CFRunLoopObserverCreateWithHandler(NULL, kCFRunLoopBeforeWaiting, true, 1999100,
+                                                     ^(__unused CFRunLoopObserverRef o, __unused CFRunLoopActivity a) {
+                if (!gAngelLink || !gAngelLink.paused) return;
+                gAngelMoved = NO;
+                @try { for (UIView *p in gAngelPics.allObjects) CLDAngelFollow(p); } @catch (__unused NSException *e) {}
+                if (gAngelMoved) CLDAngelWake();
+            });
+            CFRunLoopAddObserver(CFRunLoopGetMain(), obs, kCFRunLoopCommonModes);
+        }
+        gAngelBusyUntil = CACurrentMediaTime() + 0.5;
         gAngelLink = [CADisplayLink displayLinkWithTarget:clock selector:@selector(tick:)];
         if (@available(iOS 15.0, *)) gAngelLink.preferredFrameRateRange = CAFrameRateRangeMake(30, 120, 120);
         [gAngelLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];

@@ -847,8 +847,12 @@ static void CLDHideVeil(UIVisualEffectView *fx) {
 // it is on screen, so the dark-theme fix in -setColors: (which needs the window's trait) never saw it
 // and it stayed BLACK. Each layout of the banner now gives that fade the page's own colour (the first
 // opaque background under the banner), stop by stop with TikTok's alphas — strongest stop fully opaque.
+UIColor *CLDBannerPageColor(UIView *banner);   // CLDM3Hook.x: the page colour read from the screen under the banner
 static void CLDBannerFadeToPage(UIView *banner) {
-    UIColor *page = nil;
+    // 2.1.47: the colour the page really shows under the banner (read from the screen) when it is known: the first opaque
+    // view above the banner is often a black container, and TikTok's fade went to that black
+    UIColor *page = CLDBannerPageColor(banner);
+    BOOL seen = page != nil;
     for (UIView *a = banner.superview; a && !page; a = a.superview) {
         UIColor *bg = a.backgroundColor;
         if (bg && CGColorGetAlpha(bg.CGColor) > 0.99) page = [bg resolvedColorWithTraitCollection:a.traitCollection];
@@ -858,7 +862,7 @@ static void CLDBannerFadeToPage(UIView *banner) {
     // our deep accent surface painted on a sibling. In the dark theme the fade takes that surface
     // tone (the same one big black pages get), and it is put back after TikTok's -updateLayer.
     BOOL dark = banner.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    if (dark && gTint && gSurf && gSat != 0) {
+    if (!seen && dark && gTint && gSurf && gSat != 0) {
         CGFloat h0 = 0, s0 = 0, v0 = 0, a0 = 1;
         if (!page || ([page getHue:&h0 saturation:&s0 brightness:&v0 alpha:&a0] && v0 < 0.2 && s0 < 0.3))
             page = CLDDarkSurface([UIColor colorWithRed:0 green:0 blue:0 alpha:1]);

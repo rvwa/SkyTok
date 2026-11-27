@@ -41,7 +41,7 @@ static void CLDNoteRate(id self, double r) {
     NSNumber *t = objc_getAssociatedObject(self, kStartedKey);
     if (!t || CACurrentMediaTime() - t.doubleValue < 0.8) return;   // TikTok setting up a fresh player — not a choice
     if (fabs(r - CLDSpeedWanted()) < 0.001) return;
-    [CLDSettings.shared setObject:@(r) forKey:@"speed.last"];
+    [CLDSettings.shared setQuietObject:@(r) forKey:@"speed.last"];
     CLDLog(@"speed: remembered %.2f×", r);
 }
 

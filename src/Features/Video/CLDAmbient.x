@@ -238,6 +238,60 @@ static CIContext *CLDAmbientCI(void) {
 }
 
 // The engine's current frame, 24 px wide; `size` gets the video's own size.
+// 2.1.47 (owner: «мод нагревает телефон»): the frame was scaled down by Core Image (a Lanczos pass over the whole
+// 1080p picture on the GPU) twice a second. Now 24×N points are read straight from the decoded frame (BGRA, or the
+// video's own Y + CbCr planes), with no copy and no GPU work; Core Image stays for any other pixel format.
+static UIImage *CLDSampledFrame(CVPixelBufferRef pb, size_t W, size_t H) {
+    OSType fmt = CVPixelBufferGetPixelFormatType(pb);
+    BOOL bgra = fmt == kCVPixelFormatType_32BGRA;
+    BOOL yuv = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+    if (!bgra && !yuv) return nil;
+    BOOL full = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+    const size_t ow = 24, oh = MAX((size_t)6, (size_t)llround(24.0 * H / W));
+    if (oh > 96) return nil;
+    uint8_t *px = calloc(ow * oh * 4, 1);
+    if (!px) return nil;
+    if (CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) { free(px); return nil; }
+    BOOL ok = YES;
+    if (bgra) {
+        const uint8_t *base = CVPixelBufferGetBaseAddress(pb);
+        size_t row = CVPixelBufferGetBytesPerRow(pb);
+        if (!base) ok = NO;
+        for (size_t y = 0; ok && y < oh; y++) for (size_t x = 0; x < ow; x++) {
+            const uint8_t *s = base + ((y * 2 + 1) * H / (oh * 2)) * row + ((x * 2 + 1) * W / (ow * 2)) * 4;
+            uint8_t *d = px + (y * ow + x) * 4;
+            d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = 255;
+        }
+    } else {
+        const uint8_t *Y = CVPixelBufferGetBaseAddressOfPlane(pb, 0), *C = CVPixelBufferGetBaseAddressOfPlane(pb, 1);
+        size_t yr = CVPixelBufferGetBytesPerRowOfPlane(pb, 0), cr = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
+        size_t cw = CVPixelBufferGetWidthOfPlane(pb, 1), ch = CVPixelBufferGetHeightOfPlane(pb, 1);
+        if (!Y || !C || cw < 2 || ch < 2) ok = NO;
+        for (size_t y = 0; ok && y < oh; y++) for (size_t x = 0; x < ow; x++) {
+            size_t sx = (x * 2 + 1) * W / (ow * 2), sy = (y * 2 + 1) * H / (oh * 2);
+            double l = Y[sy * yr + sx];
+            size_t cx = MIN(cw - 1, sx / 2), cy = MIN(ch - 1, sy / 2);
+            double cb = C[cy * cr + cx * 2] - 128.0, crr = C[cy * cr + cx * 2 + 1] - 128.0;
+            if (!full) { l = (l - 16) * (255.0 / 219.0); cb *= 255.0 / 224.0; crr *= 255.0 / 224.0; }
+            double r = l + 1.5748 * crr, g = l - 0.1873 * cb - 0.4681 * crr, b = l + 1.8556 * cb;   // BT.709
+            uint8_t *d = px + (y * ow + x) * 4;
+            d[0] = (uint8_t)MAX(0, MIN(255, r)); d[1] = (uint8_t)MAX(0, MIN(255, g)); d[2] = (uint8_t)MAX(0, MIN(255, b)); d[3] = 255;
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+    UIImage *out = nil;
+    if (ok) {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(px, ow, oh, 8, ow * 4, cs, kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+        CGColorSpaceRelease(cs);
+        CGImageRef cg = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
+        if (ctx) CGContextRelease(ctx);
+        if (cg) { out = [UIImage imageWithCGImage:cg]; CGImageRelease(cg); }
+    }
+    free(px);
+    return out;
+}
+
 static UIImage *CLDEngineFrame(id e, CGSize *size) {
     SEL s = NSSelectorFromString(@"copyPixelBuffer");
     if (![e respondsToSelector:s]) return nil;
@@ -246,6 +300,10 @@ static UIImage *CLDEngineFrame(id e, CGSize *size) {
     size_t W = CVPixelBufferGetWidth(pb), H = CVPixelBufferGetHeight(pb);
     UIImage *out = nil;
     if (W > 8 && H > 8) {
+        *size = CGSizeMake(W, H);
+        out = CLDSampledFrame(pb, W, H);
+    }
+    if (!out && W > 8 && H > 8) {
         *size = CGSizeMake(W, H);
         CGFloat ow = 24, oh = MAX(6, round(24.0 * H / W));
         CIImage *ci = [CIImage imageWithCVPixelBuffer:pb];
@@ -364,8 +422,9 @@ BOOL CLDModDisabled(void);
     if (CLDModDisabled()) return;
     if (!objc_getClass("TTVideoEngine")) return;
     %init;
-    [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *t) {
+    NSTimer *tick = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *t) {
         if (!gEngines.count && !gHosts.count) return;
         @try { CLDAmbientTick(); } @catch (__unused NSException *e) {}
     }];
+    tick.tolerance = 0.1;
 }

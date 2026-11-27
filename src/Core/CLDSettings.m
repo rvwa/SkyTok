@@ -152,10 +152,14 @@ static BOOL CLDAlwaysOn(NSString *key) {
 }
 
 - (void)setBool:(BOOL)value forKey:(NSString *)key {
+    id cur = [_db objectForKey:key];
+    if ([cur isKindOfClass:NSNumber.class] && [cur boolValue] == value && [cur integerValue] == (value ? 1 : 0)) return;
     [_db setBool:value forKey:key];
     [self notifyChanged];
 }
 - (void)setInteger:(NSInteger)value forKey:(NSString *)key {
+    id cur = [_db objectForKey:key];
+    if ([cur isKindOfClass:NSNumber.class] && [cur integerValue] == value) return;
     [_db setInteger:value forKey:key];
     [self notifyChanged];
 }
@@ -169,6 +173,18 @@ static BOOL CLDAlwaysOn(NSString *key) {
 - (void)setObject:(id)value forKey:(NSString *)key {
     if (value) [_db setObject:value forKey:key]; else [_db removeObjectForKey:key];
     [self notifyChanged];
+}
+// 2.1.47 (owner: «мод нагревает телефон»): a data cache (the badge server's lists, a count, what was seen last) is
+// written without telling the whole app that its settings changed: every listener re-styled its screens for it,
+// every 30-90 s. An unchanged value is not written at all.
+- (void)setQuietObject:(id)value forKey:(NSString *)key {
+    if (!key) return;
+    id cur = [_db objectForKey:key];
+    if (cur == value || (value && [cur isEqual:value])) return;
+    if (value) [_db setObject:value forKey:key]; else [_db removeObjectForKey:key];
+    os_unfair_lock_lock(&gCacheLock);
+    [gCache removeObjectForKey:key];
+    os_unfair_lock_unlock(&gCacheLock);
 }
 
 // 2.1.6 (owner: «свой цвет интерфейса после перезапуска меняется на другой»): NSUserDefaults writes its file a little

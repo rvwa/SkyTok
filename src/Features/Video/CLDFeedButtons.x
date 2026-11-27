@@ -753,6 +753,7 @@ BOOL CLDModDisabled(void);
         // New windows (sheets, the keyboard's neighbours) take the tempo too.
         [NSNotificationCenter.defaultCenter addObserverForName:UIWindowDidBecomeVisibleNotification object:nil queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(__unused NSNotification *n) { if (gAppliedVibe > 0) CLDMoodApplySpeed(); }];
-        [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(__unused NSTimer *t) { CLDAutoTick(); CLDMoodFeedTick(); }];
+        NSTimer *tick = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(__unused NSTimer *t) { CLDAutoTick(); CLDMoodFeedTick(); }];
+        tick.tolerance = 0.06;   // 2.1.47: iOS may batch this wake-up with others
     });
 }

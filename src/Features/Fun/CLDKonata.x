@@ -12,6 +12,7 @@
 // touch goes to TikTok. Physics run on a display link only while the stage is shown. Video
 // screens are found through TikTok's own views (TTKFeedInteractionRootView, the bottom progress
 // bar) as they enter a window — no view-tree scans.
+#import "CLDRate.h"
 #import <UIKit/UIKit.h>
 #import "CLDFiles.h"
 #import "CLDLoc.h"
@@ -233,6 +234,88 @@ void CLDKonataPlaySound(void) {
     });
 }
 
+// 2.1.47 (owner: «в зависимости от их размера сделай звук при нажатии выше/ниже»): a tap plays the sound faster and
+// higher for a small konata, slower and lower for a big one (a varispeed, the way a smaller voice sounds). The sound is
+// decoded once; the audio engine runs only while a sound plays and stops two seconds after the last one.
+static AVAudioEngine *gKEngine;
+static AVAudioPCMBuffer *gKBuffer;
+static NSString *gKBufferKey;
+static NSInteger gKLive;
+static NSURL *CLDKonataSoundURL(void) {
+    NSURL *u = CLDKonataFile(@"konata.sound");
+    if (u) return u;
+    NSURL *b = [CLDKonataDir() URLByAppendingPathComponent:@"builtin.mp3"];
+    if (![NSFileManager.defaultManager fileExistsAtPath:b.path])
+        [[NSData dataWithBytesNoCopy:(void *)konata_mp3 length:konata_mp3_len freeWhenDone:NO] writeToURL:b atomically:YES];
+    return [NSFileManager.defaultManager fileExistsAtPath:b.path] ? b : nil;
+}
+static AVAudioPCMBuffer *CLDKonataBuffer(void) {
+    NSURL *u = CLDKonataSoundURL();
+    if (!u) return nil;
+    NSDate *m = [[NSFileManager.defaultManager attributesOfItemAtPath:u.path error:nil] fileModificationDate];
+    NSString *key = [NSString stringWithFormat:@"%@|%f", u.path, m.timeIntervalSince1970];
+    if (gKBuffer && [gKBufferKey isEqualToString:key]) return gKBuffer;
+    NSError *err = nil;
+    AVAudioFile *f = [[AVAudioFile alloc] initForReading:u error:&err];
+    if (!f || f.length <= 0 || f.length > (AVAudioFramePosition)(f.processingFormat.sampleRate * 8)) return nil;
+    AVAudioPCMBuffer *b = [[AVAudioPCMBuffer alloc] initWithPCMFormat:f.processingFormat frameCapacity:(AVAudioFrameCount)f.length];
+    if (!b || ![f readIntoBuffer:b error:&err]) { CLDLog(@"konata: sound not decoded (%@)", err.localizedDescription); return nil; }
+    gKBuffer = b;
+    gKBufferKey = key;
+    return b;
+}
+static void CLDKonataEngineRest(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gKLive <= 0 && gKEngine.isRunning) [gKEngine stop];
+    });
+}
+static BOOL CLDKonataPlayPitched(float vol, float rate) {
+    AVAudioPCMBuffer *buf = CLDKonataBuffer();
+    if (!buf) return NO;
+    if (!gKEngine) gKEngine = [AVAudioEngine new];
+    AVAudioEngine *eng = gKEngine;
+    AVAudioPlayerNode *pn = [AVAudioPlayerNode new];
+    AVAudioUnitVarispeed *vs = [AVAudioUnitVarispeed new];
+    vs.rate = rate;
+    @try {
+        [eng attachNode:pn];
+        [eng attachNode:vs];
+        [eng connect:pn to:vs format:buf.format];
+        [eng connect:vs to:eng.mainMixerNode format:buf.format];
+        if (!eng.isRunning) {
+            NSError *err = nil;
+            [eng prepare];
+            if (![eng startAndReturnError:&err]) {
+                CLDLog(@"konata: audio engine did not start (%@)", err.localizedDescription);
+                [eng detachNode:pn]; [eng detachNode:vs];
+                return NO;
+            }
+        }
+    } @catch (NSException *e) {
+        CLDLog(@"konata: audio engine %@", e.reason);
+        return NO;
+    }
+    pn.volume = vol;
+    gKLive++;
+    [pn scheduleBuffer:buf atTime:nil options:0 completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
+     completionHandler:^(__unused AVAudioPlayerNodeCompletionCallbackType t) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @try { [pn stop]; [eng detachNode:pn]; [eng detachNode:vs]; } @catch (__unused NSException *e) {}
+            gKLive = MAX(0, gKLive - 1);
+            if (!gKLive) CLDKonataEngineRest();
+        });
+    }];
+    [pn play];
+    return YES;
+}
+// The tap's sound for a konata `side` points tall: 62 pt (the middle one) is the sound as recorded.
+static void CLDKonataPlaySoundFor(CGFloat side) {
+    float vol = CLDKonataVolume();
+    if (vol <= 0.001) return;
+    float rate = (float)MIN(1.9, MAX(0.55, 62.0 / MAX(1.0, side)));
+    if (fabsf(rate - 1) < 0.02 || !CLDKonataPlayPitched(vol, rate)) CLDKonataPlaySound();
+}
+
 #pragma mark - konata view
 
 typedef NS_ENUM(NSInteger, CLDKState) { CLDKIdle, CLDKHop, CLDKDrag, CLDKFall, CLDKFloat };
@@ -385,6 +468,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     flow.duration = 2.2 * 4;
     flow.repeatCount = HUGE_VALF;
     flow.removedOnCompletion = NO;
+    CLDCapRate(flow, 60);
     [w addAnimation:flow forKey:@"cld.flow"];
     CABasicAnimation *breath = [CABasicAnimation animationWithKeyPath:@"transform.scale.y"];
     breath.fromValue = @0.75;   // 0.75: never as flat as before
@@ -464,7 +548,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
             self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(step:)];
             // 0.71 (owner: «сделай анимации плавными»): up to 120 Hz on ProMotion (TikTok's Info.plist
             // already allows it), 60 elsewhere; the physics step uses the real frame time.
-            if (@available(iOS 15.0, *)) self.link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+            if (@available(iOS 15.0, *)) self.link.preferredFrameRateRange = CAFrameRateRangeMake(40, 60, 60);   // 2.1.47: hops are smooth at 60
             else self.link.preferredFramesPerSecond = 60;
             [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         }
@@ -659,7 +743,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
 - (void)tap:(UITapGestureRecognizer *)g {
     CLDKonataView *k = (CLDKonataView *)g.view;
     if (![k isKindOfClass:CLDKonataView.class]) return;
-    CLDKonataPlaySound();
+    CLDKonataPlaySoundFor(k.side);
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft] impactOccurred];
     [self bubbleOver:k];
     [self heartsOver:k];
@@ -1344,10 +1428,186 @@ static const CGFloat kRealH = 300;   // the preview shows the bottom 300 pt of t
 @interface CLDKonataSettingsController : UIViewController
 @end
 
+// 2.1.47 (owner: «добавь возможность сохранять пресеты конат (фото+звук)»): the picture and the sound in use are copied
+// into a preset of their own (konata/presets/<id>/); a tap on it puts both back on, holding it offers to delete it.
+static NSString * const kPresetsKey = @"konata.presets";   // [{id, name, image, sound}], paths inside the konata folder
+static const NSUInteger kPresetMax = 12;
+static NSArray<NSDictionary *> *CLDKonataPresets(void) {
+    id v = [CLDSettings.shared objectForKey:kPresetsKey];
+    NSMutableArray *out = [NSMutableArray array];
+    if ([v isKindOfClass:NSArray.class]) for (id e in (NSArray *)v) if ([e isKindOfClass:NSDictionary.class] && [e[@"id"] isKindOfClass:NSString.class]) [out addObject:e];
+    return out;
+}
+static NSString *CLDKonataCopyIn(NSString *key, NSString *dirRel, NSString *base) {
+    NSURL *src = CLDKonataFile(key);
+    if (!src) return @"";
+    NSString *ext = src.pathExtension.length ? src.pathExtension : @"bin";
+    NSString *rel = [NSString stringWithFormat:@"%@/%@.%@", dirRel, base, ext];
+    NSURL *dst = [CLDKonataDir() URLByAppendingPathComponent:rel];
+    [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
+    return [NSFileManager.defaultManager copyItemAtURL:src toURL:dst error:nil] ? rel : @"";
+}
+static BOOL CLDKonataPresetActive(NSDictionary *p) {
+    id i = [CLDSettings.shared objectForKey:@"konata.image"], so = [CLDSettings.shared objectForKey:@"konata.sound"];
+    NSString *ci = [i isKindOfClass:NSString.class] ? i : @"", *cs = [so isKindOfClass:NSString.class] ? so : @"";
+    return [ci isEqualToString:p[@"image"] ?: @""] && [cs isEqualToString:p[@"sound"] ?: @""];
+}
+
 @implementation CLDKonataSettingsController {
     CLDKonataPreview *_preview;
     UILabel *_level, *_status;
     NSArray<UIButton *> *_swatches;
+    UIStackView *_presetStack;
+}
+
+- (UIView *)presetRow {
+    UIScrollView *sc = [UIScrollView new];
+    sc.showsHorizontalScrollIndicator = NO;
+    sc.alwaysBounceHorizontal = YES;
+    sc.clipsToBounds = NO;
+    [sc.heightAnchor constraintEqualToConstant:96].active = YES;
+    _presetStack = [UIStackView new];
+    _presetStack.axis = UILayoutConstraintAxisHorizontal;
+    _presetStack.spacing = 10;
+    _presetStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [sc addSubview:_presetStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [_presetStack.topAnchor constraintEqualToAnchor:sc.contentLayoutGuide.topAnchor],
+        [_presetStack.bottomAnchor constraintEqualToAnchor:sc.contentLayoutGuide.bottomAnchor],
+        [_presetStack.leadingAnchor constraintEqualToAnchor:sc.contentLayoutGuide.leadingAnchor],
+        [_presetStack.trailingAnchor constraintEqualToAnchor:sc.contentLayoutGuide.trailingAnchor],
+        [_presetStack.heightAnchor constraintEqualToAnchor:sc.frameLayoutGuide.heightAnchor],
+    ]];
+    [self reloadPresets];
+    return sc;
+}
+
+- (UIButton *)presetTile:(NSString *)name image:(UIImage *)img symbol:(NSString *)sym active:(BOOL)active tag:(NSInteger)tag {
+    CLDTheme *t = CLDTheme.shared;
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.tag = tag;
+    b.translatesAutoresizingMaskIntoConstraints = NO;
+    [b.widthAnchor constraintEqualToConstant:76].active = YES;
+    UIView *plate = [UIView new];
+    plate.userInteractionEnabled = NO;
+    plate.translatesAutoresizingMaskIntoConstraints = NO;
+    plate.backgroundColor = t.surface2;
+    plate.layer.cornerRadius = 18;
+    plate.layer.cornerCurve = kCACornerCurveContinuous;
+    plate.layer.borderWidth = active ? 2 : 0;
+    plate.layer.borderColor = t.accentBright.CGColor;
+    [b addSubview:plate];
+    UIImageView *iv = [UIImageView new];
+    iv.translatesAutoresizingMaskIntoConstraints = NO;
+    iv.contentMode = UIViewContentModeScaleAspectFit;
+    iv.image = img ?: [UIImage systemImageNamed:sym];
+    iv.tintColor = t.textPrimary;
+    [plate addSubview:iv];
+    UILabel *l = [UILabel new];
+    l.translatesAutoresizingMaskIntoConstraints = NO;
+    l.text = name;
+    l.font = [t bodyFontOfSize:12 weight:UIFontWeightSemibold];
+    l.textColor = active ? t.accentBright : t.textPrimary;
+    l.textAlignment = NSTextAlignmentCenter;
+    l.lineBreakMode = NSLineBreakByTruncatingTail;
+    [b addSubview:l];
+    CGFloat inset = img ? 7 : 22;
+    [NSLayoutConstraint activateConstraints:@[
+        [plate.topAnchor constraintEqualToAnchor:b.topAnchor],
+        [plate.centerXAnchor constraintEqualToAnchor:b.centerXAnchor],
+        [plate.widthAnchor constraintEqualToConstant:68],
+        [plate.heightAnchor constraintEqualToConstant:68],
+        [iv.topAnchor constraintEqualToAnchor:plate.topAnchor constant:inset],
+        [iv.bottomAnchor constraintEqualToAnchor:plate.bottomAnchor constant:-inset],
+        [iv.leadingAnchor constraintEqualToAnchor:plate.leadingAnchor constant:inset],
+        [iv.trailingAnchor constraintEqualToAnchor:plate.trailingAnchor constant:-inset],
+        [l.topAnchor constraintEqualToAnchor:plate.bottomAnchor constant:6],
+        [l.leadingAnchor constraintEqualToAnchor:b.leadingAnchor],
+        [l.trailingAnchor constraintEqualToAnchor:b.trailingAnchor],
+    ]];
+    return b;
+}
+
+- (void)reloadPresets {
+    for (UIView *v in _presetStack.arrangedSubviews.copy) { [_presetStack removeArrangedSubview:v]; [v removeFromSuperview]; }
+    UIButton *add = [self presetTile:CLDL(@"Сохранить") image:nil symbol:@"plus" active:NO tag:-1];
+    [add addTarget:self action:@selector(presetTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [_presetStack addArrangedSubview:add];
+    NSArray *ps = CLDKonataPresets();
+    [ps enumerateObjectsUsingBlock:^(NSDictionary *p, NSUInteger i, __unused BOOL *stop) {
+        NSString *img = p[@"image"];
+        UIImage *pic = [img isKindOfClass:NSString.class] && img.length
+            ? [UIImage imageWithContentsOfFile:[CLDKonataDir() URLByAppendingPathComponent:img].path] : nil;
+        if (!pic) pic = CLDKonataBuiltinImage();
+        NSString *name = [p[@"name"] isKindOfClass:NSString.class] && [p[@"name"] length] ? p[@"name"] : CLDL(@"Пресет");
+        UIButton *b = [self presetTile:name image:pic symbol:@"photo" active:CLDKonataPresetActive(p) tag:(NSInteger)i];
+        [b addTarget:self action:@selector(presetTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [b addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(presetHeld:)]];
+        [self->_presetStack addArrangedSubview:b];
+    }];
+}
+
+- (void)presetTapped:(UIButton *)b {
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    if (b.tag < 0) { [self savePreset]; return; }
+    NSArray *ps = CLDKonataPresets();
+    if (b.tag >= (NSInteger)ps.count) return;
+    NSDictionary *p = ps[(NSUInteger)b.tag];
+    [CLDSettings.shared setObject:[p[@"image"] isKindOfClass:NSString.class] ? p[@"image"] : @"" forKey:@"konata.image"];
+    [CLDSettings.shared setObject:[p[@"sound"] isKindOfClass:NSString.class] ? p[@"sound"] : @"" forKey:@"konata.sound"];
+    [CLDKonataDirector.shared reloadImages];
+    [self showStatus:[NSString stringWithFormat:CLDL(@"Включил пресет «%@»"), p[@"name"] ?: @""]];
+    [self refreshPreview];
+    [self reloadPresets];
+    CLDKonataPlaySound();
+}
+
+- (void)savePreset {
+    NSArray *ps = CLDKonataPresets();
+    if (ps.count >= kPresetMax) { [self showStatus:[NSString stringWithFormat:CLDL(@"Пресетов уже %lu: удали лишний (зажми его)"), (unsigned long)kPresetMax]]; return; }
+    if (!CLDKonataHasCustomImage() && !CLDKonataHasCustomSound()) { [self showStatus:CLDL(@"Сейчас стандартные картинка и звук: поставь свои, потом сохрани")]; return; }
+    __weak typeof(self) ws = self;
+    NSString *def = [NSString stringWithFormat:CLDL(@"Пресет %lu"), (unsigned long)ps.count + 1];
+    [CLDSheet showTextFieldFrom:self title:CLDL(@"Название пресета") placeholder:def text:nil onDone:^(NSString *text) {
+        NSString *name = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!name.length) name = def;
+        if (name.length > 20) name = [name substringToIndex:20];
+        NSString *pid = [NSString stringWithFormat:@"%lld", (long long)(NSDate.date.timeIntervalSince1970 * 1000)];
+        NSString *rel = [@"presets" stringByAppendingPathComponent:pid];
+        [NSFileManager.defaultManager createDirectoryAtURL:[CLDKonataDir() URLByAppendingPathComponent:rel] withIntermediateDirectories:YES attributes:nil error:nil];
+        NSDictionary *p = @{ @"id": pid, @"name": name,
+                             @"image": CLDKonataCopyIn(@"konata.image", rel, @"image"),
+                             @"sound": CLDKonataCopyIn(@"konata.sound", rel, @"sound") };
+        [CLDSettings.shared setObject:[CLDKonataPresets() arrayByAddingObject:p] forKey:kPresetsKey];
+        [ws showStatus:[NSString stringWithFormat:CLDL(@"Сохранил пресет «%@»"), name]];
+        [ws reloadPresets];
+    }];
+}
+
+- (void)presetHeld:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    NSInteger i = g.view.tag;
+    NSArray *ps = CLDKonataPresets();
+    if (i < 0 || i >= (NSInteger)ps.count) return;
+    NSDictionary *p = ps[(NSUInteger)i];
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+    __weak typeof(self) ws = self;
+    [CLDSheet showConfirmFrom:self title:[NSString stringWithFormat:CLDL(@"Удалить пресет «%@»?"), p[@"name"] ?: @""] message:nil
+                 confirmTitle:CLDL(@"Удалить") cancelTitle:CLDL(@"Отмена") onConfirm:^{
+        BOOL wasOn = CLDKonataPresetActive(p);
+        [NSFileManager.defaultManager removeItemAtURL:[CLDKonataDir() URLByAppendingPathComponent:[@"presets" stringByAppendingPathComponent:p[@"id"]]] error:nil];
+        NSMutableArray *rest = [NSMutableArray array];
+        for (NSDictionary *e in CLDKonataPresets()) if (![e[@"id"] isEqual:p[@"id"]]) [rest addObject:e];
+        [CLDSettings.shared setObject:rest forKey:kPresetsKey];
+        if (wasOn) {
+            [CLDSettings.shared setObject:@"" forKey:@"konata.image"];
+            [CLDSettings.shared setObject:@"" forKey:@"konata.sound"];
+            [CLDKonataDirector.shared reloadImages];
+        }
+        [ws showStatus:CLDL(@"Пресет удалён")];
+        [ws refreshPreview];
+        [ws reloadPresets];
+    }];
 }
 
 // 0.69 (owner: «в доп. настройках конат — цвет волны»): the accent (first) or one of these.
@@ -1509,6 +1769,7 @@ static NSArray<NSString *> *CLDWaveHexes(void) {
         [self caption:CLDL(@"Громкость звука")], volume,
         [self caption:CLDL(@"Звук при нажатии: файл или звук из видео в «Фото»; длиннее 4 с — обрежешь")], soundRow,
         [self caption:CLDL(@"Картинка (лучше PNG без фона)")], imageRow, _status,
+        [self caption:CLDL(@"Пресеты: картинка и звук вместе. Нажми, чтобы включить, зажми, чтобы удалить")], [self presetRow],
         [self caption:[NSString stringWithFormat:CLDL(@"Фразы при нажатии — через запятую, до %lu штук, каждая до %lu символов. Сейчас: %@"),
                        (unsigned long)kPhraseCount, (unsigned long)kPhraseMax, [CLDKonataPhrases() componentsJoinedByString:@", "]]], phraseRow,
         done ]];

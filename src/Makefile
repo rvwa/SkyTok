@@ -27,6 +27,7 @@ SkyTok_FILES = Tweak.x \
                   Features/Badges/CLDLiftSubject.m \
                   Theme/CLDShapes.m \
                   UI/Components/CLDSparkChip.m \
+                  UI/Components/CLDSectionArt.m \
                   UI/Components/CLDSurfaceView.m \
                   UI/Components/CLDRowView.m \
                   UI/Components/CLDPreviewArt.m \

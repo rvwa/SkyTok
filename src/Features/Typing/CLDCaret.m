@@ -10,6 +10,7 @@
 // its frame. One display link runs while a field is being edited; when nothing moves it only compares one rect.
 // iOS 17+: the caret is UIKit's «…CursorView»; iOS 15/16: UITextSelectionView's caret view. Nothing found → the
 // system caret stays.
+#import "CLDRate.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -117,6 +118,7 @@ static void CLDCaretBlink(CLDCaret *c, BOOL on) {
                           [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut]];
     k.duration = 1.1;
     k.repeatCount = HUGE_VALF;
+    CLDCapRate(k, 30);
     [c.bar addAnimation:k forKey:@"cld.blink"];
 }
 

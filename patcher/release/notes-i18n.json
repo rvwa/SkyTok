@@ -464,6 +464,11 @@
   "uk": "- Захист цілісності збірки: якщо код мода змінено, збірка вимикається й показує екран «неофіційна збірка» (завантажувати лише через Sky Patcher).",
   "be": "- Абарона цэласнасці зборкі: пры змене кода мода зборка адключаецца і паказвае экран «неафіцыйная зборка» (спампоўваць толькі праз Sky Patcher)."
  },
+ "- Звук конаты при нажатии зависит от её размера: маленькие звучат выше, большие ниже.": {
+  "en": "- A konata's tap sound depends on its size: small ones sound higher, big ones lower.",
+  "uk": "- Звук конати при натисканні залежить від її розміру: маленькі звучать вище, великі нижче.",
+  "be": "- Гук конаты пры націску залежыць ад яе памеру: маленькія гучаць вышэй, вялікія ніжэй."
+ },
  "- Значки MargyT обновляются и в комментариях, и у автора видео; в карточке значка вместо даты — «Значок MargyT».": {
   "en": "- MargyT badges update both in comments and on the video author; the badge card says “MargyT badge” instead of a date.",
   "uk": "- Значки MargyT оновлюються і в коментарях, і в автора відео; у картці значка замість дати — «Значок MargyT».",
@@ -628,6 +633,11 @@
   "en": "- A minimalist button into the mod menu in TikTok's settings.",
   "uk": "- Мінімалістична кнопка входу в меню мода в налаштуваннях TikTok.",
   "be": "- Мінімалістычная кнопка ўваходу ў меню мода ў наладах TikTok."
+ },
+ "- Мод меньше нагружает телефон, анимации остались те же.": {
+  "en": "- The mod puts less load on the phone, with the same animations.",
+  "uk": "- Мод менше навантажує телефон, анімації залишилися ті самі.",
+  "be": "- Мод менш нагружае тэлефон, анімацыі засталіся тыя ж."
  },
  "- Моушен блюр заново: лента смазывается вдоль движения, сильнее на скорости, и мягко гаснет при остановке.": {
   "en": "- Motion blur rebuilt: the feed smears along its motion, more at speed, and fades softly when it stops.",
@@ -834,6 +844,11 @@
   "uk": "- Після вибору «Liquid Glass» треба перезапустити TikTok — мод підкаже.",
   "be": "- Пасля выбару «Liquid Glass» трэба перазапусціць TikTok — мод падкажа."
  },
+ "- Пресеты конат: свои картинка и звук сохраняются вместе и включаются одним нажатием.": {
+  "en": "- Konata presets: your own picture and sound are saved together and turned on with one tap.",
+  "uk": "- Пресети конат: свої картинка і звук зберігаються разом і вмикаються одним натисканням.",
+  "be": "- Прэсэты конат: свае карцінка і гук захоўваюцца разам і ўключаюцца адным націскам."
+ },
  "- Приватность: пароль на TikTok со сбросом по кодовому слову, пароль на выбранные чаты, защита данных телефона.": {
   "en": "- Privacy: a TikTok passcode with reset by a code word, passcodes for chosen chats, phone data protection.",
   "uk": "- Приватність: пароль на TikTok зі скиданням за кодовим словом, пароль на вибрані чати, захист даних телефона.",
@@ -863,6 +878,11 @@
   "en": "- Sponsor skip: sponsored segments (Rubup, Musor Drop, Natria VPN and your own names) are skipped automatically, with a “Go back” button.",
   "uk": "- Пропуск спонсорів: рекламні вставки (Rubup, Musor Drop, Natria VPN і свої назви) пропускаються самі, з кнопкою «Повернутися».",
   "be": "- Пропуск спонсараў: рэкламныя ўстаўкі (Rubup, Musor Drop, Natria VPN і свае назвы) прапускаюцца самі, з кнопкай «Вярнуцца»."
+ },
+ "- Раздел «Мои бейджи» есть у всех: без значков там видно, как их получить.": {
+  "en": "- «My badges» is there for everyone: without badges it shows how to get them.",
+  "uk": "- Розділ «Мої бейджі» є в усіх: без значків там видно, як їх отримати.",
+  "be": "- Раздзел «Мае бэйджы» ёсць ва ўсіх: без значкаў там відаць, як іх атрымаць."
  },
  "- Раздел «Смифно»: в нём только шутки. Желейные кнопки, анимация лайка, моушен блюр, ProMotion и защита от укачивания теперь в «Оформлении → Движение», удаление репостов в «Функциях».": {
   "en": "- The «Смифно» section holds only the jokes now. Jelly buttons, the like animation, motion blur, ProMotion and motion-sickness dots are in «Appearance → Motion», deleting reposts is in «Features».",
@@ -1108,6 +1128,11 @@
   "en": "- The drop has a barely visible light outline, and the icons inside it are larger.",
   "uk": "- У краплі ледь помітна світла обвідка, значки в ній більші.",
   "be": "- У кроплі ледзь прыкметная светлая абводка, значкі ў ёй большыя."
+ },
+ "- У разделов меню мода свои картинки.": {
+  "en": "- The mod menu's sections have pictures of their own.",
+  "uk": "- Розділи меню моду мають свої картинки.",
+  "be": "- У раздзелаў меню мода свае карцінкі."
  },
  "- Убран «Адаптивный интерфейс».": {
   "en": "- “Adaptive interface” removed.",

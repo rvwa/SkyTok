@@ -28,6 +28,7 @@
 #import "CLDPickerHost.h"
 #import "CLDBadgeView.h"
 #import "CLDSparkChip.h"
+#import "CLDSectionArt.h"
 #import "CLDCatAsset.h"
 #import "CLDPreviewArt.h"
 #import "CLDPreviewAvatar.h"
@@ -475,7 +476,10 @@ static CGFloat CLDScreenCornerRadius(void) {
     [super viewDidAppear:animated];
     // 2.1.40 «Верификация аккаунта»: «Мои бейджи» (nick colour, gradients, badges) is where the account's own look is
     // changed; an account not verified on this phone is asked to verify as soon as the page opens (once per opening).
-    if ([self.page isEqualToString:CLDL(@"Мои бейджи")] && !_askedVerify && !CLDVerifyIsVerified() && [CLDRegistry.shared currentUID]) {
+    // 2.1.47: someone with no badges only reads how to get them there: not asked
+    NSString *meUID = [CLDRegistry.shared currentUID];
+    if ([self.page isEqualToString:CLDL(@"Мои бейджи")] && !_askedVerify && !CLDVerifyIsVerified() && meUID
+        && [CLDRegistry.shared badgeDefsForUID:meUID].count) {
         _askedVerify = YES;
         __weak typeof(self) ws = self;
         CLDVerifyProbe(^(BOOL available) {
@@ -1239,9 +1243,10 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void);
     card.userInteractionEnabled = NO;
     card.translatesAutoresizingMaskIntoConstraints = NO;
     [tile addSubview:card];
-    // A tonal icon in a shape of its own per section, as in photo 6 (cookie, four-leaf, eight-leaf…).
-    CLDSparkChip *chip = [[CLDSparkChip alloc] initWithSymbol:style[0] soft:YES];
-    chip.shapeKind = 1 + (NSInteger)([CLDTileDefaultOrder() indexOfObject:[self tileKeyFor:section]] % 5);
+    // 2.1.47 (owner: «вместо материал три формы должны быть картинки под раздел, минималистичные»): a small picture of
+    // the section (CLDSectionArt) in place of the icon in an M3 shape; the rows inside keep theirs.
+    NSString *artKey = [section isEqualToString:CLDL(@"Разделы")] ? @"Разделы" : [self tileKeyFor:section];
+    CLDSectionArtView *chip = [[CLDSectionArtView alloc] initWithSection:artKey];
     chip.translatesAutoresizingMaskIntoConstraints = NO;
     UILabel *name = [UILabel new];
     name.text = [self tileNameFor:section];
@@ -2461,6 +2466,11 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             // 2.1.19: no device codes any more, the server takes the account's own writes from any device.
         ]] arrayByAddingObjectsFromArray:[(customRow ? @[customRow] : @[]) arrayByAddingObjectsFromArray:ownerRow ? @[ownerRow] : @[]]]];
     }
+    // 2.1.47 (owner: «сделай что вкладка «Мои значки» в меню мода у всех, но если значков у тебя нету, то там отображается
+    // только то, как их получить»): the tile is there for everyone; with no badges the page holds only «Получить».
+    if (!myDefs.count && !self.page)
+        [self addSection:CLDL(@"Мои бейджи") rows:@[[self linkRow:@"star.circle" title:CLDL(@"Как получить значки")
+                                                         subtitle:CLDL(@"за что дают каждый значок") tap:^{ [ws openSection:CLDL(@"Мои бейджи") from:nil]; }]]];
     // 2.1.17 (owner: «раздел «Мои бейджи» раздели на две части: Мои, Получить. Мои — настраивать бейджи, которые у тебя уже
     // есть; Получить — узнать, как получить каждый из бейджей; если какой-то у тебя уже есть, он помечается галочкой»).
     if ([self.page isEqualToString:CLDL(@"Мои бейджи")]) {   // the page only (the menu's tile stays one)
@@ -2489,7 +2499,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             [get addObject:[self linkRow:sym title:d.title subtitle:sub tap:^{ [CLDBadgeCard showBadges:@[d] startingAt:0]; }]];
         }
         if (get.count) {
-            [self.stack addArrangedSubview:[self sectionLabel:CLDL(@"Получить")]];
+            [self.stack addArrangedSubview:[self sectionLabel:myDefs.count ? CLDL(@"Получить") : CLDL(@"У тебя пока нет значков. Как их получить")]];
             [self addSection:CLDL(@"Мои бейджи") rows:get];
         }
     }

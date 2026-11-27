@@ -228,7 +228,7 @@ static void CLDRememberKept(id msg) {
     if ([set containsObject:mid]) return;
     [set addObject:mid];
     while (set.count > 1500) [set removeObjectAtIndex:0];
-    [CLDSettings.shared setObject:set.array forKey:kKeptKey];
+    [CLDSettings.shared setQuietObject:set.array forKey:kKeptKey];
 }
 
 static BOOL CLDIsKept(id msg) {   // main thread (cell layout)
@@ -249,7 +249,7 @@ static void CLDRememberKeptID(NSString *mid) {
         if ([set containsObject:mid]) return;
         [set addObject:mid];
         while (set.count > 4000) [set removeObjectAtIndex:0];
-        [CLDSettings.shared setObject:set.array forKey:kKeptKey];
+        [CLDSettings.shared setQuietObject:set.array forKey:kKeptKey];
     });
 }
 

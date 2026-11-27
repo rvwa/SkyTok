@@ -463,10 +463,10 @@ export async function handle(request, env, { local }) {
     const b = await body();
     const uid = String(b.uid || "").replace(/\D/g, "");
     const h = await verifyHash(env, uid, request.headers.get("x-skytok-verify"));
-    if (!h) return json({ error: "verify_required" }, 401);
+    if (!h) return json({ error: "verify_required", reason: "verify_required" }, 401);
     badgeCache.at = 0;
     const role = roleFor(uid, await badgeDocs(env));
-    return role ? json({ ok: true, role }) : json({ error: "no_support" }, 403);
+    return role ? json({ ok: true, role }) : json({ error: "no_support", reason: "no_support" }, 403);
   }
 
   // ---- from the mod, no session ----

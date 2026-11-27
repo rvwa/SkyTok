@@ -48,7 +48,7 @@ static void CLDGrantCheck(void) {
     if (![seen isKindOfClass:NSDictionary.class]) {
         // the first look at this account: remember only (the lists may still be loading: wait for some data)
         if (!now.count && !rec && CACurrentMediaTime() < 40) return;
-        [CLDSettings.shared setObject:@{ @"badges": now, @"rec": recNow } forKey:key];
+        [CLDSettings.shared setQuietObject:@{ @"badges": now, @"rec": recNow } forKey:key];
         return;
     }
     NSArray *had = [seen[@"badges"] isKindOfClass:NSArray.class] ? seen[@"badges"] : @[];
@@ -77,7 +77,7 @@ static void CLDGrantCheck(void) {
                         @"minus.circle.fill", UIColor.systemRedColor);
         CLDLog(@"grant notice: rec %@ → %@", recHad, recNow);
     }
-    if (changed) [CLDSettings.shared setObject:@{ @"badges": now, @"rec": recNow } forKey:key];
+    if (changed) [CLDSettings.shared setQuietObject:@{ @"badges": now, @"rec": recNow } forKey:key];
 }
 
 @interface CLDGrantClock : NSObject

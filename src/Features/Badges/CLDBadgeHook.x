@@ -1056,11 +1056,23 @@ static void CLDBadgeProfile(UIViewController *vc) {
     gLastProfileVC = vc;
     [CLDRegistry.shared noteViewedUser:user];   // "grant to the profile I just opened" in the owner panel
     CLDUserStyle *style = CLDStyleFor(user);
+    // 2.1.47 (owner: «из профиля иногда бейджи пропадают»): while the badge lists were being read again the style was
+    // nil for a moment, the badges were taken off, and the retries (15 for the screen's whole life) ran out on a profile
+    // that stays open (your own tab). A gap of a few seconds keeps the last style of the same account; the retries
+    // start over once a style is found.
+    static const void *kLastStyleKey = &kLastStyleKey, *kNoStyleTries = &kNoStyleTries, *kPlacedUIDKey = &kPlacedUIDKey;
+    NSString *uidNow = [CLDValue(user, @"userID") description];
+    if (style) {
+        objc_setAssociatedObject(vc, kLastStyleKey, @[uidNow ?: @"", style, @(now)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(vc, kNoStyleTries, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if ([CLDSettings.shared boolForKey:@"feature.badges"]) {
+        NSArray *last = objc_getAssociatedObject(vc, kLastStyleKey);
+        if (last.count == 3 && [last[0] isEqual:uidNow ?: @""] && now - [last[2] doubleValue] < 8) style = last[1];
+    }
     // 2.1.22 (owner's dump 26.11: own profile without its badges): the badge lists were not loaded yet when the profile
     // opened, there was no style, and with no layout pass after that the badges never came. A profile with no style yet
     // is looked at again for a while (every second, 15 times), and again whenever the lists arrive (observers below).
     if (!style) {
-        static const void *kNoStyleTries = &kNoStyleTries;
         NSInteger t = [objc_getAssociatedObject(vc, kNoStyleTries) integerValue];
         if (t < 15) {
             objc_setAssociatedObject(vc, kNoStyleTries, @(t + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1129,7 +1141,14 @@ static void CLDBadgeProfile(UIViewController *vc) {
             });
         }
     }
-    if (!handleLabel) { CLDHideBadges(vc); return; }
+    // the @handle not found in this pass (the header being filled in again, scrolled off): what is placed stays, unless
+    // it was placed for another account
+    if (!handleLabel) {
+        NSString *placed = objc_getAssociatedObject(vc, kPlacedUIDKey);
+        if (placed && ![placed isEqualToString:uidNow ?: @""]) { CLDHideBadges(vc); objc_setAssociatedObject(vc, kPlacedUIDKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        return;
+    }
+    objc_setAssociatedObject(vc, kPlacedUIDKey, uidNow ?: @"", OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(handleLabel, kHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UIView *host = CLDRoomyHost(handleLabel, kBadgeGap + kBadgeH * 2);
     CGRect hf = [handleLabel convertRect:handleLabel.bounds toView:host];

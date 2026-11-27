@@ -1,4 +1,5 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+#import "CLDRate.h"
 #import "CLDShapes.h"
 
 @implementation CLDShapes
@@ -146,6 +147,7 @@
     a.removedOnCompletion = NO;
     a.beginTime = local - fmod(now, secs);
     a.fillMode = kCAFillModeBackwards;
+    CLDCapRate(a, secs >= 3 ? 60 : 120);   // a turn of a few seconds is smooth at 60 Hz
     [a setValue:@(off) forKey:@"cld.off"];
     [l addAnimation:a forKey:@"cld.spin"];
 }
