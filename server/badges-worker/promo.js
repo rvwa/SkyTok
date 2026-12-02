@@ -166,8 +166,8 @@ async function redeem(request, env) {
 async function grantlogPut(request, env, uid) {
   let b;
   try { b = await request.json(); } catch { return json({ error: "bad json" }, 400); }
-  const bid = String(b?.bid || "");
-  if (!BID_RE.test(bid)) return json({ error: "bad bid" }, 400);
+  const bid = String(b?.bid || "");   // a badge id, or "frame:<id>" for a frame
+  if (!BID_RE.test(bid.replace(/^frame:/, ""))) return json({ error: "bad bid" }, 400);
   const log = await readDoc(env, "grantlog");
   if (b.src == null || b.src === "") {
     if (log[uid]) { delete log[uid][bid]; if (!Object.keys(log[uid]).length) delete log[uid]; }

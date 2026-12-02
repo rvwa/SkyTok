@@ -331,6 +331,7 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
     NSArray<CLDBadgeDef *> *_defs;
     NSMutableArray<UIView *> *_chips;
     UILabel *_more;          // "+N"
+    UIView *_dots;           // 2.1.48: past two badges, the rest folded into a 2×2 of dots
     NSUInteger _visible;     // chips laid out (the rest is counted in _more)
     UIView *_strip;          // 2.1.22: holds the chips, clips them while the row scrolls
     CGFloat _scroll, _panFrom;
@@ -351,6 +352,10 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
         _strip.userInteractionEnabled = NO;
         [self addSubview:_strip];
         [self addSubview:_more];
+        _dots = [UIView new];
+        _dots.userInteractionEnabled = NO;
+        _dots.hidden = YES;
+        [self addSubview:_dots];
         [self addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(cldTap:)]];
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(cldPan:)];
         pan.delegate = self;
@@ -390,7 +395,11 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
     [self setNeedsLayout];
 }
 
+// 2.1.48 (owner: «как должны отображаться бейджики в профиле: если их больше двух, первый и второй отображаются, а
+// остальные сворачиваются в такие точки, и при нажатии — окно», photo 25): two chips and a dots chip, everywhere.
+- (BOOL)folds { return _defs.count > 2; }
 - (NSUInteger)fitCount:(CGFloat)h maxWidth:(CGFloat)maxW {
+    if ([self folds]) return MIN((NSUInteger)2, maxW >= 3 * (h + CLDGap(h)) - CLDGap(h) ? 2 : maxW >= 2 * (h + CLDGap(h)) - CLDGap(h) ? 1 : 0);
     NSUInteger n = _defs.count;
     CGFloat step = h + CLDGap(h);
     CGFloat all = n ? n * step - CLDGap(h) : 0;
@@ -402,6 +411,7 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
 - (CGFloat)widthForHeight:(CGFloat)h maxWidth:(CGFloat)maxW {
     NSUInteger n = _defs.count;
     if (!n || h <= 0) return 0;
+    if ([self folds]) { NSUInteger k = [self fitCount:h maxWidth:maxW]; return maxW >= h ? (k + 1) * (h + CLDGap(h)) - CLDGap(h) : 0; }
     NSUInteger k = [self fitCount:h maxWidth:maxW];
     CGFloat all = n * (h + CLDGap(h)) - CLDGap(h);
     if (k == n) return MIN(all, floor(maxW));   // all of them, or as many as the room shows (the rest scrolls)
@@ -467,6 +477,23 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
     }
     [CATransaction commit];
     NSUInteger rest = _defs.count - _visible;
+    if ([self folds]) {
+        _more.hidden = YES;
+        _dots.hidden = NO;
+        _dots.frame = CGRectMake(x, 0, h, h);
+        while (_dots.subviews.count < 4) [_dots addSubview:[UIView new]];
+        CGFloat d = floor(h * 0.42), gap = h - 2 * d;
+        for (NSUInteger i = 0; i < 4; i++) {
+            UIView *dot = _dots.subviews[i];
+            CLDBadgeDef *def = _visible + i < _defs.count ? _defs[_visible + i] : nil;
+            dot.hidden = def == nil;
+            dot.frame = CGRectMake((i % 2) * (d + gap), (i / 2) * (d + gap), d, d);
+            dot.layer.cornerRadius = d / 2;
+            dot.backgroundColor = def ? [CLDTheme colorFromHex:def.c1] : nil;
+        }
+        return;
+    }
+    _dots.hidden = YES;
     _more.hidden = rest == 0;
     if (rest) {
         _more.text = [NSString stringWithFormat:@"%lu+", (unsigned long)rest];
@@ -510,6 +537,7 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
     if (!_defs.count) return;
     CGFloat x = [t locationInView:self].x, h = self.bounds.size.height;
     NSUInteger i = (NSUInteger)MAX(0, floor((x + _scroll) / (h + CLDGap(h))));
+    if ([self folds] && i >= _visible) { [CLDBadgeCard showList:_defs]; return; }
     [CLDBadgeCard showBadges:_defs startingAt:MIN(i, _defs.count - 1)];
 }
 
@@ -703,7 +731,187 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
 
 @end
 
+// The badge's picture as the card shows it: a glyph filled with its gradient, or its own picture.
+static UIImage *CLDBadgePicture(CLDBadgeDef *d, CGFloat side) {
+    UIImageView *probe = [UIImageView new];
+    CLDSetGlyph(probe, d);
+    UIImage *pic = probe.image;
+    if (!pic || probe.tag == 2) return [pic imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    pic = CLDBadgeSymbol(d, side) ?: pic;
+    UIColor *c1 = [CLDTheme colorFromHex:d.c1], *c2 = [CLDTheme colorFromHex:d.c2];
+    CGSize sz = CGSizeMake(side, side);
+    return [[[[UIGraphicsImageRenderer alloc] initWithSize:sz] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef c = ctx.CGContext;
+        UIImage *m = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        CGRect r = CGRectMake(0, 0, sz.width, sz.height);
+        CGContextTranslateCTM(c, 0, sz.height); CGContextScaleCTM(c, 1, -1);
+        CGContextClipToMask(c, r, m.CGImage);
+        CGContextScaleCTM(c, 1, -1); CGContextTranslateCTM(c, 0, -sz.height);
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGGradientRef g = CGGradientCreateWithColors(cs, (__bridge CFArrayRef)@[(id)c1.CGColor, (id)c2.CGColor], NULL);
+        CGContextDrawLinearGradient(c, g, CGPointZero, CGPointMake(sz.width, sz.height), 0);
+        CGGradientRelease(g); CGColorSpaceRelease(cs);
+    }] imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+
+// 2.1.48 (photo 25): «Значки» — every badge of a profile in a centred Material 3 dialog, five a page, «‹ 1 / 2 ›», «Понятно».
+@interface CLDBadgeListView : UIView
+@end
+@implementation CLDBadgeListView {
+    NSArray<CLDBadgeDef *> *_defs;
+    NSUInteger _page;
+    UIView *_dim, *_card;
+    UIStackView *_rows;
+    UILabel *_pager;
+    UIButton *_prev, *_next;
+}
+static const NSUInteger kPerPage = 5;
+- (instancetype)initWithDefs:(NSArray<CLDBadgeDef *> *)defs frame:(CGRect)f {
+    if ((self = [super initWithFrame:f])) {
+        _defs = defs;
+        CLDTheme *t = CLDTheme.shared;
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _dim = [[UIView alloc] initWithFrame:self.bounds];
+        _dim.autoresizingMask = self.autoresizingMask;
+        _dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
+        [_dim addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(close)]];
+        [self addSubview:_dim];
+        _card = [UIView new];
+        _card.backgroundColor = t.surface;
+        _card.layer.cornerRadius = 28;
+        _card.layer.cornerCurve = kCACornerCurveContinuous;
+        [self addSubview:_card];
+        UILabel *title = [UILabel new];
+        title.text = CLDL(@"Значки");
+        title.font = [t displayFontOfSize:24 weight:UIFontWeightRegular];
+        title.textColor = t.textPrimary;
+        _rows = [UIStackView new];
+        _rows.axis = UILayoutConstraintAxisVertical;
+        _pager = [UILabel new];
+        _pager.font = [t bodyFontOfSize:14 weight:UIFontWeightMedium];
+        _pager.textColor = t.textMuted;
+        _pager.textAlignment = NSTextAlignmentCenter;
+        _prev = [UIButton buttonWithType:UIButtonTypeSystem];
+        _next = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_prev setImage:[UIImage systemImageNamed:@"chevron.left"] forState:UIControlStateNormal];
+        [_next setImage:[UIImage systemImageNamed:@"chevron.right"] forState:UIControlStateNormal];
+        _prev.tintColor = _next.tintColor = t.textPrimary;
+        _prev.accessibilityLabel = CLDL(@"Назад");
+        _next.accessibilityLabel = CLDL(@"Дальше");
+        [_prev addTarget:self action:@selector(prevPage) forControlEvents:UIControlEventTouchUpInside];
+        [_next addTarget:self action:@selector(nextPage) forControlEvents:UIControlEventTouchUpInside];
+        UIStackView *pg = [[UIStackView alloc] initWithArrangedSubviews:@[_prev, _pager, _next]];
+        pg.distribution = UIStackViewDistributionFillEqually;
+        [pg.heightAnchor constraintEqualToConstant:44].active = YES;
+        pg.hidden = defs.count <= kPerPage;
+        UIButton *ok = [UIButton buttonWithType:UIButtonTypeSystem];
+        [ok setTitle:CLDL(@"Понятно") forState:UIControlStateNormal];
+        ok.titleLabel.font = [t bodyFontOfSize:15 weight:UIFontWeightMedium];
+        ok.backgroundColor = t.accentBright;
+        CGFloat lum = 0; [t.accentBright getWhite:&lum alpha:NULL];
+        [ok setTitleColor:lum > 0.6 ? UIColor.blackColor : UIColor.whiteColor forState:UIControlStateNormal];
+        ok.layer.cornerRadius = 22;
+        ok.layer.cornerCurve = kCACornerCurveContinuous;
+        [ok.heightAnchor constraintEqualToConstant:48].active = YES;
+        [ok addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
+        UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[title, _rows, pg, ok]];
+        all.axis = UILayoutConstraintAxisVertical;
+        all.spacing = 14;
+        all.translatesAutoresizingMaskIntoConstraints = NO;
+        [_card addSubview:all];
+        [NSLayoutConstraint activateConstraints:@[
+            [all.topAnchor constraintEqualToAnchor:_card.topAnchor constant:24],
+            [all.leadingAnchor constraintEqualToAnchor:_card.leadingAnchor constant:24],
+            [all.trailingAnchor constraintEqualToAnchor:_card.trailingAnchor constant:-24],
+            [all.bottomAnchor constraintEqualToAnchor:_card.bottomAnchor constant:-20],
+        ]];
+        [self fillPage];
+    }
+    return self;
+}
+- (void)fillPage {
+    CLDTheme *t = CLDTheme.shared;
+    for (UIView *v in _rows.arrangedSubviews) [v removeFromSuperview];
+    NSUInteger pages = MAX(1, (_defs.count + kPerPage - 1) / kPerPage);
+    _page = MIN(_page, pages - 1);
+    for (NSUInteger i = _page * kPerPage; i < MIN(_defs.count, (_page + 1) * kPerPage); i++) {
+        CLDBadgeDef *d = _defs[i];
+        UIImageView *icon = [[UIImageView alloc] initWithImage:CLDBadgePicture(d, 40)];
+        icon.contentMode = UIViewContentModeScaleAspectFit;
+        [icon.widthAnchor constraintEqualToConstant:40].active = YES;
+        [icon.heightAnchor constraintEqualToConstant:40].active = YES;
+        UILabel *name = [UILabel new];
+        name.text = d.title;
+        name.font = [t bodyFontOfSize:16 weight:UIFontWeightBold];
+        name.textColor = t.textPrimary;
+        UILabel *desc = [UILabel new];
+        desc.text = d.desc.length ? d.desc : CLDL(@"Кастомный бейдж SkyTok.");
+        desc.font = [t bodyFontOfSize:13 weight:UIFontWeightRegular];
+        desc.textColor = t.textMuted;
+        desc.numberOfLines = 3;
+        UIStackView *words = [[UIStackView alloc] initWithArrangedSubviews:@[name, desc]];
+        words.axis = UILayoutConstraintAxisVertical;
+        words.spacing = 2;
+        UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[icon, words]];
+        row.spacing = 14;
+        row.alignment = UIStackViewAlignmentCenter;
+        row.layoutMargins = UIEdgeInsetsMake(10, 0, 10, 0);
+        row.layoutMarginsRelativeArrangement = YES;
+        [_rows addArrangedSubview:row];
+        if (i + 1 < MIN(_defs.count, (_page + 1) * kPerPage)) {
+            UIView *line = [UIView new];
+            line.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.1];
+            [line.heightAnchor constraintEqualToConstant:1].active = YES;
+            [_rows addArrangedSubview:line];
+        }
+    }
+    _pager.text = [NSString stringWithFormat:@"%lu / %lu", (unsigned long)_page + 1, (unsigned long)pages];
+    _prev.enabled = _page > 0;
+    _next.enabled = _page + 1 < pages;
+    _prev.alpha = _prev.enabled ? 1 : 0.35;
+    _next.alpha = _next.enabled ? 1 : 0.35;
+    [self setNeedsLayout];
+}
+- (void)prevPage { if (_page > 0) { _page--; [[UISelectionFeedbackGenerator new] selectionChanged]; [self fillPage]; } }
+- (void)nextPage { _page++; [[UISelectionFeedbackGenerator new] selectionChanged]; [self fillPage]; }
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat W = MIN(self.bounds.size.width - 48, 420);
+    CGSize fit = [_card systemLayoutSizeFittingSize:CGSizeMake(W, UILayoutFittingCompressedSize.height)
+                      withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    _card.bounds = CGRectMake(0, 0, W, MIN(fit.height, self.bounds.size.height - 80));
+    _card.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
+}
+- (void)present {
+    _dim.alpha = 0; _card.alpha = 0;
+    _card.transform = CGAffineTransformMakeScale(0.9, 0.9);
+    [UIView animateWithDuration:0.22 animations:^{ self->_dim.alpha = 1; self->_card.alpha = 1; }];
+    [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.3 options:0
+                     animations:^{ self->_card.transform = CGAffineTransformIdentity; } completion:nil];
+}
+- (void)close {
+    [UIView animateWithDuration:0.18 animations:^{ self->_dim.alpha = 0; self->_card.alpha = 0; self->_card.transform = CGAffineTransformMakeScale(0.94, 0.94); }
+                     completion:^(__unused BOOL f) { [self removeFromSuperview]; }];
+}
+- (BOOL)accessibilityPerformEscape { [self close]; return YES; }
+@end
+
 @implementation CLDBadgeCard
+
++ (void)showList:(NSArray<CLDBadgeDef *> *)defs {
+    if (!defs.count) return;
+    UIWindow *win = nil;
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+        if (![s isKindOfClass:UIWindowScene.class] || s.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) win = w;
+    }
+    if (!win) return;
+    [[UIImpactFeedbackGenerator new] impactOccurred];
+    CLDBadgeListView *v = [[CLDBadgeListView alloc] initWithDefs:defs frame:win.bounds];
+    [win addSubview:v];
+    [v layoutIfNeeded];
+    [v present];
+}
 
 + (void)showBadges:(NSArray<CLDBadgeDef *> *)defs startingAt:(NSUInteger)index {
     if (!defs.count) return;

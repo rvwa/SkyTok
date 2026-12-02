@@ -66,6 +66,9 @@ static void CLDKonataPaintWave(CAShapeLayer *w, CGFloat alpha) {
 }
 // Height of the wave at x: crests of different heights (0.69, owner: «каждая волна может чуть выше,
 // ниже другой быть»), repeating every 4 wavelengths so the endless slide stays seamless.
+// 2.1.48 (owner: «добавь конатам чуть желе-физики, чтобы они плющились при ударе об стены»)
+@class CLDKonataView;
+static void CLDKonataWallHit(CLDKonataView *k);
 static CGFloat CLDKonataWaveY(CGFloat x, CGFloat lambda, CGFloat A) {
     CGFloat L = lambda * 4;
     // 0.70 (owner: «более динамичная, больше волны, но не переборщи»): crests 0.3–1.7 × A.
@@ -188,6 +191,17 @@ static NSURL *CLDKonataFile(NSString *key) {
 BOOL CLDKonataHasCustomSound(void) { return CLDKonataFile(@"konata.sound") != nil; }
 BOOL CLDKonataHasCustomImage(void) { return CLDKonataFile(@"konata.image") != nil; }
 
+// 2.1.48 (owner: «при нажатии на чуть-чуть времени становится другая фотка, а потом обычная, как будто анимированно»):
+// konata/tap.png, shown for a moment on a tap.
+static UIImage *gTapImage;
+static BOOL gTapLooked;
+static UIImage *CLDKonataTapImage(void) {
+    if (gTapLooked) return gTapImage;
+    gTapLooked = YES;
+    NSURL *u = CLDKonataFile(@"konata.tapImage");
+    gTapImage = u ? [UIImage imageWithContentsOfFile:u.path] : nil;
+    return gTapImage;
+}
 static UIImage *gImage;
 static UIImage *CLDKonataImage(void) {
     if (gImage) return gImage;
@@ -331,6 +345,9 @@ static void CLDKonataPlaySoundFor(CGFloat side) {
     if (vol <= 0.001) return;
     // 2.1.48 (owner: «сделай им голос ниже, как было, а то слишком высокий»): never above the recording; big ones lower
     float rate = (float)MIN(1.0, MAX(0.6, 62.0 / MAX(1.0, side)));
+    // 2.1.48 (owner: «сделай, что можно разные вариации звука при нажатии ставить»): konata.soundVary, each tap a little
+    // lower or higher than the last (never above the recording)
+    if ([CLDSettings.shared integerForKey:@"konata.soundVary"] == 1) rate *= 0.78 + 0.22 * (arc4random_uniform(1000) / 1000.0);
     if (fabsf(rate - 1) < 0.02 || !CLDKonataPlayPitched(vol, rate)) CLDKonataPlaySound();
 }
 
@@ -340,6 +357,7 @@ typedef NS_ENUM(NSInteger, CLDKState) { CLDKIdle, CLDKHop, CLDKDrag, CLDKFall, C
 
 @interface CLDKonataView : UIImageView
 @property (nonatomic) CGFloat side, speed, x, y, vx, vy, q, tilt, face;
+@property (nonatomic) CGFloat wq, wqv;   // 2.1.48: jelly from a wall: squash across (a spring, so it wobbles back)
 @property (nonatomic) CGFloat hopMin, hopMax, runMin, runMax;
 @property (nonatomic) CLDKState state;
 @property (nonatomic) CFTimeInterval wakeAt;
@@ -350,6 +368,11 @@ typedef NS_ENUM(NSInteger, CLDKState) { CLDKIdle, CLDKHop, CLDKDrag, CLDKFall, C
 @end
 @implementation CLDKonataView
 @end
+static void CLDKonataWallHit(CLDKonataView *k) {
+    CGFloat v = fabs(k.vx);
+    if (v < 120) return;
+    k.wqv += MIN(6.5, v / 220);   // squashed across by the hit, then it springs back
+}
 
 @interface CLDKonataStage : UIView
 @property (nonatomic, strong) NSArray<CLDKonataView *> *konatas;
@@ -426,7 +449,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     CAShapeLayer *w = [CAShapeLayer layer];
     w.name = @"cld.wave";
     w.fillColor = UIColor.clearColor.CGColor;
-    w.lineWidth = 2.2;
+    w.lineWidth = 1.6;
     w.lineCap = kCALineCapRound;
     [st.layer addSublayer:w];
     st.wave = w;
@@ -470,7 +493,8 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     self.waveWidth = width;
     // 0.69: crests of different heights, slid by their whole 4-wave pattern, and the whole wave
     // slowly breathing taller and flatter — livelier, same cost (one path, two animations).
-    const CGFloat lambda = 60, A = 5.0, L = lambda * 4, H = A * 1.6;   // 0.76: plain again
+    // 2.1.48 (owner: «сделай волну для конат как на фото 12»): a thin, tight ripple (the photo's line under the bar)
+    const CGFloat lambda = 30, A = 3.0, L = lambda * 4, H = A * 1.6;
     UIBezierPath *p = [UIBezierPath bezierPath];
     [p moveToPoint:CGPointMake(0, H)];
     for (CGFloat x = 0; x <= width + L; x += 2) [p addLineToPoint:CGPointMake(x, H + CLDKonataWaveY(x, lambda, A))];
@@ -538,8 +562,10 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     // inbox and friends, where no video is under the konatas).
     CFTimeInterval tnow = CACurrentMediaTime();
     if (video) self.lastVideo = tnow;
-    BOOL wantWave = YES;
-    st.wave.hidden = NO;
+    // 2.1.48 (owner: «добавь возможность убрать волну у конат»): konata.wave, on by default
+    id wv = [CLDSettings.shared objectForKey:@"konata.wave"];
+    BOOL wantWave = !wv || [wv boolValue];
+    st.wave.hidden = !wantWave;
     if (wantWave && ![st.wave animationForKey:@"cld.flow"]) { self.waveWidth = 0; [self buildWave:st.bounds.size.width]; }
     NSInteger touch = CLDKonataTouch();
     for (CLDKonataView *k in st.konatas)
@@ -704,8 +730,8 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
                     if (k.flipLeft <= 0) k.tilt = 0;
                     stretch = -0.1;
                 }
-                if (k.x < half + 2) { k.x = half + 2; k.vx = fabs(k.vx) * (k.state == CLDKFall ? 0.5 : 1); k.face = 1; }
-                if (k.x > W - half - 2) { k.x = W - half - 2; k.vx = -fabs(k.vx) * (k.state == CLDKFall ? 0.5 : 1); k.face = -1; }
+                if (k.x < half + 2) { CLDKonataWallHit(k); k.x = half + 2; k.vx = fabs(k.vx) * (k.state == CLDKFall ? 0.5 : 1); k.face = 1; }
+                if (k.x > W - half - 2) { CLDKonataWallHit(k); k.x = W - half - 2; k.vx = -fabs(k.vx) * (k.state == CLDKFall ? 0.5 : 1); k.face = -1; }
                 if (k.y < k.side + 8 && k.vy < 0) { k.y = k.side + 8; k.vy = 0; }
                 if (k.y >= G && k.vy > 0) {
                     CGFloat impact = k.vy;
@@ -715,6 +741,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
                         [self dustAt:k.x ground:G power:(impact - 250) / 1600 side:k.side];
                     if (k.flipLeft > 0) { k.flipLeft = 0; k.tilt = 0; }
                     k.q = MIN(0.24, 0.06 + impact / 5000);
+                    if (impact > 500) k.wqv -= MIN(5, impact / 400);   // 2.1.48: a hard landing wobbles too
                     if (k.state == CLDKFall && impact > 420) {
                         k.vy = -impact * 0.32;   // a bounce after being thrown
                         k.vx *= 0.6;
@@ -734,8 +761,8 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
                 k.vy = (k.vy + pull.y * dt) * drag;
                 k.x += k.vx * dt;
                 k.y += k.vy * dt;
-                if (k.x < half) { k.x = half; k.vx = fabs(k.vx) * 0.7; k.spin = -k.spin * 0.8; }
-                if (k.x > W - half) { k.x = W - half; k.vx = -fabs(k.vx) * 0.7; k.spin = -k.spin * 0.8; }
+                if (k.x < half) { CLDKonataWallHit(k); k.x = half; k.vx = fabs(k.vx) * 0.7; k.spin = -k.spin * 0.8; }
+                if (k.x > W - half) { CLDKonataWallHit(k); k.x = W - half; k.vx = -fabs(k.vx) * 0.7; k.spin = -k.spin * 0.8; }
                 if (k.y < k.side) { k.y = k.side; k.vy = fabs(k.vy) * 0.7; }
                 if (k.y > H) { k.y = H; k.vy = -fabs(k.vy) * 0.7; }
                 k.spin *= pow(0.8, dt);
@@ -750,9 +777,15 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
                 break;
         }
         k.q += (stretch - k.q) * MIN(1, dt * (k.q > stretch ? 9 : 14));
+        // the wall's jelly: a damped spring around 0 (wobbles two or three times, gone in about half a second)
+        if (k.wq != 0 || k.wqv != 0) {
+            k.wqv += (-520 * k.wq - 13 * k.wqv) * dt;
+            k.wq += k.wqv * dt;
+            if (fabs(k.wq) < 0.002 && fabs(k.wqv) < 0.05) { k.wq = 0; k.wqv = 0; }
+        }
         if (k.state != CLDKDrag && k.state != CLDKFloat && k.flipLeft <= 0) k.tilt *= 1 - MIN(1, dt * 6);
         CGAffineTransform t = CGAffineTransformMakeRotation(k.tilt);
-        t = CGAffineTransformScale(t, k.face * (1 + k.q * 0.7), 1 - k.q);
+        t = CGAffineTransformScale(t, k.face * (1 + k.q * 0.7) * (1 - k.wq), (1 - k.q) * (1 + k.wq * 0.6));
         k.transform = t;
         k.layer.position = CGPointMake(k.x, k.y);
     }
@@ -767,6 +800,13 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft] impactOccurred];
     if ((NSInteger)arc4random_uniform(100) < CLDKonataPhraseChance()) [self bubbleOver:k];
     [self heartsOver:k];
+    UIImage *alt = CLDKonataTapImage();
+    if (alt) {
+        k.image = alt;
+        k.wqv -= 3;   // a little pop with the swap
+        __weak CLDKonataView *wk = k;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.38 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ wk.image = CLDKonataImage(); });
+    }
     if (k.state == CLDKIdle) [self hop:k height:20 run:0];
 }
 
@@ -1797,6 +1837,18 @@ static NSArray<NSString *> *CLDWaveHexes(void) {
     UIStackView *imageRow = [self pills:@[CLDL(@"Своя картинка"), CLDL(@"Стандартная")] action:@selector(imagePill:)];
     UIStackView *phraseRow = [self pills:@[CLDL(@"Изменить фразы"), CLDL(@"Стандартные")] action:@selector(phrasePill:)];
     UIStackView *effectRow = [self pills:@[CLDL(@"Своя картинка"), CLDL(@"Сердечки")] action:@selector(effectPill:)];
+    UIStackView *tapRow = [self pills:@[CLDL(@"Своя картинка"), CLDL(@"Убрать")] action:@selector(tapImagePill:)];
+    UISegmentedControl *vary = [[UISegmentedControl alloc] initWithItems:@[CLDL(@"Один звук"), CLDL(@"Разная высота")]];
+    vary.selectedSegmentIndex = MIN(1, MAX(0, [CLDSettings.shared integerForKey:@"konata.soundVary"]));
+    vary.selectedSegmentTintColor = t.accentBright;
+    [vary addTarget:self action:@selector(varyChanged:) forControlEvents:UIControlEventValueChanged];
+    [vary.heightAnchor constraintEqualToConstant:36].active = YES;
+    UISegmentedControl *waveSeg = [[UISegmentedControl alloc] initWithItems:@[CLDL(@"Волна есть"), CLDL(@"Без волны")]];
+    id wv = [CLDSettings.shared objectForKey:@"konata.wave"];
+    waveSeg.selectedSegmentIndex = !wv || [wv boolValue] ? 0 : 1;
+    waveSeg.selectedSegmentTintColor = t.accentBright;
+    [waveSeg addTarget:self action:@selector(waveChanged:) forControlEvents:UIControlEventValueChanged];
+    [waveSeg.heightAnchor constraintEqualToConstant:36].active = YES;
     UISlider *chance = [UISlider new];
     chance.minimumValue = 0;
     chance.maximumValue = 100;
@@ -1847,13 +1899,16 @@ static NSArray<NSString *> *CLDWaveHexes(void) {
         [self caption:CLDL(@"Взаимодействие: нажатие — звук, перенос — поднять и бросить, «Нет» — касания проходят насквозь")], touch,
         [self caption:CLDL(@"Где они ходят: потяни картинку вверх или вниз, двойное касание вернёт как было")],
         _preview, _level,
+        [self caption:CLDL(@"Волна под конатами")], waveSeg,
         [self caption:CLDL(@"Цвет волны")], [self waveColorRow],
         [self caption:CLDL(@"Размер")], size,
         [self caption:CLDL(@"Громкость звука")], volume,
         [self caption:CLDL(@"Звук при нажатии: файл или звук из видео в «Фото»; длиннее 4 с — обрежешь")], soundRow,
+        [self caption:CLDL(@"Вариации звука: каждое нажатие звучит чуть по-другому")], vary,
         [self caption:CLDL(@"Картинка (лучше PNG без фона)")], imageRow, _status,
         [self caption:CLDL(@"Пресеты: картинка и звук вместе. Нажми, чтобы включить, зажми, чтобы удалить")], [self presetRow],
         [self caption:CLDL(@"Эффект при нажатии: своя картинка (PNG без фона) вместо сердечек")], effectRow,
+        [self caption:CLDL(@"Картинка при нажатии: на миг меняется на эту и возвращается")], tapRow,
         [self caption:CLDL(@"Как часто нажатие показывает фразу")], chance, _chanceLabel,
         [self caption:[NSString stringWithFormat:CLDL(@"Фразы при нажатии — через запятую, до %lu штук, каждая до %lu символов. Сейчас: %@"),
                        (unsigned long)kPhraseCount, (unsigned long)kPhraseMax, [CLDKonataPhrases() componentsJoinedByString:@", "]]], phraseRow,
@@ -1956,6 +2011,39 @@ static NSArray<NSString *> *CLDWaveHexes(void) {
         [ws showStatus:ps.count ? [NSString stringWithFormat:CLDL(@"Фраз: %lu (длинные обрезаны до %lu символов)"), (unsigned long)ps.count, (unsigned long)kPhraseMax]
                                 : CLDL(@"Пусто — будут стандартные фразы")];
     }];
+}
+
+- (void)tapImagePill:(UIButton *)b {
+    __weak typeof(self) ws = self;
+    if (b.tag == 1) {
+        CLDRemoveFiles(@"tap.");
+        [CLDSettings.shared setObject:@"" forKey:@"konata.tapImage"];
+        gTapImage = nil; gTapLooked = NO;
+        [self showStatus:CLDL(@"Картинка при нажатии убрана")];
+        return;
+    }
+    CLDKonataPickMediaEx(self, NO, ^(NSString *status) { [ws showStatus:status]; }, ^(UIImage *img) {
+        if (!img) return;
+        CGFloat side = 360, k = MIN(1.0, side / MAX(img.size.width, img.size.height));
+        UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
+        f.opaque = NO; f.scale = 1;
+        UIImage *small = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(img.size.width * k, img.size.height * k) format:f]
+                          imageWithActions:^(__unused UIGraphicsImageRendererContext *c) { [img drawInRect:CGRectMake(0, 0, img.size.width * k, img.size.height * k)]; }];
+        CLDRemoveFiles(@"tap.");
+        if ([UIImagePNGRepresentation(small) writeToURL:[CLDKonataDir() URLByAppendingPathComponent:@"tap.png"] atomically:YES]) {
+            [CLDSettings.shared setObject:@"tap.png" forKey:@"konata.tapImage"];
+            gTapImage = nil; gTapLooked = NO;
+            [ws showStatus:CLDL(@"Картинка при нажатии поставлена")];
+        }
+    });
+}
+- (void)varyChanged:(UISegmentedControl *)c {
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    [CLDSettings.shared setInteger:c.selectedSegmentIndex forKey:@"konata.soundVary"];
+}
+- (void)waveChanged:(UISegmentedControl *)c {
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    [CLDSettings.shared setObject:@(c.selectedSegmentIndex == 0) forKey:@"konata.wave"];
 }
 
 - (void)refreshPreview {

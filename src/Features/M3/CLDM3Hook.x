@@ -2575,6 +2575,15 @@ static void CLDProfilePlate(UIViewController *vc) {
 // screen) until it reaches the top, and opaque full-width strips above it are hidden.
 static const void *kBannerStripsKey = &kBannerStripsKey;
 
+static BOOL CLDHoldsControl(UIView *v) {
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:v];
+    for (int n = 0; q.count && n < 200; n++) {
+        UIView *x = q.firstObject; [q removeObjectAtIndex:0];
+        if ([x isKindOfClass:UIControl.class] || x.gestureRecognizers.count) return YES;
+        [q addObjectsFromArray:x.subviews];
+    }
+    return NO;
+}
 static void CLDBannerToTop(UIView *banner) {
     UIWindow *win = banner.window;
     CGFloat w = banner.bounds.size.width, h = banner.bounds.size.height;
@@ -2604,11 +2613,19 @@ static void CLDBannerToTop(UIView *banner) {
     CGRect f = [banner.superview convertRect:CGRectMake(banner.center.x - w / 2, banner.center.y - h / 2, w, h) toView:nil];
     CGFloat gap = CGRectGetMinY(f);
     if (gap <= 0.5 || gap > 100) return;   // scrolled (the last transform stays) or not a top banner
+    // 2.1.48 (owner: «баннер дёргается, когда свайпаешь профиль вниз»): pulling the profile down moved the banner down and
+    // the scale was worked out again on every frame, a frame late. The gap of the resting profile is kept; a bigger one
+    // (a pull) changes nothing.
+    static const void *kRestGapKey = &kRestGapKey;
+    NSNumber *rest = objc_getAssociatedObject(banner, kRestGapKey);
+    if (rest && gap > rest.doubleValue + 1) return;
+    objc_setAssociatedObject(banner, kRestGapKey, @(gap), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CGFloat sc = (h + gap) / h;
     banner.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(sc, sc), CGAffineTransformMakeTranslation(0, -gap / 2));
 
     NSHashTable *hid = objc_getAssociatedObject(banner, kBannerStripsKey);
     if (!hid) { hid = [NSHashTable weakObjectsHashTable]; objc_setAssociatedObject(banner, kBannerStripsKey, hid, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    for (UIView *v in hid.allObjects) if (CLDHoldsControl(v)) { v.alpha = 1; [hid removeObject:v]; }
     UIView *root = win.rootViewController.view ?: win;
     NSMutableArray<UIView *> *level = [NSMutableArray arrayWithObject:root];
     NSUInteger seen = 0;
@@ -2620,8 +2637,10 @@ static void CLDBannerToTop(UIView *banner) {
             CGRect r = [v convertRect:v.bounds toView:nil];
             CGFloat a = 0;
             [v.backgroundColor getWhite:NULL alpha:&a];
+            // 2.1.48 (owner: «кнопка назад в профиле не работает»): a strip that holds controls (the bar with «‹») is never
+            // hidden: at alpha 0 its buttons took no touches.
             if (![banner isDescendantOfView:v] && CGRectGetMinY(r) <= 1 && CGRectGetMaxY(r) <= gap + 2 && r.size.height >= 10
-                && r.size.width >= win.bounds.size.width * 0.9 && a >= 0.9 && v.alpha > 0.01 && ![hid containsObject:v]) {
+                && r.size.width >= win.bounds.size.width * 0.9 && a >= 0.9 && v.alpha > 0.01 && ![hid containsObject:v] && !CLDHoldsControl(v)) {
                 v.alpha = 0;
                 [hid addObject:v];
                 CLDLog(@"banner: hid %@ %@ over the banner", NSStringFromClass(v.class), NSStringFromCGRect(r));
@@ -2971,8 +2990,9 @@ __attribute__((unused)) static void CLDBannerAutoPlay(UIView *banner) {
 - (void)layoutSubviews {
     %orig;
     UIView *b = (UIView *)self;
+    @try { CLDBannerToTop(b); } @catch (__unused NSException *e) {}   // 2.1.48: in the same pass, not a frame late
     dispatch_async(dispatch_get_main_queue(), ^{
-        @try { CLDBannerRevealImage(b); CLDBannerToTop(b); } @catch (__unused NSException *e) {}
+        @try { CLDBannerRevealImage(b); } @catch (__unused NSException *e) {}
     });
     // 2.1.7 (owner: «видео-баннеры не должны нажиматься при заходе на профиль»): no auto-tap any more. The tap
     // started TikTok's own banner player as if the user had pressed the banner; the muted preview of

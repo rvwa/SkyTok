@@ -36,6 +36,7 @@
 #import "CLDTheme.h"
 #import "CLDFrameAssets.h"
 #import "CLDBadgeView.h"
+#import "CLDLoc.h"
 NSDictionary *CLDSocialMe(NSString *uid);
 
 static BOOL      gEnabled = NO;
@@ -1064,7 +1065,8 @@ static NSString *CLDAvatarFile(UIImageView *iv) {
 static NSInteger CLDFrameKindForUID(NSString *uid) {
     // 2.1.4: only a frame given through the bot / admin panel (badges.json «frame»).
     if (!uid.length) return 0;
-    return [[CLDRegistry.shared frameIDForUID:uid] isEqualToString:@"rays"] ? kRaysKind : 0;
+    NSString *fid = [CLDRegistry.shared frameIDForUID:uid];
+    return [fid isEqualToString:@"rays"] ? kRaysKind : [fid isEqualToString:@"catears"] ? 201 : [fid isEqualToString:@"catears2"] ? 202 : 0;
 }
 __attribute__((unused)) static NSInteger CLDFrameKindForUIDOld(NSString *uid) {
     NSString *me = CLDRegistry.shared.currentUID;
@@ -1328,6 +1330,9 @@ static CGFloat CLDAngelAlpha(UIView *pic, UIView *host) {
 }
 
 static void CLDAngelFollow(UIView *pic);
+static void CLDEarsFollow(UIView *pic);
+static const void *kEnlargeKey = &kEnlargeKey;   // 2.1.48: a picture in TikTok's avatar viewer: its frame shows, big as it is
+static void CLDAngelEnsureClock(void);
 static BOOL gAngelMoved;
 static CFTimeInterval gAngelBusyUntil;
 @interface CLDAngelClock : NSObject
@@ -1360,6 +1365,7 @@ static void CLDAngelOff(UIView *pic) {
 // Puts the glow under the picture's block, on its centre, sized to it; a story ring drawn beside the picture (a
 // sibling around the same centre) stays above it.
 static void CLDAngelFollow(UIView *pic) {
+    CLDEarsFollow(pic);
     CALayer *g = objc_getAssociatedObject(pic, kAngelKey);
     if (!g) return;
     if (!pic.window) { if (g.opacity != 0) { [CATransaction begin]; [CATransaction setDisableActions:YES]; g.opacity = 0; [CATransaction commit]; } return; }
@@ -1368,7 +1374,8 @@ static void CLDAngelFollow(UIView *pic) {
     CGFloat D = pic.bounds.size.width;
     CGPoint c = [pic convertPoint:CGPointMake(CGRectGetMidX(pic.bounds), CGRectGetMidY(pic.bounds)) toView:host];
     CGRect onScreen = [pic convertRect:pic.bounds toView:nil];
-    CGFloat alpha = onScreen.size.width > 200 ? 0 : CLDAngelAlpha(pic, host);   // a picture blown up by a viewer: no glow
+    BOOL viewer = objc_getAssociatedObject(pic, kEnlargeKey) != nil;
+    CGFloat alpha = onScreen.size.width > 200 && !viewer ? 0 : (viewer ? 1 : CLDAngelAlpha(pic, host));   // a picture blown up by a viewer: no glow
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (g.superlayer != host.layer || ![[g valueForKey:@"cldBlock"] isEqual:[NSValue valueWithNonretainedObject:block]]) {
@@ -1440,6 +1447,10 @@ static void CLDAngelSet(UIView *pic, BOOL on) {
         [gAngelPics addObject:pic];
     }
     CLDAngelFollow(pic);
+    CLDAngelEnsureClock();
+}
+
+static void CLDAngelEnsureClock(void) {
     // The avatar's block can move without the picture's own layout (a header that slides, a ring that appears):
     // while glows exist, each is put back on its picture every frame (a position write only when it moved).
     if (gAngelLink) CLDAngelWake();
@@ -1462,6 +1473,69 @@ static void CLDAngelSet(UIView *pic, BOOL on) {
         if (@available(iOS 15.0, *)) gAngelLink.preferredFrameRateRange = CAFrameRateRangeMake(30, 120, 120);
         [gAngelLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
+}
+
+// 2.1.48: «Кошачьи ушки» (photos 13/14): a picture over the avatar, 1.2 × its size, centred, above the picture and its
+// ring. It does not turn with a spinning shape (owner: «под форму аватара она не крутится, но подстраивается»).
+static const void *kEarsKey = &kEarsKey;
+static const NSInteger kEarsKind = 201, kEars2Kind = 202;
+static UIImage *CLDEarsImage(NSInteger kind) {
+    static NSMutableDictionary<NSNumber *, UIImage *> *cache;
+    if (!cache) cache = [NSMutableDictionary dictionary];
+    UIImage *hit = cache[@(kind)];
+    if (hit) return hit;
+    NSString *path = [NSBundle.mainBundle pathForResource:kind == kEars2Kind ? @"cld_frame_catears2" : @"cld_frame_catears" ofType:@"png"];
+    UIImage *img = path ? [UIImage imageWithContentsOfFile:path] : nil;
+    if (img) cache[@(kind)] = img;
+    return img;
+}
+UIImage *CLDFramePictureFor(NSString *fid) {   // menu / profile capsule previews
+    if ([fid isEqualToString:@"catears"]) return CLDEarsImage(kEarsKind);
+    if ([fid isEqualToString:@"catears2"]) return CLDEarsImage(kEars2Kind);
+    return nil;
+}
+static void CLDEarsOff(UIView *pic) {
+    CALayer *e = objc_getAssociatedObject(pic, kEarsKey);
+    if (!e) return;
+    [e removeFromSuperlayer];
+    objc_setAssociatedObject(pic, kEarsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!objc_getAssociatedObject(pic, kAngelKey)) [gAngelPics removeObject:pic];
+}
+static void CLDEarsSet(UIView *pic, NSInteger kind) {
+    BOOL on = (kind == kEarsKind || kind == kEars2Kind) && pic.bounds.size.width >= 18 && fabs(pic.bounds.size.width - pic.bounds.size.height) <= 3;
+    UIImage *img = on ? CLDEarsImage(kind) : nil;
+    if (!img) { CLDEarsOff(pic); return; }
+    CALayer *e = objc_getAssociatedObject(pic, kEarsKey);
+    if (!e) {
+        e = [CALayer layer];
+        e.name = @"cld.ears";
+        e.contentsGravity = kCAGravityResizeAspect;
+        objc_setAssociatedObject(pic, kEarsKey, e, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!gAngelPics) gAngelPics = [NSHashTable weakObjectsHashTable];
+        [gAngelPics addObject:pic];
+    }
+    if (e.contents != (__bridge id)img.CGImage) { e.contents = (__bridge id)img.CGImage; e.contentsScale = img.scale; }
+    CLDAngelFollow(pic);
+    CLDAngelEnsureClock();
+}
+static void CLDEarsFollow(UIView *pic) {
+    CALayer *e = objc_getAssociatedObject(pic, kEarsKey);
+    if (!e) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!pic.window) { e.opacity = 0; [CATransaction commit]; return; }
+    UIView *block = nil, *host = CLDAngelHost(pic, &block);
+    if (!host || !block) { [CATransaction commit]; CLDEarsOff(pic); return; }
+    CGFloat D = pic.bounds.size.width;
+    CGPoint c = [pic convertPoint:CGPointMake(CGRectGetMidX(pic.bounds), CGRectGetMidY(pic.bounds)) toView:host];
+    CGRect onScreen = [pic convertRect:pic.bounds toView:nil];
+    BOOL viewer = objc_getAssociatedObject(pic, kEnlargeKey) != nil;
+    CGFloat alpha = onScreen.size.width > 200 && !viewer ? 0 : (viewer ? 1 : CLDAngelAlpha(pic, host));
+    if (e.superlayer != host.layer || host.layer.sublayers.lastObject != e) { [e removeFromSuperlayer]; [host.layer addSublayer:e]; gAngelMoved = YES; }
+    if (fabs(e.bounds.size.width - D * 1.2) > 0.3) e.bounds = CGRectMake(0, 0, D * 1.2, D * 1.2);
+    if (fabs(e.position.x - c.x) > 0.1 || fabs(e.position.y - c.y) > 0.1) { e.position = c; gAngelMoved = YES; }
+    if (fabs(e.opacity - alpha) > 0.01) { e.opacity = alpha; gAngelMoved = YES; }
+    [CATransaction commit];
 }
 
 static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
@@ -1515,14 +1589,17 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             if (uid) {
                 BOOL had = objc_getAssociatedObject(target, kAngelKey) != nil;
                 CLDAngelSet(target, ok);
-                objc_setAssociatedObject(target, kAngelFileKey, ok ? file : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-                objc_setAssociatedObject(target, kAngelPicKey, ok && shown ? CLDWeakBoxOf(shown) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                if (ok && !had) objc_setAssociatedObject(target, kAngelAtKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                BOOL ears = (kind == kEarsKind || kind == kEars2Kind) && !CLDInBanner(target) && (!byURL || CLDURLIsAvatar(iv) == 1);
+                CLDEarsSet(target, ears ? kind : 0);
+                BOOL any = ok || ears;
+                objc_setAssociatedObject(target, kAngelFileKey, any ? file : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                objc_setAssociatedObject(target, kAngelPicKey, any && shown ? CLDWeakBoxOf(shown) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (any && !had) objc_setAssociatedObject(target, kAngelAtKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 if (ok != had) {
                     static int said;
                     if (said++ < 40) CLDLog(@"frame: glow %@ %@ in %@", ok ? @"on" : @"off", uid, NSStringFromClass(host.class));
                 }
-            } else if (objc_getAssociatedObject(target, kAngelKey)) {
+            } else if (objc_getAssociatedObject(target, kAngelKey) || objc_getAssociatedObject(target, kEarsKey)) {
                 NSString *had = objc_getAssociatedObject(target, kAngelFileKey);
                 // 2.1.48 (owner's crash report of 27.11, 2.1.44: objc_retain on a freed object in a layout pass): the picture
                 // was kept as a non-retained NSValue, and reading it back retained a picture already freed. A weak box now.
@@ -1534,6 +1611,7 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
                     CLDAngelFollow(target);
                 } else if (!samePicture) {
                     CLDAngelSet(target, NO);
+                    CLDEarsOff(target);
                     objc_setAssociatedObject(target, kAngelPicKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     static int said;
                     if (said++ < 40) CLDLog(@"frame: glow off in %@ (another picture, user unknown)", NSStringFromClass(host.class));
@@ -2668,6 +2746,99 @@ static BOOL CLDIsStoryRing(UIView *v) {
 %end
 
 // 2.1.1 version gate: a revoked version installs none of these hooks (explicit %ctor instead of Logos auto-init).
+
+// 2.1.48 (owner: «в «Активность», если написано, что несколько человек лайкнуло, форма аватара не применяется на них»): the
+// notices' stacked avatars (TikTokNoticeImpl.MultipleAvatarView) are plain image views; each gets the shape.
+%hook _TtC16TikTokNoticeImpl18MultipleAvatarView
+- (void)layoutSubviews {
+    %orig;
+    @try {
+        NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:((UIView *)self).subviews];
+        for (int n = 0; q.count && n < 40; n++) {
+            UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+            CGSize b = v.bounds.size;
+            if ([v isKindOfClass:UIImageView.class] && b.width >= 14 && fabs(b.width - b.height) < 2) CLDShapeAvatar(v.superview ?: v, v, nil);
+            else [q addObjectsFromArray:v.subviews];
+        }
+    } @catch (__unused NSException *e) {}
+}
+%end
+
+// 2.1.48 (owner: «после нажатия на аватарку в своём профиле там не отображается рамка, а также она становится квадратной»;
+// «когда зажимаешь в профиле аватарку, там должна быть кнопка «Скачать», по ней скачивается фото аватара»). TikTok's own
+// avatar viewer (TTKEnlargeAvatarViewController): the picture gets the mod's shape and frame like any avatar, the frame is
+// kept although the picture is big, and a «Скачать фото» pill under it saves the largest avatar picture to Photos.
+static NSString *CLDLargestAvatarURL(id user) {
+    for (NSString *k in @[@"avatarLarger", @"avatar1080x1080", @"avatar720x720", @"avatarMedium", @"avatarThumb"]) {
+        id m = CLDKV(user, k);
+        for (NSString *lk in @[@"originURLList", @"URLList", @"urlList"]) {
+            id list = CLDKV(m, lk);
+            if ([list isKindOfClass:NSArray.class]) for (id u in list) if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"]) return u;
+        }
+    }
+    return nil;
+}
+@interface CLDAvatarSaver : NSObject
+@end
+@implementation CLDAvatarSaver
++ (void)save:(UIButton *)b {
+    UIViewController *vc = (UIViewController *)objc_getAssociatedObject(b, @selector(save:));
+    id user = CLDKV(vc, @"user");
+    NSString *url = user ? CLDLargestAvatarURL(user) : nil;
+    UIImageView *iv = CLDKV(vc, @"avatarImageView");
+    void (^store)(UIImage *) = ^(UIImage *img) {
+        if (!img) { [b setTitle:CLDL(@"Не получилось") forState:UIControlStateNormal]; return; }
+        UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil);
+        [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+        [b setTitle:CLDL(@"Сохранено в «Фото»") forState:UIControlStateNormal];
+    };
+    [b setTitle:CLDL(@"Сохраняю…") forState:UIControlStateNormal];
+    if (!url) { store([iv isKindOfClass:UIImageView.class] ? iv.image : nil); return; }
+    [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:url] completionHandler:^(NSData *d, __unused NSURLResponse *r, __unused NSError *e) {
+        UIImage *img = d ? [UIImage imageWithData:d] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{ store(img ?: ([iv isKindOfClass:UIImageView.class] ? iv.image : nil)); });
+    }] resume];
+}
+@end
+static const void *kSaveBtnKey = &kSaveBtnKey;
+%hook TTKEnlargeAvatarViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    @try {
+        UIViewController *vc = (UIViewController *)self;
+        UIView *iv = CLDKV(self, @"avatarImageView");
+        if (![iv isKindOfClass:UIView.class]) return;
+        objc_setAssociatedObject(iv, kEnlargeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        id user = CLDKV(self, @"user");
+        NSString *uid = user ? [CLDRegistry.shared uidFromUser:user] : nil;
+        UIView *container = CLDKV(self, @"avatarContainerView");
+        CLDShapeAvatar([container isKindOfClass:UIView.class] ? container : iv.superview, iv, uid);
+        UIButton *b = objc_getAssociatedObject(self, kSaveBtnKey);
+        if (!b) {
+            b = [UIButton buttonWithType:UIButtonTypeSystem];
+            [b setTitle:CLDL(@"Скачать фото") forState:UIControlStateNormal];
+            [b setImage:[UIImage systemImageNamed:@"arrow.down.to.line"] forState:UIControlStateNormal];
+            b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+            b.tintColor = UIColor.whiteColor;
+            b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.16];
+            b.layer.cornerRadius = 20;
+            b.layer.cornerCurve = kCACornerCurveContinuous;
+            b.contentEdgeInsets = UIEdgeInsetsMake(0, 18, 0, 18);
+            b.titleEdgeInsets = UIEdgeInsetsMake(0, 6, 0, -6);
+            objc_setAssociatedObject(b, @selector(save:), vc, OBJC_ASSOCIATION_ASSIGN);
+            [b addTarget:CLDAvatarSaver.class action:@selector(save:) forControlEvents:UIControlEventTouchUpInside];
+            objc_setAssociatedObject(self, kSaveBtnKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [vc.view addSubview:b];
+        }
+        CGRect a = [iv convertRect:iv.bounds toView:vc.view];
+        [b sizeToFit];
+        CGFloat w = MAX(160, b.bounds.size.width + 12);
+        b.frame = CGRectMake((vc.view.bounds.size.width - w) / 2, CGRectGetMaxY(a) + 28, w, 40);
+        [vc.view bringSubviewToFront:b];
+    } @catch (__unused NSException *e) {}
+}
+%end
+
 BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;

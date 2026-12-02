@@ -71,6 +71,7 @@ const GENITIVE = {
 const EMOJI = { developer: "💻", supporter: "💖", old: "⏳", bughunter: "🐞", tester: "🧪", manager: "🛡", helper: "⚙️", idea: "💡", friend: "🤝", sweet: "🍬", zhyrny: "🍔", media: "🎬", promocoder: "🎟", promocoder_secret: "🗝", dolbaeb: "💩", artist: "🎨", burgerking: "🍔" };
 const OWNER_LABEL = "небесного";   // «… от небесного» — the owner; other admins set theirs with «подпись …»
 const isCustom = (bid) => /^c\d+$/.test(bid);
+const FRAMES = [["catears", "Кошачьи ушки"], ["catears2", "Ушки · глитч"]];
 
 fs.mkdirSync(DATA, { recursive: true, mode: 0o700 });
 
@@ -202,7 +203,8 @@ async function putBadges(doc, etag) {
 }
 function entryOf(doc, uid) {
   const e = doc[uid] && typeof doc[uid] === "object" ? doc[uid] : {};
-  return { ...e, badges: Array.isArray(e.badges) ? [...e.badges] : [], grants: { ...(e.grants || {}) }, custom: { ...(e.custom || {}) } };
+  return { ...e, badges: Array.isArray(e.badges) ? [...e.badges] : [], grants: { ...(e.grants || {}) }, custom: { ...(e.custom || {}) },
+    frames: Array.isArray(e.frames) ? [...e.frames] : [] };
 }
 function grantRecord(doc) {
   const owner = String(doc._owner || "");
@@ -216,6 +218,7 @@ async function editEntry(uid, profile, fn) {
     if (profile?.uniqueId) e.name = profile.uniqueId.toLowerCase();
     if (profile?.nickname) e.nick = profile.nickname;
     fn(e, doc);
+    if (!e.frames?.length) delete e.frames;   // entryOf adds an empty list; badges.json keeps none
     doc[uid] = e;
     if (await putBadges(doc, etag)) return e;
   }
@@ -432,6 +435,9 @@ function panelKeyboard(token, e) {
   }
   // 2.1.17 (owner: «убери возможность отдельно выдавать рамку «Ангельское свечение», она идёт в комплект бейджу
   // Саппортера»; «добавь «не рекомендовано»»): no frame button any more; recommended / not recommended side by side.
+  // 2.1.49 (owner 02.12, photos 13/14): frames the owner gives, kept in badges.json "frames" (the mod reads them there).
+  const fr = new Set(e.frames);
+  rows.push(FRAMES.map(([id, title]) => ({ text: `${fr.has(id) ? "✅" : "▫️"} 🖼 ${title}`, callback_data: `fm:${token}:${id}` })));
   const bad = e._rec && e._rec.kind === "bad";
   rows.push([{ text: `${e._rec && !bad ? "✅" : "▫️"} 👍 Рекомендовано`, callback_data: `rc:${token}` },
     { text: `${bad ? "✅" : "▫️"} ⛔ Не рекомендовано`, callback_data: `nr:${token}` }]);
@@ -1131,6 +1137,24 @@ async function onCallback(cb) {
                 : "напиши причину рекомендации ответом на это сообщение (до 140 символов). «-» — без причины.");
       return s.chat ? answer(cb, "Напиши причину ответом на вопрос бота")
                     : tg("answerCallbackQuery", { callback_query_id: cb.id, url: `https://t.me/${botName}` }).catch(() => answer(cb, "Причину — в личку боту"));
+    }
+    if (kind === "fm" && FRAMES.some(([id]) => id === b)) {
+      let on = false;
+      const profile = cache.get(uid)?.profile;
+      const e = await editEntry(uid, profile, (en) => {
+        if (en.frames.includes(b)) en.frames = en.frames.filter((x) => x !== b);
+        else { en.frames.push(b); on = true; }
+      });
+      e.frames = e.frames || [];
+      await noteGrant(uid, "frame:" + b, on ? cb.from : null);
+      console.log(`${on ? "+" : "-"}frame ${b} -> ${uid} by tg ${me}`);
+      const title = FRAMES.find(([id]) => id === b)[1];
+      const name = profile?.uniqueId || e.name;
+      const whoTT = name ? `@${esc(name)}` : `<code>${esc(uid)}</code>`;
+      await announce(s, on ? `${whoTT} получил рамку «${title}» SkyTok от ${esc(labelOf(s.summoner))} 🐱` : `${whoTT} больше не носит рамку «${title}»`);
+      await drawPanel(s, a, e);
+      if (!s.inlinePanel) await drawCard(s, e);
+      return answer(cb, on ? `Рамка «${title}» выдана` : "Рамка снята");
     }
     if (kind === "bh" && (b === "1" || b === "2")) {
       const profile = cache.get(uid)?.profile;

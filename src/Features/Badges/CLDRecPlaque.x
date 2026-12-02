@@ -280,6 +280,9 @@ static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
     self.layer.cornerRadius = MIN(8, h / 2);
     BOOL pic = _icon.image && !_icon.hidden;
     CGFloat s = CLDChipIcon(h);
+    // 2.1.48 (owner: «фото рамки в надписи, какая рамка надета в профиле, сделай побольше»): the frame's picture is bigger than
+    // the pill and spills over its edges a little
+    if ([self.kind isEqualToString:@"frame"]) { s = MIN(30, h + 8); self.clipsToBounds = NO; }
     _icon.frame = CGRectMake(8, (h - s) / 2, s, s);
     _label.hidden = !_label.text.length;
     _label.frame = pic ? CGRectMake(8 + s + 6, 0, MAX(0, self.bounds.size.width - (8 + s + 6) - 12), h) : CGRectInset(self.bounds, 12, 0);
@@ -767,8 +770,12 @@ static NSArray<NSString *> *CLDPlateKinds(NSString *uid) {
     return k;
 }
 static NSString *CLDFrameName(NSString *fid) {
+    if ([fid isEqualToString:@"catears"]) return CLDL(@"Кошачьи ушки");
+    if ([fid isEqualToString:@"catears2"]) return CLDL(@"Кошачьи ушки · глитч");
     return [fid isEqualToString:@"rays"] || !fid.length ? CLDL(@"Ангельское свечение") : fid;
 }
+UIImage *CLDFramePictureFor(NSString *fid);   // CLDAvatarHook.x (2.1.48)
+static UIImage *CLDFramePic(NSString *fid) { return CLDFramePictureFor(fid) ?: CLDAvatarFramePreview(200); }
 static NSString *CLDPlateTitle(NSString *kind, NSString *uid) {
     if ([kind isEqualToString:@"frame"]) return CLDFrameName([CLDRegistry.shared frameIDForUID:uid]);
     return [kind isEqualToString:@"bad"] ? CLDL(@"Не рекомендуемый") : CLDL(@"Рекомендуемый");
@@ -840,7 +847,7 @@ static UIColor *CLDHexColor(uint32_t c, CGFloat a) {
     self.backgroundColor = CLDHexColor(tone, 0.16);
     self.layer.borderColor = CLDHexColor(tone, 0.38).CGColor;
     BOOL frame = [kind isEqualToString:@"frame"];
-    _pic.image = frame ? CLDAvatarFramePreview(200) : nil;
+    _pic.image = frame ? CLDFramePic([CLDRegistry.shared frameIDForUID:uid]) : nil;
     _pic.hidden = !frame || !_pic.image;
     NSString *t = CLDPlateTitle(kind, uid);
     _title.text = frame ? t : [([kind isEqualToString:@"bad"] ? @"⛔ " : @"✅ ") stringByAppendingString:t];
@@ -929,11 +936,11 @@ static void CLDLayoutCapsules(UIView *header) {
             c.backgroundColor = [tgBlue colorWithAlphaComponent:0.16];
             continue;
         }
-        UIImage *pic = frame ? CLDAvatarFramePreview(200) : [UIImage systemImageNamed:bad ? @"minus.circle.fill" : @"checkmark.seal.fill"];
+        UIImage *pic = frame ? CLDFramePic(fid) : [UIImage systemImageNamed:bad ? @"minus.circle.fill" : @"checkmark.seal.fill"];
         c.icon.image = pic;
         c.icon.hidden = pic == nil;
         c.icon.tintColor = bad ? UIColor.systemRedColor : acc;
-        NSString *frameName = [fid isEqualToString:@"rays"] || !fid.length ? CLDL(@"Ангельское свечение") : fid;
+        NSString *frameName = CLDFrameName(fid);
         c.label.text = frame ? (pic ? frameName : [@"🖼 " stringByAppendingString:frameName])
                      : bad ? CLDL(@"Не рекомендовано") : (pic ? CLDL(@"Рекомендовано") : CLDL(@"✅ Рекомендовано"));
         c.label.textColor = UIColor.labelColor;

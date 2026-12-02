@@ -23,4 +23,5 @@ void CLDBadgeImage(NSString *url, void (^cb)(UIImage *img));
 // The card shown for a badge: name, description, who granted it and when.
 @interface CLDBadgeCard : NSObject
 + (void)showBadges:(NSArray<CLDBadgeDef *> *)defs startingAt:(NSUInteger)index;
++ (void)showList:(NSArray<CLDBadgeDef *> *)defs;   // 2.1.48: all of them, five a page (photo 25)
 @end

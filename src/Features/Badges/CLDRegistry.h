@@ -87,7 +87,8 @@ extern NSString * const CLDBadgesFeedURL;       // default badges server URL; em
 - (NSArray<CLDBadgeDef *> *)badgeDefsForUID:(NSString *)uid;
 - (NSArray<NSString *> *)badgesForUID:(NSString *)uid;
 // 2.1.4: frames given through the bot / admin panel (badges.json entry "frame", e.g. "rays").
-- (NSString *)frameIDForUID:(NSString *)uid;
+- (NSArray<NSString *> *)framesForUID:(NSString *)uid;   // 2.1.48: frames the account holds ("rays", "catears", "catears2")
+- (NSString *)frameIDForUID:(NSString *)uid;               // the one it wears
 - (NSDictionary *)frameInfoForUID:(NSString *)uid;   // {frame, at?, by?}
 - (BOOL)anyFrames;
 - (BOOL)setFrame:(NSString *)frameID forUID:(NSString *)uid name:(NSString *)name;   // nil = take it away

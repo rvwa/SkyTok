@@ -348,6 +348,10 @@ void CLDSocialResetBinding(NSString *uid, void (^done)(BOOL ok, NSString *msg)) 
 
 NSString *CLDRegionJokeKey(void);   // CLDRegionHook.x (2.1.4)
 // The frame and handle the logged-in user shows to everyone (0.84): sent when they change.
+static void CLDSocialSyncSelf(void);
+void CLDSocialSyncSoon(void) {   // 2.1.48: a frame picked in the menu goes out at once
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDSocialSyncSelf(); });
+}
 static void CLDSocialSyncSelf(void) {
     NSString *uid = [CLDRegistry.shared currentUID];
     // 2.1.40: once the server verifies accounts, only a verified one shows its frame / handle to others
@@ -371,6 +375,11 @@ static void CLDSocialSyncSelf(void) {
     id onServer = CLDSocialMe(uid)[@"gp"];
     NSString *serverGP = [onServer isKindOfClass:NSString.class] ? onServer : @"";
     if (![gp isEqualToString:serverGP]) f[@"gp"] = gp.length ? gp : (id)NSNull.null;
+    // 2.1.48: the frame worn (avatar.frameID) for the others' phones
+    id frPick = [CLDSettings.shared objectForKey:@"avatar.frameID"];
+    NSString *fr = [frPick isKindOfClass:NSString.class] ? frPick : @"";
+    id frServer = CLDSocialMe(uid)[@"fr"];
+    if (![fr isEqualToString:[frServer isKindOfClass:NSString.class] ? frServer : @""]) f[@"fr"] = fr.length ? fr : (id)NSNull.null;
     NSString *nameKey = name.length ? [NSString stringWithFormat:@"%@:%@", uid, name] : nil;
     if (nameKey && ![sentName isEqual:nameKey] && (CLDSocialMe(uid) || f.count)) f[@"name"] = name;
     if (!f.count) return;
