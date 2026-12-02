@@ -572,6 +572,7 @@ static UIImage *CLDFrameImage(NSInteger kind) {
 @end
 @implementation CLDAvatarWeakBox
 @end
+static CLDAvatarWeakBox *CLDWeakBoxOf(id o) { CLDAvatarWeakBox *b = [CLDAvatarWeakBox new]; b.obj = o; return b; }
 
 static BOOL CLDClips(UIView *v) { return v.clipsToBounds || v.layer.masksToBounds || v.layer.mask != nil; }
 
@@ -1139,7 +1140,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFileUIDStore;
 static BOOL gFileUIDDirty;
 static NSString *CLDFileUIDPath(void) {
     NSString *dir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-    return [dir stringByAppendingPathComponent:@"skytok-avatar-uids.plist"];
+    return [dir stringByAppendingPathComponent:@"skytok-avatar-uids-2.plist"];   // 2.1.48: a fresh store (the old one lent frames)
 }
 static void CLDFileUIDLoad(void) {
     if (gFileUIDStore) return;
@@ -1159,19 +1160,26 @@ static void CLDFileUIDSaveSoon(void) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [copy writeToFile:CLDFileUIDPath() atomically:YES]; });
     });
 }
+// 2.1.48 (owner: «у рандом людей, у которых мода даже нет, есть рамка ангельское свечение»; «иногда даже у групп рамка
+// есть»): every account without its own photo shows the same default picture file, and a group shows a member's picture.
+// One file seen on two different accounts was handed to whoever was learned last, so the last frame wearer with the
+// default picture lent the frame to everyone with it. Such a file is now marked shared ("*") and names nobody.
+static NSString * const kSharedFile = @"*";
 static NSString *CLDFileUIDGet(NSString *file) {
     if (!file || !NSThread.isMainThread) return nil;
     CLDFileUIDLoad();
-    return gFileUIDStore[file];
+    NSString *uid = gFileUIDStore[file];
+    return [uid isEqualToString:kSharedFile] ? nil : uid;
 }
-// YES when this file was new or belonged to someone else.
+// YES when this file was new.
 static BOOL CLDFileUIDSet(NSString *file, NSString *uid) {
     if (!file || !uid.length || !NSThread.isMainThread) return NO;
     CLDFileUIDLoad();
-    if ([gFileUIDStore[file] isEqualToString:uid]) return NO;
-    gFileUIDStore[file] = uid;
+    NSString *had = gFileUIDStore[file];
+    if ([had isEqualToString:uid] || [had isEqualToString:kSharedFile]) return NO;
+    gFileUIDStore[file] = had ? kSharedFile : uid;
     CLDFileUIDSaveSoon();
-    return YES;
+    return !had;
 }
 static void CLDRelayout(UIView *v);
 static void CLDRelayoutAllSoon(void) {
@@ -1213,7 +1221,7 @@ void CLDAvatarLearnUser(id user, NSString *uid) {
 // exactly with them, and a story ring stays on top of it. A bright rim hugs the avatar's own shape; the rim, the rays
 // and the sparks turn with the shape when it spins (one clock for all, CLDShapes).
 static const void *kAngelKey = &kAngelKey;      // on the picture: its glow (CALayer)
-static const CGFloat kAngelSpan = 1.9;          // the glow's side, in avatar diameters
+static const CGFloat kAngelSpan = 1.5;          // the glow's side, in avatar diameters (2.1.48, owner: «сделай его поменьше»: was 1.9)
 static NSHashTable<UIView *> *gAngelPics;       // pictures wearing the glow (weak)
 static CADisplayLink *gAngelLink;
 
@@ -1508,7 +1516,7 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
                 BOOL had = objc_getAssociatedObject(target, kAngelKey) != nil;
                 CLDAngelSet(target, ok);
                 objc_setAssociatedObject(target, kAngelFileKey, ok ? file : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-                objc_setAssociatedObject(target, kAngelPicKey, ok && shown ? [NSValue valueWithNonretainedObject:shown] : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(target, kAngelPicKey, ok && shown ? CLDWeakBoxOf(shown) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 if (ok && !had) objc_setAssociatedObject(target, kAngelAtKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 if (ok != had) {
                     static int said;
@@ -1516,11 +1524,13 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
                 }
             } else if (objc_getAssociatedObject(target, kAngelKey)) {
                 NSString *had = objc_getAssociatedObject(target, kAngelFileKey);
-                NSValue *pic = objc_getAssociatedObject(target, kAngelPicKey);
-                BOOL samePicture = (file && had && [file isEqualToString:had]) || (shown && pic.nonretainedObjectValue == shown);
+                // 2.1.48 (owner's crash report of 27.11, 2.1.44: objc_retain on a freed object in a layout pass): the picture
+                // was kept as a non-retained NSValue, and reading it back retained a picture already freed. A weak box now.
+                CLDAvatarWeakBox *pic = objc_getAssociatedObject(target, kAngelPicKey);
+                BOOL samePicture = (file && had && [file isEqualToString:had]) || (shown && [pic isKindOfClass:CLDAvatarWeakBox.class] && pic.obj == shown);
                 BOOL loading = !file && shown && CACurrentMediaTime() - [objc_getAssociatedObject(target, kAngelAtKey) doubleValue] < 2.5;
                 if (!samePicture && loading) {
-                    objc_setAssociatedObject(target, kAngelPicKey, [NSValue valueWithNonretainedObject:shown], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    objc_setAssociatedObject(target, kAngelPicKey, CLDWeakBoxOf(shown), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     CLDAngelFollow(target);
                 } else if (!samePicture) {
                     CLDAngelSet(target, NO);

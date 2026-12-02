@@ -10,6 +10,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
+import zlib from "node:zlib";
 
 const DATA = process.env.SKYTOK_DATA || "/var/lib/skytok";
 const PORT = Number(process.env.PORT || 8787);
@@ -93,7 +94,9 @@ setInterval(() => accounts.sweep(accountsEnv).catch((e) => console.error("accoun
 const isBadgesPath = (p) =>
   p === "/badges.json" || p === "/me.json" || p === "/rec.json" || p === "/rebind.json" || p === "/verify.json" ||
   /^\/verify\/\d{1,30}(\/check)?$/.test(p) ||
-  /^\/(me|sec|rec)\/\d{1,30}$/.test(p) || /^\/rebind\/\d{1,30}(\/ok)?$/.test(p) || /^\/img\/[A-Za-z0-9_-]{1,64}\.png$/.test(p);
+  /^\/(me|sec|rec)\/\d{1,30}$/.test(p) || /^\/rebind\/\d{1,30}(\/ok)?$/.test(p) || /^\/img\/[A-Za-z0-9_-]{1,64}\.png$/.test(p) ||
+  p === "/promo" || p === "/promo.json" || p === "/promo/redeem" || p === "/grantlog.json" ||
+  /^\/promo\/[A-Za-z0-9-]{12,14}\/revoke$/.test(p) || /^\/grantlog\/\d{1,30}$/.test(p);
 
 // ---- static big files straight from disk ----------------------------------------------------------------
 const TYPES = { zip: "application/zip", ipa: "application/octet-stream", ttf: "font/ttf", otf: "font/otf" };
@@ -262,6 +265,44 @@ async function sendSite(req, res, p) {
   res.end(req.method === "HEAD" ? undefined : body);
 }
 
+// ---- 2.1.48 (owner 02.12): crash / hang / lag / memory reports from the mod, sent quietly in the background ------------
+// POST /logs, gzip JSON ≤ 64 KB → /var/lib/skytok/logs-in/<YYYY-MM-DD>/<install>-<at>.json.gz, kept 14 days, read over SSH
+// only (no public read). ≤ 20 a day per install, ≤ 2000 a day in all. 204 taken · 400 bad · 413 too large · 429 limit.
+// Goes away with the mod's switch once the crashes are fixed (owner).
+const LOGS_IN = path.join(DATA, "logs-in");
+const LOGS_MAX = 64 * 1024, LOGS_PER_INSTALL = 20, LOGS_PER_DAY = 2000, LOGS_KEEP_DAYS = 14;
+const LOG_KINDS = new Set(["crash", "hang", "lag", "memory"]);
+let logsPruned = "";
+async function takeLog(req, res) {
+  const reply = (status, obj) => { res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }); res.end(obj ? JSON.stringify(obj) : undefined); };
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) { size += c.length; if (size > LOGS_MAX) return reply(413, { error: "too_large" }); chunks.push(c); }
+  const raw = Buffer.concat(chunks);
+  let body;
+  try {
+    const text = String(req.headers["content-encoding"] || "").includes("gzip")
+      ? zlib.gunzipSync(raw, { maxOutputLength: 1024 * 1024 }).toString("utf8") : raw.toString("utf8");
+    body = JSON.parse(text);
+  } catch { return reply(400, { error: "bad_body" }); }
+  if (!body || typeof body !== "object" || !/^[A-Za-z0-9-]{8,64}$/.test(String(body.install || "")) || !LOG_KINDS.has(body.kind))
+    return reply(400, { error: "bad_body" });
+  const day = new Date().toISOString().slice(0, 10);
+  const dir = path.join(LOGS_IN, day);
+  await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+  const names = await fsp.readdir(dir);
+  if (names.length >= LOGS_PER_DAY || names.filter((n) => n.startsWith(body.install + "-")).length >= LOGS_PER_INSTALL)
+    return reply(429, { error: "limit" });
+  const gz = String(req.headers["content-encoding"] || "").includes("gzip") ? raw : zlib.gzipSync(raw);
+  await fsp.writeFile(path.join(dir, `${body.install}-${Date.now()}.json.gz`), gz, { mode: 0o600 });
+  if (logsPruned !== day) {   // once a day: days older than LOGS_KEEP_DAYS go
+    logsPruned = day;
+    const cut = new Date(Date.now() - LOGS_KEEP_DAYS * 86400_000).toISOString().slice(0, 10);
+    for (const d of await fsp.readdir(LOGS_IN)) if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d < cut) await fsp.rm(path.join(LOGS_IN, d), { recursive: true, force: true });
+  }
+  return reply(204);
+}
+
 const server = http.createServer(async (req, res) => {
   const ip = clientIP(req);
   const write = req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS";
@@ -286,6 +327,7 @@ const server = http.createServer(async (req, res) => {
       const authed = !!(req.headers.authorization || req.headers["x-skytok-device"]);
       if (authed && peek("authfail", ip) < 1) { audit({ ip, m: req.method, p, s: 429, why: "authfail" }); return tooMany(res, 600); }
     }
+    if (p === "/logs" && req.method === "POST") { await takeLog(req, res); return; }
     if ((req.method === "GET" || req.method === "HEAD") && (PATCHER_LINKS.has(p) || p === "/patcher.json")) {
       await sendPatcherLink(req, res, p);
       return;

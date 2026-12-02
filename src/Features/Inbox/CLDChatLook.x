@@ -11,10 +11,12 @@
 #import "CLDSettings.h"
 #import "CLDTheme.h"
 #import "CLDLogger.h"
+#import "CLDGlassPlate.h"
 
 static BOOL CLDChatLookOn(void) { return YES; }
 static const void *kSavedKey = &kSavedKey;
 static const void *kMaskKey = &kMaskKey;   // our corner mask of a header button
+static const CGFloat kHeadPlate = 38;      // 2.1.48: the header buttons' plates, a little under TikTok's 44-46 pt buttons
 
 static void CLDRestyle(UIView *v, UIColor *bg, CGFloat radius) {
     if (!objc_getAssociatedObject(v, kSavedKey))
@@ -57,16 +59,42 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
     [p closePath];
     return p;
 }
-static void CLDGroupMask(UIView *v, CGFloat tl, CGFloat tr, CGFloat br, CGFloat bl) {
+// 2.1.48 (owner: «кнопки чуть меньше»): the plate is drawn inside the button (`r`), the button keeps its size and hit area.
+static void CLDGroupMask(UIView *v, CGRect r, CGFloat tl, CGFloat tr, CGFloat br, CGFloat bl) {
     CAShapeLayer *m = objc_getAssociatedObject(v, kMaskKey);
     if (v.layer.mask && v.layer.mask != m) return;   // TikTok's own mask stays
     if (!m) { m = [CAShapeLayer layer]; objc_setAssociatedObject(v, kMaskKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     m.frame = v.bounds;
-    m.path = CLDCornerPath(v.bounds, tl, tr, br, bl).CGPath;
+    m.path = CLDCornerPath(r, tl, tr, br, bl).CGPath;
     if (v.layer.mask != m) v.layer.mask = m;
     [CATransaction commit];
+}
+
+// 2.1.48 (owner: «новый вид чатов сделай и под ликвид глас»): with the Liquid Glass design every surface of the chat look is
+// the tab bar's glass (CLDGlassPlate, one shared capture for the whole chat) instead of a tonal fill. `r` is in the host's
+// bounds; `shape` (or a radius) is the plate's outline. Nil host / not glass: the plate goes.
+static const void *kGlassPlateKey = &kGlassPlateKey;
+static void CLDChatGlass(UIView *host, BOOL on, CGRect r, UIBezierPath *shape, CGFloat radius, BOOL lightUI) {
+    CLDGlassPlate *g = objc_getAssociatedObject(host, kGlassPlateKey);
+    if (!on) {
+        if (g) { [g removeFromSuperview]; objc_setAssociatedObject(host, kGlassPlateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        return;
+    }
+    if (!g) {
+        g = [[CLDGlassPlate alloc] initWithGroup:@"cld.chat.glass"];
+        objc_setAssociatedObject(host, kGlassPlateKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (g.superview != host) [host insertSubview:g atIndex:0];
+    else if (host.subviews.firstObject != g) [host sendSubviewToBack:g];
+    if (!CGRectEqualToRect(g.frame, r)) g.frame = r;
+    g.lightUI = lightUI;
+    if (shape) {
+        UIBezierPath *p = [shape copy];
+        [p applyTransform:CGAffineTransformMakeTranslation(-r.origin.x, -r.origin.y)];
+        g.shape = p;
+    } else { g.shape = nil; g.radius = radius; }
 }
 
 // 2.1.14 (owner: «новый вид чатов не работает, кнопки интерфейса должны быть как на фото»; the photo is the reference's chat).
@@ -103,6 +131,7 @@ static void CLDChatLookApply(UIViewController *vc) {
     UIColor *tonal = [UIColor colorWithRed:sv + (ar - sv) * mixA green:sv + (ag - sv) * mixA blue:sv + (ab - sv) * mixA alpha:0.97];
     // the reference's chat: the back button, the input and the round buttons by it on a neutral surface, call · menu in the accent
     UIColor *plain = dark ? [UIColor colorWithWhite:0.16 alpha:0.96] : [UIColor colorWithWhite:0.93 alpha:0.97];
+    BOOL glass = t.design == CLDDesignGlass;
     // 2.1.6 (owner: «новый вид чатов делает обои в чатах чёрными, хотя должен менять только интерфейс»): the page itself
     // (and with it the chat's wallpaper) is left alone; only the input, the header's buttons and the bubbles change.
     CGFloat H = root.bounds.size.height, W = root.bounds.size.width;
@@ -125,7 +154,9 @@ static void CLDChatLookApply(UIViewController *vc) {
                 CGRect bf = [box.superview convertRect:box.superview.bounds toView:root];
                 if (bf.size.height <= 64 && bf.size.width > 140 && bf.size.width < W - 20) box = box.superview; else break;
             }
-            CLDRestyle(box, plain, MIN(box.bounds.size.height / 2, 26));
+            CGFloat br = MIN(box.bounds.size.height / 2, 26);
+            CLDRestyle(box, glass ? UIColor.clearColor : plain, br);
+            CLDChatGlass(box, glass, box.bounds, nil, br, !dark);
             inputBox = box;
             continue;
         }
@@ -134,7 +165,7 @@ static void CLDChatLookApply(UIViewController *vc) {
             CLDClearPlates(v);
             if (CGRectGetMidX(f) < W * 0.25) backBtn = v;
             else if (CGRectGetMidX(f) > W * 0.5) [headRight addObject:v];
-            else CLDRestyle(v, plain, 14);
+            else { CLDRestyle(v, glass ? UIColor.clearColor : plain, 14); CLDChatGlass(v, glass, v.bounds, nil, 14, !dark); }
             continue;
         }
         // the buttons round the input (camera, gallery, stickers, «+», the heart)
@@ -174,20 +205,32 @@ static void CLDChatLookApply(UIViewController *vc) {
         CGRect nf = i + 1 < headRight.count ? [headRight[i + 1] convertRect:headRight[i + 1].bounds toView:root] : CGRectNull;
         BOOL joinL = !CGRectIsNull(pf) && CGRectGetMinX(f) - CGRectGetMaxX(pf) <= 12 && fabs(CGRectGetMidY(f) - CGRectGetMidY(pf)) < 6;
         BOOL joinR = !CGRectIsNull(nf) && CGRectGetMinX(nf) - CGRectGetMaxX(f) <= 12 && fabs(CGRectGetMidY(f) - CGRectGetMidY(nf)) < 6;
-        CGFloat big = MIN(f.size.width, f.size.height) / 2, small = 5;
-        CLDRestyle(v, tonal, 0);
-        CLDGroupMask(v, joinL ? small : big, joinR ? small : big, joinR ? small : big, joinL ? small : big);
+        CGFloat inV = MAX(0, (v.bounds.size.height - kHeadPlate) / 2), inH = MIN(2.5, inV);
+        CGRect r = CGRectInset(v.bounds, inH, inV);
+        CGFloat big = MIN(r.size.width, r.size.height) / 2, small = 5;
+        CGFloat tl = joinL ? small : big, tr = joinR ? small : big;
+        if (glass) {
+            CLDRestyle(v, UIColor.clearColor, 0);
+            CAShapeLayer *m = objc_getAssociatedObject(v, kMaskKey);
+            if (m && v.layer.mask == m) v.layer.mask = nil;
+            CLDChatGlass(v, YES, r, CLDCornerPath(r, tl, tr, tr, tl), 0, !dark);
+        } else {
+            CLDChatGlass(v, NO, CGRectZero, nil, 0, NO);
+            CLDRestyle(v, tonal, 0);
+            CLDGroupMask(v, r, tl, tr, tr, tl);
+        }
     }
     // 2.1.47 (owner: «кружок для стрелочки назад чуть меньше»): the back button's circle was the button's own size, a
     // few points under the call · menu group beside it. The circle is now as tall as that group (a plate behind the
     // arrow, centred on it; the button and its hit area stay TikTok's).
+    // 2.1.48: as tall as the group's plates (kHeadPlate), smaller than the button when the button is bigger
     if (backBtn) {
-        CGFloat own = MIN(backBtn.bounds.size.width, backBtn.bounds.size.height), D = own;
-        for (UIView *h in headRight) D = MAX(D, MIN(h.bounds.size.width, h.bounds.size.height));
-        D = MIN(D, 48);
+        CGFloat own = MIN(backBtn.bounds.size.width, backBtn.bounds.size.height), D = kHeadPlate;
+        for (UIView *h in headRight) D = MIN(D, h.bounds.size.height);
+        if (!headRight.count) D = MIN(own, kHeadPlate);
         static const void *kPlateKey = &kPlateKey;
         CALayer *plate = objc_getAssociatedObject(backBtn, kPlateKey);
-        if (D - own < 1) {
+        if (fabs(D - own) < 1) {
             [plate removeFromSuperlayer];
             objc_setAssociatedObject(backBtn, kPlateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             CLDRestyle(backBtn, plain, own / 2);
@@ -205,19 +248,25 @@ static void CLDChatLookApply(UIViewController *vc) {
             CGRect b = backBtn.bounds;
             plate.frame = CGRectMake(CGRectGetMidX(b) - D / 2, CGRectGetMidY(b) - D / 2, D, D);
             plate.cornerRadius = D / 2;
-            plate.backgroundColor = plain.CGColor;
+            plate.backgroundColor = glass ? UIColor.clearColor.CGColor : plain.CGColor;
             if (backBtn.layer.masksToBounds) backBtn.layer.masksToBounds = NO;
             [CATransaction commit];
         }
+        CGRect bb = backBtn.bounds;
+        CLDChatGlass(backBtn, glass, CGRectMake(CGRectGetMidX(bb) - D / 2, CGRectGetMidY(bb) - D / 2, D, D), nil, D / 2, !dark);
+        if (glass && fabs(D - own) < 1) CLDRestyle(backBtn, UIColor.clearColor, own / 2);
     }
     for (UIView *v in bottom) {
         if (inputBox && [v isDescendantOfView:inputBox]) continue;   // the mic inside the input stays plain
         CLDClearPlates(v);
-        CLDRestyle(v, plain, MIN(v.bounds.size.width, v.bounds.size.height) / 2);
+        CGFloat rr = MIN(v.bounds.size.width, v.bounds.size.height) / 2;
+        CLDRestyle(v, glass ? UIColor.clearColor : plain, rr);
+        CLDChatGlass(v, glass, v.bounds, nil, rr, !dark);
     }
     for (UIView *c in chips) {
         UIView *cv = ((UICollectionViewCell *)c).contentView;
-        CLDRestyle(cv, plain, MIN(14, cv.bounds.size.height / 2));
+        CLDRestyle(cv, glass ? UIColor.clearColor : plain, MIN(14, cv.bounds.size.height / 2));
+        CLDChatGlass(cv, glass, cv.bounds, nil, MIN(14, cv.bounds.size.height / 2), !dark);
         cv.layer.masksToBounds = YES;
     }
     // 2.1.19 (owner's photo 5: «когда в чате нет обоев, то всё норм, а когда есть, появляется такая полоса»): with a

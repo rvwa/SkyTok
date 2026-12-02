@@ -95,14 +95,34 @@ static CGRect CLDContentIn(UIView *row, UIView *skip) {
 }
 
 static BOOL gTaller;   // the row height hook is in: there is a line for the time under the message
-%group TimeHeight
-%hook AWEIMMessageBaseCellView
-- (CGFloat)calculateCellHeight {
-    CGFloat h = %orig;
-    if (!CLDTimeOn() || h <= 0 || !CLDIsPersonMessage(self)) return h;
-    id msg = CLDSafeKV(self, @"message");
+// 2.1.48 (owner: «время всё так же налезает на сообщение, посмотри, как в маргиТе всё рассчитывается»): the reference adds
+// its 20 dp to the row itself. Here the room was added in the base class only, but the text, user and reply rows measure
+// themselves (their own -calculateCellHeight), so those rows never got it and the time sat on the bubble. Every one of
+// them adds it now, once per measurement (the outermost call; an override that calls super does not add it twice).
+static int gHeightDepth;
+static CGFloat CLDWithTimeRoom(id cell, CGFloat h) {
+    if (gHeightDepth > 0 || !CLDTimeOn() || h <= 0 || !CLDIsPersonMessage(cell)) return h;
+    id msg = CLDSafeKV(cell, @"message");
     return CLDMessageTime(msg) > 0 ? h + kTimeLine : h;
 }
+%group TimeHeight
+%hook AWEIMMessageBaseCellView
+- (CGFloat)calculateCellHeight { gHeightDepth++; CGFloat h = %orig; gHeightDepth--; return CLDWithTimeRoom(self, h); }
+%end
+%end
+%group TimeHeightUser
+%hook AWEIMUserMessageCellView
+- (CGFloat)calculateCellHeight { gHeightDepth++; CGFloat h = %orig; gHeightDepth--; return CLDWithTimeRoom(self, h); }
+%end
+%end
+%group TimeHeightText
+%hook AWEIMTextMessageCellView
+- (CGFloat)calculateCellHeight { gHeightDepth++; CGFloat h = %orig; gHeightDepth--; return CLDWithTimeRoom(self, h); }
+%end
+%end
+%group TimeHeightReply
+%hook AWEIMCommonReplyMessageCellView
+- (CGFloat)calculateCellHeight { gHeightDepth++; CGFloat h = %orig; gHeightDepth--; return CLDWithTimeRoom(self, h); }
 %end
 %end
 
@@ -201,4 +221,17 @@ BOOL CLDModDisabled(void);
     char rt[4] = {0};
     if (m) method_getReturnType(m, rt, sizeof rt);
     if (m && rt[0] == 'd' && method_getNumberOfArguments(m) == 2) { %init(TimeHeight); gTaller = YES; }
+    if (!gTaller) return;
+    // the rows that measure themselves: hooked only where the class has a measurement of its own, with the same shape
+    BOOL (^own)(NSString *) = ^BOOL(NSString *name) {
+        Class k = objc_getClass(name.UTF8String);
+        if (!k) return NO;
+        Method km = class_getInstanceMethod(k, @selector(calculateCellHeight)), sm = class_getInstanceMethod(class_getSuperclass(k), @selector(calculateCellHeight));
+        char t[4] = {0};
+        if (km) method_getReturnType(km, t, sizeof t);
+        return km && km != sm && t[0] == 'd';
+    };
+    if (own(@"AWEIMUserMessageCellView")) %init(TimeHeightUser);
+    if (own(@"AWEIMTextMessageCellView")) %init(TimeHeightText);
+    if (own(@"AWEIMCommonReplyMessageCellView")) %init(TimeHeightReply);
 }

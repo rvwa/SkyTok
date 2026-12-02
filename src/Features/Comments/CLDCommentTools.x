@@ -492,10 +492,33 @@ static NSArray<UIImage *> *CLDFramesNear(UIView *v, NSArray<NSNumber *> **delays
     NSURL *url = CLDImageURLOf(iv);   // 2.1.38
     UIImage *shown = iv.image;
     if (![url isKindOfClass:NSURL.class]) { [self saveImage:shown]; return; }
-    [[NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
-        UIImage *img = data ? [UIImage imageWithData:data] : nil;
-        [self saveImage:img ?: shown];
+    // 2.1.48 (owner: «когда фото из комментов качаешь, TikTok вылетает»): the answer came on a network thread and the
+    // message on screen was shown from there; the rest runs on the main thread now, and a JPEG / PNG goes as its own bytes
+    [[NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, __unused NSURLResponse *r, __unused NSError *e) {
+        UIImage *img = data.length ? [UIImage imageWithData:data] : nil;
+        const uint8_t *b = data.length > 4 ? data.bytes : NULL;
+        BOOL native = b && ((b[0] == 0xFF && b[1] == 0xD8) || !memcmp(b, "\x89PNG", 4));
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (img && native) [self saveData:data fallback:img];
+            else [self saveImage:img ?: shown];
+        });
     }] resume];
+}
+- (void)saveData:(NSData *)data fallback:(UIImage *)img {
+    [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus st) {
+        if (st != PHAuthorizationStatusAuthorized && st != PHAuthorizationStatusLimited) {
+            dispatch_async(dispatch_get_main_queue(), ^{ CLDToast(@"Нет доступа к Фото"); });
+            return;
+        }
+        [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
+            [[PHAssetCreationRequest creationRequestForAsset] addResourceWithType:PHAssetResourceTypePhoto data:data options:nil];
+        } completionHandler:^(BOOL ok, __unused NSError *e) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (ok) CLDToast(CLDL(@"Фото сохранено"));
+                else [self saveImage:img];
+            });
+        }];
+    }];
 }
 @end
 

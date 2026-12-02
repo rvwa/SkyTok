@@ -865,7 +865,16 @@ static CGFloat CLDPixel(CGFloat v) { CGFloat s = UIScreen.mainScreen.scale; retu
 
 #pragma mark design systems (0.85)
 
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return YES; }
+// 2.1.48 (owner: «когда ликвид глас таббар двигаешь, вместе с этим и видео перематывается»): the drop ran together with
+// every gesture under the bar, TikTok's seek drag of the video included. Gestures outside the bar now wait for the drop
+// (it fails at once when the touch is not on the open tab), and never run together with it.
+static BOOL CLDGestureOutside(UIGestureRecognizer *o, UIView *bar) { return !o.view || ![o.view isDescendantOfView:bar]; }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o {
+    return !(g == _press && CLDGestureOutside(o, self));
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)o {
+    return g == _press && CLDGestureOutside(o, self);
+}
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     if (g != _press) return YES;
     CLDM3Item *sel = [self selectedItem];
@@ -2666,6 +2675,11 @@ static UIColor *CLDScreenColorAt(UIWindow *win, CGPoint p) {
 // under the banner (one render each), down to 56 pt: the page's colour is where both settle, the band above it is the
 // strip, and the strip is filled with the page's colour (a layer right above the banner, under the header's content).
 static const void *kBannerStripFillKey = &kBannerStripFillKey;
+@interface CLDWeakView : NSObject
+@property (nonatomic, weak) UIView *view;
+@end
+@implementation CLDWeakView
+@end
 static BOOL CLDScreenColumn(UIWindow *win, CGFloat x, CGFloat y0, int n, uint8_t *out) {
     CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx = CGBitmapContextCreate(out, 1, (size_t)n, 8, 4, sp, kCGImageAlphaPremultipliedLast);
@@ -2682,29 +2696,51 @@ static CGFloat CLDPxDist(const uint8_t *a, const uint8_t *b) {
     return (fabs((double)a[0] - b[0]) + fabs((double)a[1] - b[1]) + fabs((double)a[2] - b[2])) / (3 * 255.0);
 }
 // The page's colour under the banner and how tall the band between them is (0: none).
+// 2.1.48 (owner's photo 4: the band still there): the right-hand column ran through the avatar and its glow (the side-avatar
+// header), the two columns never agreed and the old 3 pt sample (the band itself) was used. Two columns close to one edge
+// are read now, the left edge first, then the right one; the page is where the pair settles in its lower half.
 static UIColor *CLDBannerPageUnder(UIWindow *win, CGRect pic, CGFloat bottom, CGFloat *strip) {
     enum { N = 56 };
-    uint8_t L[N * 4], R[N * 4];
-    memset(L, 0, sizeof L); memset(R, 0, sizeof R);
+    uint8_t A[N * 4], B[N * 4];
     if (bottom + N > win.bounds.size.height - 2) return nil;
-    if (!CLDScreenColumn(win, CGRectGetMinX(pic) + pic.size.width * 0.03, bottom, N, L)) return nil;
-    if (!CLDScreenColumn(win, CGRectGetMinX(pic) + pic.size.width * 0.97, bottom, N, R)) return nil;
-    // the page: the deepest rows where both columns agree and are opaque
-    const uint8_t *g = NULL;
-    for (int i = N - 1; i >= N / 2 && !g; i--)
-        if (L[i * 4 + 3] > 200 && R[i * 4 + 3] > 200 && CLDPxDist(L + i * 4, R + i * 4) < 0.05) g = L + i * 4;
-    if (!g) return nil;
-    int band = 0;
-    while (band < N / 2 && (CLDPxDist(L + band * 4, g) > 0.06 || CLDPxDist(R + band * 4, g) > 0.06)) band++;
-    if (strip) *strip = band;
-    return [UIColor colorWithRed:g[0] / 255.0 green:g[1] / 255.0 blue:g[2] / 255.0 alpha:1];
+    const CGFloat sides[2][2] = { { 0.010, 0.026 }, { 0.990, 0.974 } };   // inside the 15 pt margin TikTok keeps its text in
+    for (int side = 0; side < 2; side++) {
+        memset(A, 0, sizeof A); memset(B, 0, sizeof B);
+        if (!CLDScreenColumn(win, CGRectGetMinX(pic) + pic.size.width * sides[side][0], bottom, N, A)) continue;
+        if (!CLDScreenColumn(win, CGRectGetMinX(pic) + pic.size.width * sides[side][1], bottom, N, B)) continue;
+        // the page: the deepest rows where both columns agree, are opaque and stay the same for 4 rows
+        const uint8_t *g = NULL;
+        for (int i = N - 1; i >= N / 2 && !g; i--) {
+            if (A[i * 4 + 3] < 200 || B[i * 4 + 3] < 200 || CLDPxDist(A + i * 4, B + i * 4) > 0.05) continue;
+            BOOL steady = YES;
+            for (int k = 1; k <= 3 && steady; k++) steady = CLDPxDist(A + i * 4, A + (i - k) * 4) < 0.04;
+            if (steady) g = A + i * 4;
+        }
+        if (!g) continue;
+        int band = 0;
+        while (band < N / 2 && (CLDPxDist(A + band * 4, g) > 0.06 || CLDPxDist(B + band * 4, g) > 0.06)) band++;
+        if (strip) *strip = band;
+        static int told;
+        if (told++ < 2) CLDLog(@"banner: page colour read at the %@ edge, band %d pt", side ? @"right" : @"left", band);
+        return [UIColor colorWithRed:g[0] / 255.0 green:g[1] / 255.0 blue:g[2] / 255.0 alpha:1];
+    }
+    return nil;
 }
 static UIColor *CLDBannerGround(UIView *banner, UIImageView *pic, CGFloat *stripOut) {
     UIWindow *win = banner.window;
-    NSString *sig = [NSString stringWithFormat:@"%p|%ld|%.3f|%.0f", pic.image, (long)banner.traitCollection.userInterfaceStyle,
-                     CLDAccentHue(), round([pic convertRect:pic.bounds toView:nil].size.width)];
+    // 2.1.48 (owner: «свайпы в профиле не работают, всё дёргается»; «баннер дёргается, когда свайпаешь профиль вниз»): the
+    // key held the picture's width on screen, which changes on every frame of a pull (the banner stretches), so each frame
+    // rendered the whole window two or three times. The key is the picture and the theme only; a look is at most twice a
+    // second, and never while the profile moves.
+    NSString *sig = [NSString stringWithFormat:@"%p|%ld|%.3f", pic.image, (long)banner.traitCollection.userInterfaceStyle, CLDAccentHue()];
     NSArray *have = objc_getAssociatedObject(banner, kBannerGroundKey);
     CFTimeInterval now = CACurrentMediaTime();
+    if (have.count >= 5 && now - [have[3] doubleValue] < 0.5) { if (stripOut) *stripOut = [have[4] doubleValue]; return have[1]; }
+    for (UIView *v = banner.superview; v; v = v.superview) {
+        if (![v isKindOfClass:UIScrollView.class]) continue;
+        UIScrollView *sv = (UIScrollView *)v;
+        if ((sv.isTracking || sv.isDragging || sv.isDecelerating) && have.count >= 5) { if (stripOut) *stripOut = [have[4] doubleValue]; return have[1]; }
+    }
     // the same picture and theme: kept, but looked at again twice in the first seconds (the accent tint of the page may
     // land after the picture)
     if ([have.firstObject isEqual:sig] && ([have[2] integerValue] >= 3 || now - [have[3] doubleValue] < 0.6)) {
@@ -2780,6 +2816,54 @@ static void CLDBannerFade(UIView *banner, UIImageView *pic) {
     g.frame = CGRectMake(b.origin.x, top, b.size.width, H);
     if (g.superlayer != banner.layer) [banner.layer addSublayer:g];
     else if (banner.layer.sublayers.lastObject != g) { [g removeFromSuperlayer]; [banner.layer addSublayer:g]; }
+    // 2.1.48: the band may be a dark plate of TikTok's lying OVER the banner (then a fill under it does not show): the
+    // topmost opaque full-width view of the band's colour at the band takes the page's colour (its own is kept)
+    static const void *kBandViewKey = &kBandViewKey, *kBandSigKey = &kBandSigKey, *kBandOrigKey = &kBandOrigKey;
+    UIWindow *win = banner.window;
+    CGRect picOnScreen = [pic convertRect:pic.bounds toView:nil];
+    NSString *bandSig = [NSString stringWithFormat:@"%.0f|%@", strip, ground];
+    if (win && strip > 0.5 && ![objc_getAssociatedObject(banner, kBandSigKey) isEqual:bandSig]) {
+        objc_setAssociatedObject(banner, kBandSigKey, bandSig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CGPoint p = CGPointMake(CGRectGetMinX(picOnScreen) + 3, CGRectGetMaxY(picOnScreen) + MIN(strip / 2, 6));
+        BOOL fh = fill.hidden;
+        fill.hidden = YES;
+        UIColor *bandColor = CLDScreenColorAt(win, p);
+        fill.hidden = fh;
+        CGFloat br = 0, bg = 0, bb = 0;
+        [bandColor getRed:&br green:&bg blue:&bb alpha:NULL];
+        __block UIView *top = nil;
+        __block int seen = 0;
+        __block void (^walk)(UIView *);
+        void (^visit)(UIView *) = ^(UIView *v) {
+            if (seen++ > 1500 || v.hidden || v.alpha < 0.05) return;
+            CGRect r = [v convertRect:v.bounds toView:nil];
+            if (!CGRectContainsPoint(r, p)) { if (v.clipsToBounds) return; }
+            else if (v != banner && ![v isDescendantOfView:banner] && r.size.height <= 80 && r.size.width >= win.bounds.size.width * 0.9) {
+                CGFloat r2 = 0, g2 = 0, b2 = 0, a2 = 0;
+                if ([v.backgroundColor getRed:&r2 green:&g2 blue:&b2 alpha:&a2] && a2 > 0.9 && fabs(r2 - br) + fabs(g2 - bg) + fabs(b2 - bb) < 0.18) top = v;
+            }
+            for (UIView *c in v.subviews) walk(c);
+        };
+        walk = visit;
+        if (bandColor) visit(win);
+        walk = nil;
+        UIView *old = ((CLDWeakView *)objc_getAssociatedObject(banner, kBandViewKey)).view;
+        if (old && old != top) {
+            id orig = objc_getAssociatedObject(old, kBandOrigKey);
+            old.backgroundColor = orig == NSNull.null ? nil : orig;
+            objc_setAssociatedObject(old, kBandOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        CLDWeakView *box = [CLDWeakView new];
+        box.view = top;
+        objc_setAssociatedObject(banner, kBandViewKey, top ? box : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (top) CLDLog(@"banner: band is %@ %@, given the page colour", NSStringFromClass(top.class), NSStringFromCGRect([top convertRect:top.bounds toView:nil]));
+    }
+    UIView *bandView = ((CLDWeakView *)objc_getAssociatedObject(banner, kBandViewKey)).view;
+    if (bandView) {
+        if (!objc_getAssociatedObject(bandView, kBandOrigKey))
+            objc_setAssociatedObject(bandView, kBandOrigKey, bandView.backgroundColor ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (![bandView.backgroundColor isEqual:ground]) bandView.backgroundColor = ground;
+    }
     // the band below the banner: a fill right above the banner in its superview (the header's content stays on top)
     CGFloat below = strip - (low - CGRectGetMaxY(b));
     UIView *sup = banner.superview;

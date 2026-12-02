@@ -249,16 +249,54 @@ static void CLDVerifyPostComment(NSString *aweme, NSString *text, void (^done)(B
     });
 }
 
-static void CLDVerifyDeleteComment(NSString *cid, NSString *aweme) {
-    if (!cid.length || !aweme.length) return;
+// 2.1.48 (owner: «сообщение для верификации само не удаляется»): -deleteCommentsWithCids:itemID: is the creator's removal of
+// comments under their OWN video; the code is under someone else's video, so the server left it. A comment of one's own is
+// taken back the way its long-press «Удалить» does it (+deleteCommentItemWithID:shouldUnfavorite:referString:
+// requestPosition:completion:), every argument passed by the type TikTok declares; the creator's call stays as a backup.
+static void CLDVerifyDeleteOne(NSString *cid, NSString *aweme) {
     Class svc = objc_getClass("TTKCommentNetworkService");
+    SEL one = NSSelectorFromString(@"deleteCommentItemWithID:shouldUnfavorite:referString:requestPosition:completion:");
+    Method m = svc ? class_getClassMethod(svc, one) : NULL;
+    if (m && method_getNumberOfArguments(m) == 7) {
+        @try {
+            NSMethodSignature *sig = [NSMethodSignature signatureWithObjCTypes:method_getTypeEncoding(m)];
+            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+            inv.target = svc;
+            inv.selector = one;
+            void (^answered)(void *, void *) = ^(void *a, __unused void *b) {
+                CLDLog(@"verify: TikTok answered the removal of the code's comment (%ld)", (long)((intptr_t)a & 0xff));
+            };
+            id idArg = cid, refer = @"comment_panel", block = answered;
+            long long zero = 0;
+            BOOL ok = YES;
+            for (NSUInteger i = 2; i < 7 && ok; i++) {
+                const char *t = [sig getArgumentTypeAtIndex:i];
+                if (t[0] == '@') {
+                    id v = i == 2 ? idArg : i == 4 ? refer : i == 6 ? block : nil;
+                    [inv setArgument:&v atIndex:(NSInteger)i];
+                } else if (strchr("cCiIsSlLqQB", t[0])) [inv setArgument:&zero atIndex:(NSInteger)i];
+                else ok = NO;
+            }
+            if (ok) {
+                [inv retainArguments];
+                [inv invoke];
+                CLDLog(@"verify: asked TikTok to remove the code's comment %@", cid);
+            } else CLDLog(@"verify: the removal call has another shape here");
+        } @catch (NSException *e) { CLDLog(@"verify: removal call failed %@", e.reason); }
+    }
     SEL del = NSSelectorFromString(@"deleteCommentsWithCids:itemID:completion:");
-    Method m = svc ? class_getClassMethod(svc, del) : NULL;
-    if (!m || method_getNumberOfArguments(m) != 5) { CLDLog(@"verify: no way to delete the comment here"); return; }
-    void (^after)(void) = ^{ CLDLog(@"verify: the comment with the code was deleted"); };
-    // 2.1.45: only the request; the list on screen is TikTok's own business (taking the comment out of it while TikTok was
+    Method bm = svc && aweme.length ? class_getClassMethod(svc, del) : NULL;
+    if (bm && method_getNumberOfArguments(bm) == 5) {
+        void (^after)(void) = ^{};
+        @try { ((void (*)(id, SEL, id, id, id))objc_msgSend)(svc, del, @[cid], aweme, after); } @catch (__unused NSException *e) {}
+    }
+}
+static void CLDVerifyDeleteComment(NSString *cid, NSString *aweme, NSString *postedCid) {
+    // 2.1.45: only requests; the list on screen is TikTok's own business (taking the comment out of it while TikTok was
     // still putting it in was the crash after a code written by hand)
-    @try { ((void (*)(id, SEL, id, id, id))objc_msgSend)(svc, del, @[cid], aweme, after); } @catch (__unused NSException *e) {}
+    if (cid.length) CLDVerifyDeleteOne(cid, aweme);
+    if (postedCid.length && ![postedCid isEqualToString:cid]) CLDVerifyDeleteOne(postedCid, aweme);
+    if (!cid.length && !postedCid.length) CLDLog(@"verify: no comment id to remove");
 }
 
 // Ask the server to look. done: 1 verified, 0 not there (yet), -1 failed (message for the person).
@@ -279,7 +317,7 @@ static void CLDVerifyCheck(void (^done)(NSInteger result, NSString *msg)) {
             CLDVSet(@"until", uid, nil);
             NSString *cid = [j[@"cid"] isKindOfClass:NSString.class] ? j[@"cid"] : gCodeCid;
             NSString *aweme = [j[@"aweme"] isKindOfClass:NSString.class] ? j[@"aweme"] : gCodeAweme;
-            CLDVerifyDeleteComment(cid, aweme);
+            CLDVerifyDeleteComment(cid, aweme, gCodeCid);
             gCodeCid = gCodeAweme = nil;
             CLDLog(@"verify: account verified");
             [NSNotificationCenter.defaultCenter postNotificationName:CLDVerifyChangedNotification object:nil];

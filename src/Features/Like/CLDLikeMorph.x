@@ -142,7 +142,7 @@ static BOOL CLDTintOn(void) {
     return (!on || [on boolValue]) && (!like || [like boolValue]);
 }
 
-// Gradient stops: accent → accent + 40° (as the story ring), or TikTok's red pair.
+// Gradient stops (both the accent since 2.1.48), or TikTok's red pair.
 static NSArray *CLDLikeColors(void) {
     if (!CLDTintOn()) return @[ (id)[CLDTheme colorFromHex:0xFE2C55].CGColor, (id)[CLDTheme colorFromHex:0xFF5C8A].CGColor ];
     CGFloat h = 0, s = 0, b = 0, a = 1;
@@ -150,10 +150,12 @@ static NSArray *CLDLikeColors(void) {
     // Grey accent: darker than the white unliked heart. RGB, not white-space colours: the
     // gradients are built in DeviceRGB and the tint hooks read RGB components.
     if (s < 0.08) return @[ (id)[UIColor colorWithRed:0.78 green:0.78 blue:0.78 alpha:1].CGColor, (id)[UIColor colorWithRed:0.5 green:0.5 blue:0.5 alpha:1].CGColor ];
-    CGFloat sat = MIN(0.9, MAX(0.55, s));
-    UIColor *c1 = [UIColor colorWithHue:h saturation:sat brightness:0.95 alpha:1];
-    UIColor *c2 = [UIColor colorWithHue:fmod(h + 40.0 / 360.0, 1.0) saturation:sat brightness:0.95 alpha:1];
-    return @[ (id)c1.CGColor, (id)c2.CGColor ];
+    // 2.1.48 (owner: «лайк не градиентом должен быть к акценту, а прям цвета акцента»): one colour, the accent itself
+    // (in RGB for the tint hooks).
+    CGFloat r = 0, g = 0, bl = 0;
+    [CLDTheme.shared.accentBright getRed:&r green:&g blue:&bl alpha:&a];
+    UIColor *c = [UIColor colorWithRed:r green:g blue:bl alpha:1];
+    return @[ (id)c.CGColor, (id)c.CGColor ];
 }
 
 #pragma mark - the liked heart on the button

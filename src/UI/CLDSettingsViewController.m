@@ -10,6 +10,7 @@
 #import "CLDSurfaceView.h"
 #import "CLDRowView.h"
 #import "CLDSheet.h"
+#import "CLDInfoCard.h"
 #import "CLDAdminViewController.h"
 #import "CLDTileGrid.h"
 #include <sys/socket.h>
@@ -29,6 +30,10 @@
 #import "CLDBadgeView.h"
 #import "CLDSparkChip.h"
 #import "CLDSectionArt.h"
+#import "CLDGlassPlate.h"
+BOOL CLDLockBioAvailable(void);
+NSURL *CLDParticleOwnURL(void);
+NSString *CLDLockBioName(void);
 #import "CLDCatAsset.h"
 #import "CLDPreviewArt.h"
 #import "CLDPreviewAvatar.h"
@@ -49,6 +54,7 @@ BOOL CLDSocialNeedsVerify(void);                                              //
 BOOL CLDVerifyIsVerified(void);                                               // CLDVerify.x (2.1.40)
 void CLDVerifyProbe(void (^done)(BOOL available));                             // CLDVerify.x (2.1.40)
 void CLDVerifyPresent(UIViewController *from, void (^done)(BOOL verified));  // CLDVerify.x (2.1.40)
+void CLDPromoPresent(UIViewController *host, void (^done)(void));             // CLDPromo.m (2.1.48)
 BOOL CLDSocialLastWasOtherDevice(void);
 void CLDSocialRequestRebind(void (^done)(BOOL ok, NSString *msg));
 void CLDSocialSetRec(NSString *uid, BOOL on, NSString *reason, void (^done)(BOOL ok, NSString *msg));
@@ -81,6 +87,8 @@ void CLDScreamerShowNow(void);
 BOOL CLDScreamerHasImage(void);
 BOOL CLDScreamerHasSound(void);
 void CLDScreamerSaveImage(UIImage *img);
+void CLDParticleSaveImage(UIImage *img);
+BOOL CLDParticleHasOwn(void);
 void CLDScreamerReset(void);
 void CLDScreamerPickSound(UIViewController *host, void (^done)(NSString *));
 UIImage *CLDScreamerPreviewImage(void);
@@ -319,6 +327,8 @@ static CGFloat CLDScreenCornerRadius(void) {
     BOOL _didAnimateEntrance;   // entrance stagger runs once per presentation
     BOOL _askedVerify;          // 2.1.40: «Мои бейджи» asked to verify the account once per opening
     CFTimeInterval _entranceAt;  // 2.1.34: when the stagger started
+    CLDGlassPlate *_searchGlass; // 2.1.48: the floating search's glass (Liquid Glass)
+    NSInteger _badgeTab;         // 2.1.48: «Мои бейджи» page: 0 mine, 1 how to get, -1 not chosen yet
     BOOL _rebuildPending;       // 2.1.34: a rebuild waits for the stagger to finish
     NSMutableArray<NSString *> *_tiles;   // home: the sections met during a build, in order
     NSMutableDictionary<NSString *, CLDRowView *> *_pinRows;      // 2.1.4: every row of this build by title
@@ -366,6 +376,7 @@ static CGFloat CLDScreenCornerRadius(void) {
     self.glow.endPoint = CGPointMake(0.5, 0.55);
     [self.view.layer addSublayer:self.glow];
 
+    _badgeTab = -1;
     self.search = [UISearchTextField new];
     self.search.placeholder = CLDL(@"Поиск по настройкам");
     self.search.translatesAutoresizingMaskIntoConstraints = NO;
@@ -395,7 +406,9 @@ static CGFloat CLDScreenCornerRadius(void) {
         [self.search.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16],
         [self.search.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16],
         [self.search.heightAnchor constraintEqualToConstant:self.page ? 0 : 48],
-        [self.scroll.topAnchor constraintEqualToAnchor:self.search.bottomAnchor constant:self.page ? 0 : 4],
+        // 2.1.48 (owner: «сверху поиск должен быть плавающим, без фона сзади»): on the home screen the list runs under the
+        // search (its inset keeps the first card below it), the bar above stays see-through
+        self.page ? [self.scroll.topAnchor constraintEqualToAnchor:self.search.bottomAnchor] : [self.scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor],
         [self.scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
         [self.scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
@@ -406,6 +419,15 @@ static CGFloat CLDScreenCornerRadius(void) {
         [self.stack.trailingAnchor constraintEqualToAnchor:fg.trailingAnchor constant:-16],
     ]];
 
+    if (!self.page) {
+        self.scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+        _searchGlass = [[CLDGlassPlate alloc] initWithGroup:@"cld.menu.glass"];
+        _searchGlass.radius = 24;
+        [self.view insertSubview:_searchGlass belowSubview:self.search];
+        [self.view bringSubviewToFront:_searchGlass];
+        [self.view bringSubviewToFront:self.search];
+    }
+
     [self rebuild];
     [self applyChrome];
 }
@@ -413,6 +435,17 @@ static CGFloat CLDScreenCornerRadius(void) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     self.glow.frame = self.view.bounds;
+    if (!self.page) {
+        CGFloat top = CGRectGetMaxY(self.search.frame) + 4, bottom = self.view.safeAreaInsets.bottom;
+        UIEdgeInsets in = UIEdgeInsetsMake(top, 0, bottom, 0);
+        if (!UIEdgeInsetsEqualToEdgeInsets(self.scroll.contentInset, in)) {
+            BOOL atTop = self.scroll.contentOffset.y <= -self.scroll.contentInset.top + 1;
+            self.scroll.contentInset = in;
+            self.scroll.verticalScrollIndicatorInsets = in;
+            if (atTop) self.scroll.contentOffset = CGPointMake(0, -top);
+        }
+        if (!CGRectEqualToRect(_searchGlass.frame, self.search.frame)) _searchGlass.frame = self.search.frame;
+    }
 }
 
 - (void)rebuildAfterEntrance {
@@ -434,9 +467,15 @@ static CGFloat CLDScreenCornerRadius(void) {
     [super viewWillAppear:animated];
     // Back from a section page: the tiles / values may have changed there.
     if (_didAnimateEntrance) { if (self.isMovingToParentViewController == NO) [self rebuild]; return; }
+    BOOL pushedPage = self.navigationController.viewControllers.firstObject != self;
     for (UIView *v in self.stack.arrangedSubviews) {
         v.alpha = 0;
-        v.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, 26), 0.94, 0.94);
+        v.transform = pushedPage ? CGAffineTransformScale(CGAffineTransformMakeTranslation(0, 14), 0.97, 0.97)
+                                 : CGAffineTransformScale(CGAffineTransformMakeTranslation(0, 26), 0.94, 0.94);
+    }
+    if (pushedPage) {   // with the push, not after it
+        __weak typeof(self) ws = self;
+        dispatch_async(dispatch_get_main_queue(), ^{ [ws runEntrance]; });
     }
     // Opening the menu (0.42, owner: «красивее»): the whole sheet grows out of the screen's
     // middle with rounded corners and settles with a spring (the hook presents without UIKit's slide).
@@ -488,13 +527,21 @@ static CGFloat CLDScreenCornerRadius(void) {
             CLDVerifyPresent(s, ^(__unused BOOL v) { [ws rebuild]; });
         });
     }
+    [self runEntrance];
+}
+
+// 2.1.48 (owner: «анимации перехода на другой раздел сделай плавнее и чуть быстрее»): a section's cards came in only after
+// the push had finished (the page slid in empty), each half a second with a long stagger. They now rise together with the
+// push itself, shorter, closer together and with less travel.
+- (void)runEntrance {
     if (_didAnimateEntrance) return;
     _didAnimateEntrance = YES;
     _entranceAt = CACurrentMediaTime();
+    BOOL pushed = self.navigationController.viewControllers.firstObject != self;
     [self.stack.arrangedSubviews enumerateObjectsUsingBlock:^(UIView *v, NSUInteger i, __unused BOOL *stop) {
-        [UIView animateWithDuration:0.5 delay:MIN(i * 0.04, 0.5)
-             usingSpringWithDamping:0.86 initialSpringVelocity:0.3
-                            options:UIViewAnimationOptionCurveEaseOut animations:^{
+        [UIView animateWithDuration:pushed ? 0.42 : 0.5 delay:MIN(i * (pushed ? 0.022 : 0.04), pushed ? 0.18 : 0.5)
+             usingSpringWithDamping:pushed ? 0.92 : 0.86 initialSpringVelocity:0.2
+                            options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
             v.alpha = 1;
             v.transform = CGAffineTransformIdentity;
         } completion:nil];
@@ -1125,8 +1172,8 @@ static AVAudioPlayer *gMeow;
 - (void)showDetailOf:(CLDRowView *)row {
     if (!row) return;
     NSString *text = row.detail.length ? row.detail : row.subtitleText.length ? row.subtitleText : CLDL(@"Нажми, чтобы открыть или переключить.");
-    [CLDSheet showActionsFrom:self title:row.titleText ?: @"" subtitle:text actions:@[CLDL(@"Понятно")] symbols:@[@"checkmark"]
-                  destructive:-1 onPick:^(__unused NSInteger i) {}];
+    // 2.1.48 (owner: «когда нажимаешь i для просмотра функции полностью … посередине экрана, как при нажатии на бейдж»)
+    [CLDInfoCard showWithIcon:nil tint:nil title:row.titleText ?: @"" body:text details:@[]];
 }
 
 // Longer descriptions for the long press, by setting key.
@@ -1152,13 +1199,13 @@ static AVAudioPlayer *gMeow;
         kFlagAvatarShape: CLDL(@"Все аватарки в TikTok — в выбранной форме. Кольца историй тоже: в цвете акцента, если история не просмотрена, серые — если просмотрена."),
         @"avatar.border": CLDL(@"Тонкий контур по форме аватарки."),
         @"avatar.banners": CLDL(@"Фон шапки профиля тоже обрезается по форме аватарки."),
-        kFlagOLED: CLDL(@"Каждые 20 секунд весь экран незаметно сдвигается на пару точек и возвращается обратно, чтобы OLED-экран не выгорал."),
+        kFlagOLED: CLDL(@"Кнопки и подпись над видео и нижняя панель раз в 20 секунд сдвигаются на пару точек, а через 4 секунды без касаний становятся тусклее. Список и свайпы не двигаются. Коснись экрана, и яркость вернётся."),
         @"feature.accentSurfaces": CLDL(@"Фоны, серые плашки, кнопки и чипы TikTok (профиль, комментарии, входящие) — в светлых или тёмных тонах акцента. Текст не меняется. Полностью — после перезапуска."),
         @"feature.videoMeta": CLDL(@"Рядом с ником автора на любом видео — сколько ему и флаг страны, откуда оно выложено. На видео из профиля заменяет надпись TikTok «· N назад»."),
         @"feature.roundCovers": CLDL(@"Обложки видео в профилях, поиске и других списках — со скруглёнными углами. Степень скругления — строкой ниже."),
         @"feature.readAll": CLDL(@"Зажми вкладку «Входящие» — мод предложит прочитать все уведомления и чаты на сервере, чтобы счётчик не висел. Работает и с режимом призрака: на время чтения он отступает."),
         @"feature.konata": CLDL(@"Над таббаром прыгают конаты на волне цвета акцента. Нажми — звук; зажми и перетащи — после броска она упадёт обратно. Всё остальное — в «Настройки конат»."),
-        @"perf.mode": CLDL(@"Выключает всё, что сильно нагружает телефон: размытие в движении, эффекты листания ленты, переливание ников и их частицы, Ambient-свечение у видео, адаптивный интерфейс, невесомость, Конату и фейковые лаги, а у стеклянного таббара изгиб по краю и у капли. Твой выбор этих функций сохраняется и вернётся, когда режим выключишь. Лёгкие анимации остаются: меню, лайк, капля, нажатия."),
+        @"perf.mode": CLDL(@"Все функции остаются включёнными, тяжёлые эффекты становятся легче: размытие в движении короче и реже, Ambient смотрит на видео раз в секунду, конаты и невесомость идут на 60 кадрах, частиц вдвое меньше, ники переливаются плавно, но реже, у стеклянного таббара нет изгиба по краю."),
         @"fun.motionBlur": CLDL(@"Настоящее размытие в движении: пока лента, комментарии или длинный список (например, «Входящие») прокручиваются, картинка смазывается вдоль движения — чем быстрее, тем длиннее шлейф, как выдержка у камеры. Шапка и нижняя панель остаются чёткими. Не включается в режиме энергосбережения."),
         @"feature.accentText": CLDL(@"Тёмный и серый текст TikTok и значки (иконки вкладок, кнопок) — в тёмных и приглушённых тонах акцента. Белый текст на видео не меняется. Полностью — после перезапуска."),
     };
@@ -2307,6 +2354,135 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     return pill;
 }
 
+// The two tabs of «Мои бейджи»: «Мои значки» is locked (a lock, a shake) while the account has no badges.
+- (UIView *)badgeTabs:(BOOL)hasBadges {
+    CLDTheme *t = CLDTheme.shared;
+    UIStackView *row = [UIStackView new];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.spacing = 8;
+    row.distribution = UIStackViewDistributionFillProportionally;
+    NSArray *names = @[CLDL(@"Мои значки"), CLDL(@"Получить")];
+    for (NSInteger i = 0; i < 2; i++) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        BOOL sel = _badgeTab == i, locked = i == 0 && !hasBadges;
+        [b setTitle:names[i] forState:UIControlStateNormal];
+        if (locked) {
+            [b setImage:[UIImage systemImageNamed:@"lock.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+            b.imageEdgeInsets = UIEdgeInsetsMake(0, -4, 0, 4);
+        }
+        b.tintColor = sel ? t.textPrimary : t.textMuted;
+        [b setTitleColor:sel ? t.textPrimary : t.textMuted forState:UIControlStateNormal];
+        b.titleLabel.font = [t bodyFontOfSize:15 weight:sel ? UIFontWeightBold : UIFontWeightSemibold];
+        b.backgroundColor = sel ? t.surface2 : [t.surface2 colorWithAlphaComponent:0.35];
+        b.layer.cornerRadius = 18;
+        b.layer.cornerCurve = kCACornerCurveContinuous;
+        b.contentEdgeInsets = UIEdgeInsetsMake(0, 18, 0, 18);
+        b.tag = i * 10 + (locked ? 1 : 0);
+        [b.heightAnchor constraintEqualToConstant:44].active = YES;
+        [b addTarget:self action:@selector(badgeTabTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [row addArrangedSubview:b];
+    }
+    UIView *wrap = [UIView new];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [wrap addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.topAnchor constraintEqualToAnchor:wrap.topAnchor], [row.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor],
+        [row.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor],
+        [row.trailingAnchor constraintLessThanOrEqualToAnchor:wrap.trailingAnchor],
+    ]];
+    return wrap;
+}
+- (void)badgeTabTapped:(UIButton *)b {
+    NSInteger i = b.tag / 10;
+    if (b.tag % 10) {   // locked
+        [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeWarning];
+        CAKeyframeAnimation *a = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
+        a.values = @[@0, @-8, @7, @-4, @2, @0];
+        a.duration = 0.36;
+        [b.layer addAnimation:a forKey:@"shake"];
+        return;
+    }
+    if (i == _badgeTab) return;
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    _badgeTab = i;
+    [self rebuild];
+}
+// Your name and badges as everyone sees them: the colour or gradient of the nick, the badges shown, in their order (the page
+// is rebuilt after every change, so the preview follows it).
+- (UIView *)badgePreviewFor:(NSString *)uid {
+    CLDTheme *t = CLDTheme.shared;
+    UIView *card = [UIView new];
+    card.backgroundColor = t.surface;
+    card.layer.cornerRadius = 24;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    [card.heightAnchor constraintEqualToConstant:96].active = YES;
+    CLDUserStyle *st = [CLDRegistry.shared styleForUID:uid];
+    id meModel = [CLDRegistry.shared currentUserModel];
+    NSString *nick = [meModel respondsToSelector:NSSelectorFromString(@"nickname")] ? [[meModel valueForKey:@"nickname"] description] : nil;
+    if (!nick.length) nick = [CLDRegistry.shared currentUsername] ?: @"";
+    UILabel *name = [UILabel new];
+    name.text = nick;
+    name.font = [t displayFontOfSize:22 weight:UIFontWeightHeavy];
+    name.textColor = t.textPrimary;
+    name.lineBreakMode = NSLineBreakByTruncatingTail;
+    UIView *nameBox = [UIView new];
+    NSArray<NSNumber *> *stops = st.nickStops.count >= 2 ? st.nickStops : st.nickGradient ? @[@(st.nickHex), @(st.nickHex2)] : nil;
+    if (stops && CLDRegistry.shared.nickGradientOn) {
+        CAGradientLayer *g = [CAGradientLayer layer];
+        NSMutableArray *cs = [NSMutableArray array];
+        for (NSNumber *h in stops) [cs addObject:(id)[CLDTheme colorFromHex:(uint32_t)h.unsignedIntValue].CGColor];
+        g.colors = cs;
+        g.startPoint = CGPointMake(0, 0.5);
+        g.endPoint = CGPointMake(1, 0.5);
+        name.textColor = UIColor.blackColor;
+        [nameBox.layer addSublayer:g];
+        g.mask = name.layer;
+        objc_setAssociatedObject(nameBox, "cld.grad", g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (st.hasNickColor) {
+        name.textColor = [CLDTheme colorFromHex:st.nickHex];
+        [nameBox addSubview:name];
+    } else [nameBox addSubview:name];
+    CLDBadgeView *bv = [CLDBadgeView new];
+    [bv applyBadges:st.badges ?: @[]];
+    CGFloat bw = [bv widthForHeight:22 maxWidth:180];
+    CGSize ns = [name sizeThatFits:CGSizeMake(220, 30)];
+    ns.width = MIN(ns.width, MAX(80, 300 - bw));
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[nameBox, bv]];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.spacing = 8;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [nameBox.widthAnchor constraintEqualToConstant:ceil(ns.width)], [nameBox.heightAnchor constraintEqualToConstant:30],
+        [bv.widthAnchor constraintEqualToConstant:bw], [bv.heightAnchor constraintEqualToConstant:22],
+        [row.centerXAnchor constraintEqualToAnchor:card.centerXAnchor], [row.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+        [row.leadingAnchor constraintGreaterThanOrEqualToAnchor:card.leadingAnchor constant:16],
+    ]];
+    CAGradientLayer *g = objc_getAssociatedObject(nameBox, "cld.grad");
+    if (g) {
+        CGRect r = CGRectMake(0, 0, ceil(ns.width), 30);
+        g.frame = r;
+        name.frame = r;
+    } else {
+        name.translatesAutoresizingMaskIntoConstraints = NO;
+        [NSLayoutConstraint activateConstraints:@[
+            [name.leadingAnchor constraintEqualToAnchor:nameBox.leadingAnchor], [name.trailingAnchor constraintEqualToAnchor:nameBox.trailingAnchor],
+            [name.centerYAnchor constraintEqualToAnchor:nameBox.centerYAnchor],
+        ]];
+    }
+    return card;
+}
+- (CLDRowView *)bioRow {
+    BOOL touch = [CLDLockBioName() isEqualToString:@"Touch ID"];
+    CLDRowView *r = [[CLDRowView alloc] initWithSymbol:touch ? @"touchid" : @"faceid"
+                                                 title:[NSString stringWithFormat:CLDL(@"Вход по %@"), CLDLockBioName()]
+                                              subtitle:CLDL(@"пароль можно не вводить") trailing:CLDTrailingToggle];
+    id v = [CLDSettings.shared objectForKey:@"privacy.lockBio"];
+    r.on = v ? [v boolValue] : YES;
+    r.onToggle = ^(BOOL on) { [CLDSettings.shared setObject:@(on) forKey:@"privacy.lockBio"]; };
+    return r;
+}
 - (CLDRowView *)linkRow:(NSString *)symbol title:(NSString *)title subtitle:(NSString *)sub tap:(void(^)(void))tap {
     CLDRowView *r = [[CLDRowView alloc] initWithSymbol:symbol title:title subtitle:sub trailing:CLDTrailingChevron];
     r.onTap = tap;
@@ -2433,7 +2609,33 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     // colours their nickname (every badge brings its own).
     NSString *me = [CLDRegistry.shared currentUID];
     NSArray<CLDBadgeDef *> *myDefs = me ? [CLDRegistry.shared badgeDefsForUID:me] : @[];
-    if (myDefs.count) {
+    // 2.1.48 (owner, photo 1: the reference's «Значки»): the page has two tabs — «Мои значки» (a live preview of your name
+    // and badges, then their settings; locked while you have none) and «Получить» (how each badge is given).
+    BOOL badgePage = [self.page isEqualToString:CLDL(@"Мои бейджи")];
+    BOOL verified = CLDVerifyIsVerified();
+    if (badgePage) {
+        // 2.1.48 (owner: «в разделе мои значки добавь кнопку «Подтвердить аккаунт»: если пройдено, стоит галочка, если нет,
+        // крестик, и функции, связанные со значками и градиентами, под замочком»; «добавь «промокоды»», photo 1): the first
+        // tab is there for everyone: the preview, the account's state, the gift code; the badge settings wait for the check.
+        if (_badgeTab < 0) _badgeTab = 0;
+        [self.stack addArrangedSubview:[self badgeTabs:YES]];
+        if (_badgeTab == 0 && me) [self.stack addArrangedSubview:[self badgePreviewFor:me]];
+        if (_badgeTab == 0) {
+            CLDRowView *vr = [self linkRow:verified ? @"checkmark.circle.fill" : @"xmark.circle.fill"
+                                     title:verified ? CLDL(@"Аккаунт подтверждён") : CLDL(@"Подтвердить аккаунт")
+                                  subtitle:verified ? CLDL(@"значки и градиенты сохраняются на сервере, их видят все")
+                                                    : CLDL(@"без подтверждения значки, градиенты и промокоды закрыты")
+                                       tap:^{ if (!CLDVerifyIsVerified()) CLDVerifyPresent(ws, ^(__unused BOOL v) { [ws rebuild]; }); }];
+            CLDRowView *promo = [self linkRow:@"ticket" title:CLDL(@"Подарочный код") subtitle:CLDL(@"введи код и получи то, что к нему привязано")
+                                          tap:^{ CLDPromoPresent(ws, ^{ [ws rebuild]; }); }];
+            [self addSection:CLDL(@"Мои бейджи") rows:@[vr, promo]];
+        }
+    }
+    if (myDefs.count && badgePage && _badgeTab == 0 && !verified) {
+        [self addSection:CLDL(@"Мои бейджи") rows:@[[self linkRow:@"lock.fill" title:CLDL(@"Значки и градиенты")
+                                                          subtitle:CLDL(@"откроются после подтверждения аккаунта")
+                                                               tap:^{ CLDVerifyPresent(ws, ^(__unused BOOL v) { [ws rebuild]; }); }]]];
+    } else if (myDefs.count && (!badgePage || _badgeTab == 0)) {
         NSUInteger shown = 0;
         for (CLDBadgeDef *d in myDefs) if (![CLDRegistry.shared isBadgeHidden:d.bid]) shown++;
         CLDRowView *gradToggle = [[CLDRowView alloc] initWithSymbol:@"wand.and.stars" title:CLDL(@"Градиент ника")
@@ -2443,8 +2645,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         NSMutableArray *badgeRows = [NSMutableArray array];
         if (nickRow) [badgeRows addObject:nickRow];
         nickRow = nil;   // placed
-        // 2.1.17: on the page itself the two parts carry headings, «Мои» and «Получить»
-        if ([self.page isEqualToString:CLDL(@"Мои бейджи")]) [self.stack addArrangedSubview:[self sectionLabel:CLDL(@"Мои")]];
+
         // 2.1.22 (owner: «если у тебя нету кастом бейджа, убери вкладку с его настройкой»)
         BOOL hasCustom = NO;
         for (CLDBadgeDef *d in myDefs) if (d.custom && !d.external) hasCustom = YES;
@@ -2473,24 +2674,22 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                                                          subtitle:CLDL(@"за что дают каждый значок") tap:^{ [ws openSection:CLDL(@"Мои бейджи") from:nil]; }]]];
     // 2.1.17 (owner: «раздел «Мои бейджи» раздели на две части: Мои, Получить. Мои — настраивать бейджи, которые у тебя уже
     // есть; Получить — узнать, как получить каждый из бейджей; если какой-то у тебя уже есть, он помечается галочкой»).
-    if ([self.page isEqualToString:CLDL(@"Мои бейджи")]) {   // the page only (the menu's tile stays one)
+    if (badgePage && _badgeTab == 1) {   // the page only (the menu's tile stays one)
         NSSet *mine = [NSSet setWithArray:me ? [CLDRegistry.shared badgesForUID:me] : @[]];
+        // 2.1.48 (owner: «в меню, где написано, как бейджи получить, оставь только их: developer, supporter, bug hunter,
+        // менеджер, фишка-дел, медийка, помощь в разработке»): only the badges one can earn are listed, in this order.
         NSDictionary *how = @{
-            @"owner": CLDL(@"Только у создателя SkyTok."),
             @"developer": CLDL(@"Выдаётся разработчикам SkyTok."),
-            @"supporter": CLDL(@"За поддержку проекта. Вместе с ним рамка «Ангельское свечение»."),
-            @"old": CLDL(@"Тем, кто с SkyTok с самых первых версий."),
-            @"bughunter": CLDL(@"Найди баг и пришли его через «Отчёт для разработчика»."),
+            @"supporter": CLDL(@"За донат от 200 ₽. Вместе с ним рамка «Ангельское свечение»."),
+            @"bughunter": CLDL(@"Найди баг и пришли его через «Отчёт для разработчика». Серьёзный баг или много мелких дают второй уровень."),
             @"manager": CLDL(@"Модераторам телеграм-канала и чата SkyTok."),
-            @"helper": CLDL(@"За помощь в разработке мода."),
-            @"idea": CLDL(@"Предложи идею: если её сделают в SkyTok, бейдж твой."),
+            @"idea": CLDL(@"Предложи идею: если её сделают в SkyTok, значок твой."),
             @"media": CLDL(@"Расскажи о SkyTok: видео, реклама, посты про мод."),
-            @"friend": CLDL(@"Выдаёт только небесный."),
-            @"sweet": CLDL(@"Выдаёт только небесный."),
-            @"zhyrny": CLDL(@"Шуточный, выдаёт только небесный."),
+            @"helper": CLDL(@"За помощь в разработке мода."),
         };
+        NSArray *earnable = @[@"developer", @"supporter", @"bughunter", @"manager", @"idea", @"media", @"helper"];
         NSMutableArray *get = [NSMutableArray array];
-        for (NSString *bid in [CLDRegistry.shared catalogIDs]) {
+        for (NSString *bid in earnable) {
             CLDBadgeDef *d = [CLDRegistry.shared badgeForID:bid];
             if (!d) continue;
             BOOL has = [mine containsObject:bid];
@@ -2499,7 +2698,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             [get addObject:[self linkRow:sym title:d.title subtitle:sub tap:^{ [CLDBadgeCard showBadges:@[d] startingAt:0]; }]];
         }
         if (get.count) {
-            [self.stack addArrangedSubview:[self sectionLabel:myDefs.count ? CLDL(@"Получить") : CLDL(@"У тебя пока нет значков. Как их получить")]];
+            if (!myDefs.count) [self.stack addArrangedSubview:[self sectionLabel:CLDL(@"У тебя пока нет значков. Как их получить")]];
             [self addSection:CLDL(@"Мои бейджи") rows:get];
         }
     }
@@ -2687,12 +2886,13 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             }],
         ]],
         [self groupRow:CLDL(@"Экран")],
-        [self toggleRow:@"circle.lefthalf.filled" title:CLDL(@"Антивыгорание") subtitle:CLDL(@"сдвиг на пару точек и обратно каждые 20 с") key:kFlagOLED],
+        [self toggleRow:@"circle.lefthalf.filled" title:CLDL(@"Антивыгорание") subtitle:CLDL(@"кнопки сдвигаются и тускнеют, пока не трогаешь экран") key:kFlagOLED],
     ]];
 
     // Приватность (2.1.5: one section — the ghost first, then the passwords, data protection, unsent messages)
     BOOL lockSet = CLDLockIsSet();
-    [self addSection:CLDL(@"Приватность") rows:@[
+    NSMutableArray *privRows = [NSMutableArray array];
+    [privRows addObjectsFromArray:@[
         [self fn:[self toggleRow:@"eye.slash" title:CLDL(@"Призрак") subtitle:CLDL(@"не видно: прочтение, просмотр истории и видео, заход в профиль, «печатает», «в сети»") key:@"feature.ghost"]
              key:@"feature.ghost" options:@[
             // 0.83 (owner: «режим призрака расширенней — выбирать, на что он действует»): each kind apart.
@@ -2704,9 +2904,48 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self toggleRow:@"hand.raised.fill" title:CLDL(@"Защита данных") subtitle:CLDL(@"TikTok не видит контакты, геопозицию и список приложений") key:@"privacy.protect"],
         [self toggleRow:@"trash.slash" title:CLDL(@"Отменённые сообщения") subtitle:CLDL(@"отменённые собеседником остаются в чате, полупрозрачные") key:@"feature.keepDeleted"],
     ]];
+    // 2.1.48 (owner): the password can be opened with Face ID / Touch ID, when the phone has it
+    if (lockSet && CLDLockBioAvailable()) [privRows insertObject:[self bioRow] atIndex:2];
+    [self addSection:CLDL(@"Приватность") rows:privRows];
     if (tgToggle) [self addSection:CLDL(@"Приватность") rows:@[ [self groupRow:CLDL(@"Telegram")], tgToggle ]];
 
     if (nickRow) [self addSection:CLDL(@"Оформление") rows:@[ [self groupRow:CLDL(@"Ник")], nickRow ]];   // no badges: here
+
+    // 2.1.48 (owner): «частицы» — snow, leaves, rain or a picture of one's own falling in profiles and chats
+    {
+        NSArray *kinds = @[CLDL(@"Выкл"), CLDL(@"Снег"), CLDL(@"Листья"), CLDL(@"Дождь"), CLDL(@"Своя картинка")];
+        NSArray *places = @[CLDL(@"Профиль и чаты"), CLDL(@"Профиль"), CLDL(@"Чаты")];
+        NSInteger kind = MAX(0, MIN(4, [CLDSettings.shared integerForKey:@"particles.kind"])), where = MAX(0, MIN(2, [CLDSettings.shared integerForKey:@"particles.where"]));
+        CLDRowView *pk = [self valueRow:@"snowflake" title:CLDL(@"Частицы") value:kinds[kind] tap:^{
+            [CLDSheet showOptionsFrom:ws title:CLDL(@"Частицы") options:kinds swatches:nil selected:kind onPick:^(NSInteger i) {
+                if (i == 4) {
+                    CLDPickPhoto(ws, ^(UIImage *img) {
+                        if (!img) return;
+                        CGFloat k = MIN(1.0, 64 / MAX(img.size.width, img.size.height));
+                        UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
+                        f.opaque = NO; f.scale = 1;
+                        UIImage *small = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(img.size.width * k, img.size.height * k) format:f]
+                                          imageWithActions:^(__unused UIGraphicsImageRendererContext *c) { [img drawInRect:CGRectMake(0, 0, img.size.width * k, img.size.height * k)]; }];
+                        [UIImagePNGRepresentation(small) writeToURL:CLDParticleOwnURL() atomically:YES];
+                        [CLDSettings.shared setInteger:4 forKey:@"particles.kind"];
+                        [ws rebuild];
+                    });
+                    return;
+                }
+                [CLDSettings.shared setInteger:i forKey:@"particles.kind"];
+                [ws rebuild];
+            }];
+        }];
+        pk.detail = CLDL(@"Мелкие снежинки, листья, капли дождя или своя картинка плавно падают в профиле и в чатах. В режиме производительности выключены.");
+        NSMutableArray *rows = [NSMutableArray arrayWithObjects:[self groupRow:CLDL(@"Частицы")], pk, nil];
+        if (kind > 0) [rows addObject:[self valueRow:@"mappin.and.ellipse" title:CLDL(@"Где") value:places[where] tap:^{
+            [CLDSheet showOptionsFrom:ws title:CLDL(@"Где падают частицы") options:places swatches:nil selected:where onPick:^(NSInteger i) {
+                [CLDSettings.shared setInteger:i forKey:@"particles.where"];
+                [ws rebuild];
+            }];
+        }]];
+        [self addSection:CLDL(@"Оформление") rows:rows];
+    }
 
     // Анимация печати — 2.1.8 (owner: «анимация печати и скорость печати одна функция: нажимаешь «Анимация печати» и там
     // настраиваешь всё»): one row, its style and speed on its own page.
@@ -2776,14 +3015,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         }],
         // 0.106 (owner: «добавь возможность свои стикеры для продления ставить»): text or one of your own stickers.
         [self valueRow:@"face.smiling.inverse" title:CLDL(@"Что отправлять") value:[self streakContentName] tap:^{ [ws pickStreakContent]; }],
-        [self valueRow:@"text.bubble" title:CLDL(@"Текст") value:[CLDSettings.shared objectForKey:@"streak.text"] ?: @"🔥" tap:^{
-            [CLDSheet showTextFieldFrom:ws title:CLDL(@"Текст огонька") placeholder:CLDL(@"варианты через | — выбирается случайный")
-                                   text:[CLDSettings.shared objectForKey:@"streak.text"] onDone:^(NSString *text) {
-                NSString *t = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-                [CLDSettings.shared setObject:(t.length ? t : @"🔥") forKey:@"streak.text"];
-                [ws rebuild];
-            }];
-        }],
+        // 2.1.48 (owner: «в авто огоньке убери надпись «текст»: текст вписываешь, когда выбираешь вместо стикеров текст»): the text
+        // is typed in the picker, on its «Аа» tile.
         // 0.98 (owner): a short test message to everyone with a streak — asks first, then one by one.
         [self linkRow:@"paperplane" title:CLDL(@"Тест отправки") subtitle:CLDL(@"всем, с кем огонёк — проверить, что продление работает")
                   tap:^{ [CLDStreak.shared sendTestMessageFrom:ws]; }],
@@ -2876,19 +3109,11 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     CLDRowView *fxPress = [self toggleRow:@"hand.tap" title:CLDL(@"Желейные кнопки") subtitle:CLDL(@"любая кнопка мягко пружинит, как желе") key:@"fx.press"];
     fxPress.preview = CLDMotionFXPreview(0);
 
-    NSArray *screamOften = @[CLDL(@"Редко, раз в 15–40 мин"), CLDL(@"Иногда, раз в 4–12 мин"), CLDL(@"Часто, раз в 1–2 мин")];
-    NSInteger screamAt = MAX(0, MIN(2, [CLDSettings.shared integerForKey:@"screamer.often"]));
     CLDRowView *screamToggle = [self toggleRow:@"exclamationmark.triangle.fill" title:CLDL(@"Скримеры")
                                       subtitle:CLDL(@"в случайный момент на весь экран выскакивает коната с громким звуком") key:@"fun.screamer"];
     // 2.1.22 (owner: «там фотки скримера и аварийки убери»): no picture in the row.
     CLDRowView *screamRow = [self fn:screamToggle key:@"fun.screamer" options:@[
         [self groupRow:CLDL(@"Скримеры")],
-        [self valueRow:@"clock" title:CLDL(@"Как часто") value:screamOften[(NSUInteger)screamAt] tap:^{
-            [CLDSheet showOptionsFrom:ws title:CLDL(@"Как часто") options:screamOften swatches:nil selected:screamAt onPick:^(NSInteger i) {
-                [CLDSettings.shared setInteger:i forKey:@"screamer.often"];
-                [ws rebuild];
-            }];
-        }],
         [self linkRow:@"play.circle" title:CLDL(@"Показать сейчас") subtitle:CLDL(@"предпросмотр: так он и выскочит") tap:^{ CLDScreamerShowNow(); }],
         [self linkRow:@"photo" title:CLDL(@"Своя картинка") subtitle:CLDScreamerHasImage() ? CLDL(@"своя") : CLDL(@"коната")
                   tap:^{ CLDPickPhoto(ws, ^(UIImage *img) { if (img) CLDScreamerSaveImage(img); [ws rebuild]; }); }],
@@ -2908,12 +3133,25 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         }],
     ]];
 
+    // 2.1.48 (owner: «добавь частицы: снег, листья, дождь, своя картинка, которые плавно падают в профиле/чатах»)
+    NSArray *particleKinds = @[CLDL(@"Выкл"), CLDL(@"Снег"), CLDL(@"Листья"), CLDL(@"Дождь"), CLDL(@"Своя картинка")];
+    NSInteger particleAt = MAX(0, MIN(4, [CLDSettings.shared integerForKey:@"particles.kind"]));
+    CLDRowView *particlesRow = [self valueRow:@"snowflake" title:CLDL(@"Частицы") value:particleKinds[(NSUInteger)particleAt] tap:^{
+        [CLDSheet showOptionsFrom:ws title:CLDL(@"Частицы") options:particleKinds swatches:nil selected:particleAt onPick:^(NSInteger i) {
+            void (^set)(void) = ^{ [CLDSettings.shared setInteger:i forKey:@"particles.kind"]; [ws rebuild]; };
+            if (i == 4) CLDPickPhoto(ws, ^(UIImage *img) { if (img) CLDParticleSaveImage(img); if (img || CLDParticleHasOwn()) set(); });
+            else set();
+        }];
+    }];
+    particlesRow.below = particleAt ? [self choiceRow:@"mappin" title:CLDL(@"Где") key:@"particles.where"
+                                                labels:@[CLDL(@"Профиль и чаты"), CLDL(@"Профиль"), CLDL(@"Чаты")]].below : nil;
+
     // 2.1.22 (owner: «переименуй его в Смифно, убери смайлики; какого хуя антиукачивание в смехуятинке, моушен блюр тоже не
     // там должен быть, удалить репосты, анимация лайка, про моушен, желейные кнопки»): only the jokes stay in «Смифно»; the
     // motion settings go to «Оформление → Движение», deleting reposts to «Функции → Репосты».
     [self addSection:CLDL(@"Оформление") rows:@[
         [self groupRow:CLDL(@"Движение")],
-        [self toggleRow:@"speedometer" title:CLDL(@"Режим производительности") subtitle:CLDL(@"выключает тяжёлые эффекты, лёгкие анимации остаются") key:@"perf.mode"],
+        [self toggleRow:@"speedometer" title:CLDL(@"Режим производительности") subtitle:CLDL(@"облегчает тяжёлые эффекты, функции остаются") key:@"perf.mode"],
         fxPress,
         [self valueRow:@"heart.fill" title:CLDL(@"Анимация лайка") value:[self nameIn:@[CLDL(@"Печенье"), CLDL(@"Летит в кнопку")] at:[CLDSettings.shared integerForKey:@"like.anim"]] tap:^{
             [CLDSheet showOptionsFrom:ws title:CLDL(@"Анимация лайка") options:@[CLDL(@"Печенье — сердце в кнопке становится печеньем"), CLDL(@"Летит в кнопку — двойной тап, сердце летит к лайку")] swatches:nil
@@ -2936,6 +3174,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self linkRow:@"slider.horizontal.3" title:CLDL(@"Настройки конат") subtitle:CLDL(@"сколько, где ходят, касания, размер, звук, картинка")
                   tap:^{ CLDKonataShowSettings(ws); }],
         [self toggleRow:@"tortoise" title:CLDL(@"Лаги") subtitle:CLDL(@"бешеные лаги, только в «Рекомендациях»") key:@"fun.lags"],
+        particlesRow,
         screamRow,
         alarmRow,
     ]];
@@ -3165,7 +3404,7 @@ static NSString *CLDFold(NSString *s) {
     self.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
     a.shadowColor = UIColor.clearColor;
     a.titleTextAttributes = titleAttrs;
-    bar.standardAppearance = a;
+    bar.standardAppearance = self.page ? a : top;   // 2.1.48: no band behind the floating search on the home screen
     bar.scrollEdgeAppearance = top;
     bar.compactAppearance = a;
     bar.compactScrollEdgeAppearance = top;
@@ -3173,7 +3412,11 @@ static NSString *CLDFold(NSString *s) {
     self.edgesForExtendedLayout = UIRectEdgeAll;
     if (@available(iOS 15.0, *)) [self setContentScrollView:self.scroll forEdge:NSDirectionalRectEdgeTop];
     self.scroll.backgroundColor = UIColor.clearColor;
-    self.search.backgroundColor = t.usesBlur ? [UIColor colorWithWhite:1 alpha:0.08] : t.surface2;
+    BOOL glassSearch = !self.page && t.design == CLDDesignGlass;
+    _searchGlass.hidden = !glassSearch;
+    _searchGlass.lightUI = YES;
+    _searchGlass.tintAlpha = t.nothingLight ? 0.55 : 0.10;
+    self.search.backgroundColor = glassSearch ? UIColor.clearColor : t.usesBlur ? [UIColor colorWithWhite:1 alpha:0.08] : t.surface2;
     self.search.textColor = t.textPrimary;
     self.search.tintColor = t.accentBright;
     self.search.keyboardAppearance = t.nothingLight ? UIKeyboardAppearanceLight : UIKeyboardAppearanceDark;
@@ -3649,7 +3892,7 @@ static int CLDServeOnce(NSData *body, NSString *type) {
 
 - (NSString *)streakContentName {
     CLDStreak *st = CLDStreak.shared;
-    if (st.contentType != CLDStreakContentTypeSticker) return CLDL(@"текст");
+    if (st.contentType != CLDStreakContentTypeSticker) return [CLDSettings.shared objectForKey:@"streak.text"] ?: @"🔥";
     for (CLDStreakStickerCandidate *c in st.ownStickers)
         if ([c.stickerID isEqualToString:st.selectedStickerID] && c.displayName.length) return c.displayName;
     return CLDL(@"стикер");

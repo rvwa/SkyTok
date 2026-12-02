@@ -11,6 +11,7 @@
 //    Stored as salted SHA-256 hashes only.
 //  • «Чаты под паролем» (privacy.lockedChats, @handles): opening such a chat asks the same password first.
 #import <UIKit/UIKit.h>
+#import <LocalAuthentication/LocalAuthentication.h>
 #import <Security/Security.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <objc/runtime.h>
@@ -214,7 +215,7 @@ static NSUInteger CLDStoredLen(void) { NSInteger n = [NSUserDefaults.standardUse
 @interface CLDLockWindow : UIWindow <UITextFieldDelegate>
 @property (nonatomic, strong) UITextField *field;
 @property (nonatomic, strong) UILabel *title, *hint;
-@property (nonatomic, strong) UIButton *forgot, *cancel, *switchKind;
+@property (nonatomic, strong) UIButton *forgot, *cancel, *switchKind, *bio;
 @property (nonatomic, strong) UIStackView *dots, *pad;
 @property (nonatomic, strong) NSLayoutConstraint *kindUnderPad, *kindUnderField;
 @property (nonatomic, strong) NSMutableString *typed;
@@ -226,9 +227,28 @@ static NSUInteger CLDStoredLen(void) { NSInteger n = [NSUserDefaults.standardUse
 @property (nonatomic, copy) void (^cancelled)(void);
 @property (nonatomic, copy) void (^created)(NSString *code);
 @property (nonatomic) BOOL cancellable;
+@property (nonatomic) BOOL bioAsking;
 @end
 
 static CLDLockWindow *gLock;
+
+// 2.1.48 (owner: «сделай, что код-пароль можно и по Face ID разблокировать (только если на телефоне он есть)»): the password
+// window also offers the phone's own Face ID / Touch ID (privacy.lockBio, on by default), asked as soon as the window is
+// up and again from its button; the code word and the password keep working as before.
+static LAContext *CLDBioContext(void) { return [LAContext new]; }
+BOOL CLDLockBioAvailable(void) {
+    NSError *err = nil;
+    return [CLDBioContext() canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:&err];
+}
+NSString *CLDLockBioName(void) {
+    LAContext *c = CLDBioContext();
+    [c canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:nil];
+    return c.biometryType == LABiometryTypeTouchID ? @"Touch ID" : @"Face ID";
+}
+static BOOL CLDLockBioOn(void) {
+    id v = [CLDSettings.shared objectForKey:@"privacy.lockBio"];
+    return (v ? [v boolValue] : YES) && CLDLockBioAvailable();
+}
 
 @implementation CLDLockWindow
 - (UIButton *)keyFor:(NSString *)digit letters:(NSString *)letters {
@@ -346,7 +366,15 @@ static CLDLockWindow *gLock;
     [self.switchKind setTitleColor:t.accentBright forState:UIControlStateNormal];
     self.switchKind.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
     [self.switchKind addTarget:self action:@selector(switchKindTapped) forControlEvents:UIControlEventTouchUpInside];
-    for (UIView *v in @[icon, self.title, self.hint, self.dots, self.field, self.pad, self.forgot, self.cancel, self.switchKind]) {
+    self.bio = [UIButton buttonWithType:UIButtonTypeSystem];
+    LAContext *bc = CLDBioContext();
+    [bc canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:nil];
+    [self.bio setImage:[UIImage systemImageNamed:bc.biometryType == LABiometryTypeTouchID ? @"touchid" : @"faceid"
+                                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:30 weight:UIImageSymbolWeightRegular]] forState:UIControlStateNormal];
+    self.bio.tintColor = UIColor.whiteColor;
+    self.bio.accessibilityLabel = CLDLockBioName();
+    [self.bio addTarget:self action:@selector(bioTapped) forControlEvents:UIControlEventTouchUpInside];
+    for (UIView *v in @[icon, self.title, self.hint, self.dots, self.field, self.pad, self.forgot, self.cancel, self.switchKind, self.bio]) {
         v.translatesAutoresizingMaskIntoConstraints = NO;
         [vc.view addSubview:v];
     }
@@ -374,6 +402,10 @@ static CLDLockWindow *gLock;
         [self.forgot.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-14],
         [self.cancel.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-36],
         [self.cancel.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-14],
+        [self.bio.centerXAnchor constraintEqualToAnchor:g.centerXAnchor],
+        [self.bio.centerYAnchor constraintEqualToAnchor:self.forgot.centerYAnchor],
+        [self.bio.widthAnchor constraintEqualToConstant:52],
+        [self.bio.heightAnchor constraintEqualToConstant:52],
     ]];
     self.kindUnderPad = [self.switchKind.topAnchor constraintEqualToAnchor:self.pad.bottomAnchor constant:18];
     self.kindUnderField = [self.switchKind.topAnchor constraintEqualToAnchor:self.field.bottomAnchor constant:14];
@@ -425,6 +457,7 @@ static CLDLockWindow *gLock;
     self.field.placeholder = word ? CLDL(@"кодовое слово") : CLDL(@"пароль");
     self.forgot.hidden = mode != CLDLockUnlock || ![[NSUserDefaults.standardUserDefaults stringForKey:@"cld.lock.word"] length];
     self.cancel.hidden = !self.cancellable && mode == CLDLockUnlock;
+    self.bio.hidden = mode != CLDLockUnlock || !CLDLockBioOn();
     self.switchKind.hidden = mode != CLDLockCreate;
     [self.switchKind setTitle:self.digits ? CLDL(@"Пароль из букв и цифр") : CLDL(@"Код из 6 цифр") forState:UIControlStateNormal];
     // «Пароль из букв» sits under the keypad, or under the field (above the keyboard) in the letters mode.
@@ -477,6 +510,28 @@ static CLDLockWindow *gLock;
             break;
     }
 }
+- (void)bioTapped {
+    if (self.mode != CLDLockUnlock || !CLDLockBioOn() || self.bioAsking) return;
+    self.bioAsking = YES;
+    LAContext *c = CLDBioContext();
+    c.localizedFallbackTitle = CLDL(@"Ввести пароль");
+    __weak typeof(self) ws = self;
+    [c evaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics localizedReason:CLDL(@"Открыть TikTok без пароля SkyTok")
+                reply:^(BOOL ok, NSError *err) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CLDLockWindow *w = ws;
+            w.bioAsking = NO;
+            if (!w || w.hidden) return;
+            if (ok && w.mode == CLDLockUnlock) {
+                [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+                CLDLog(@"lock: unlocked by %@", CLDLockBioName());
+                [w closeUnlocked:YES];
+            } else if (err && err.code != LAErrorUserCancel && err.code != LAErrorUserFallback && err.code != LAErrorSystemCancel) {
+                CLDLog(@"lock: %@ refused (%ld)", CLDLockBioName(), (long)err.code);
+            }
+        });
+    }];
+}
 - (void)forgotTapped { [self showMode:CLDLockWord]; }
 - (void)cancelTapped { if (self.mode == CLDLockWord) { [self showMode:CLDLockUnlock]; return; } [self closeUnlocked:NO]; }
 - (void)shake {
@@ -524,6 +579,20 @@ static void CLDShowLockMode(CLDLockMode mode, BOOL cancellable, void (^unlocked)
     [w makeKeyAndVisible];
     gLock = w;
     if (mode == CLDLockUnlock) CLDLockHoldMedia();
+    // asked at once, once TikTok is in front (Face ID refuses an app that is not active)
+    if (mode == CLDLockUnlock && CLDLockBioOn()) {
+        __weak CLDLockWindow *ww = w;
+        __block int tries = 0;
+        __block void (^ask)(void);
+        void (^tryAsk)(void) = ^{
+            CLDLockWindow *s2 = ww;
+            if (!s2 || s2.hidden) return;
+            if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) { [s2 bioTapped]; return; }
+            if (++tries < 20) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ask);
+        };
+        ask = tryAsk;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), tryAsk);
+    }
 }
 static void CLDShowLock(BOOL cancellable, void (^unlocked)(void), void (^cancelled)(void)) {
     CLDShowLockMode(CLDLockUnlock, cancellable, unlocked, cancelled, nil);

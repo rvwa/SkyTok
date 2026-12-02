@@ -19,7 +19,8 @@
 #import "CLDLogger.h"
 
 static BOOL gOn = NO;
-static void CLDReadBlurSettings(void) { gOn = [CLDSettings.shared boolForKey:@"fun.motionBlur"]; }
+static BOOL gLight = NO;
+static void CLDReadBlurSettings(void) { gOn = [CLDSettings.shared boolForKey:@"fun.motionBlur"]; gLight = [CLDSettings.shared perfMode]; }
 
 static const CGFloat kGain = 0.15 + 0.45 * 0.5;   // the reference: 0.15 + 0.45 × strength, at its default strength
 static const CGFloat kMost = 28;                  // pt
@@ -104,8 +105,9 @@ static CGPoint CLDShownOffset(UIScrollView *sv) {
         CGFloat dx = fabs(o.x - v.last.x), dy = fabs(o.y - v.last.y);
         v.last = o;
         // up at once with the speed, down softly as it stops
-        v.blurX = MAX(MIN(kMost, dx * kGain), v.blurX * kFade);
-        v.blurY = MAX(MIN(kMost, dy * kGain), v.blurY * kFade);
+        CGFloat most = gLight ? kMost / 2 : kMost;   // «Режим производительности»: half as long a smear
+        v.blurX = MAX(MIN(most, dx * kGain), v.blurX * kFade);
+        v.blurY = MAX(MIN(most, dy * kGain), v.blurY * kFade);
         if (v.blurX < 0.6) v.blurX = 0;
         if (v.blurY < 0.6) v.blurY = 0;
         BOOL vertical = v.blurY >= v.blurX;
@@ -127,7 +129,7 @@ static CGPoint CLDShownOffset(UIScrollView *sv) {
 static void CLDStartClock(void) {
     if (gLink) return;
     gLink = [CADisplayLink displayLinkWithTarget:CLDMotionClock.class selector:@selector(tick:)];
-    if (@available(iOS 15.0, *)) gLink.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+    if (@available(iOS 15.0, *)) gLink.preferredFrameRateRange = gLight ? CAFrameRateRangeMake(20, 30, 30) : CAFrameRateRangeMake(30, 60, 60);   // 2.1.48: the blur is read at 60, not 120
     [gLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
@@ -158,6 +160,14 @@ static void CLDBlurNoteOffset(UIScrollView *sv) {
     if ([sv isKindOfClass:UITextView.class] || NSProcessInfo.processInfo.lowPowerModeEnabled) return;
     for (UIView *v = sv; v; v = v.superview) if ([NSStringFromClass(v.class) hasPrefix:@"CLD"]) return;
     if (!CLDBlurPlace(sv)) return;
+    // 2.1.48 (owner: «свайпы в профиле дёргаются»): a profile nests lists (the page, the tabs' pager, each tab's grid) and
+    // each got its own full-screen live blur, several at once. One veil at a time now: a still one gives way, a moving one
+    // keeps it.
+    for (CLDMotionVeil *other in gVeils.allObjects) {
+        if (other.source == sv) return;
+        if (other.shown > 0) return;
+        CLDDropVeil(other);
+    }
     CLDMotionVeil *veil = [[CLDMotionVeil alloc] initWithFrame:sv.frame];
     if (![veil live]) return;
     veil.source = sv;

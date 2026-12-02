@@ -292,30 +292,17 @@ static UIImage *CLDSampledFrame(CVPixelBufferRef pb, size_t W, size_t H) {
     return out;
 }
 
-static UIImage *CLDEngineFrame(id e, CGSize *size) {
-    SEL s = NSSelectorFromString(@"copyPixelBuffer");
-    if (![e respondsToSelector:s]) return nil;
-    CVPixelBufferRef pb = ((CVPixelBufferRef (*)(id, SEL))objc_msgSend)(e, s);
-    if (!pb) return nil;
+// A small picture of the frame (any thread): straight from BGRA / Y+CbCr, else Core Image.
+static UIImage *CLDFrameFromBuffer(CVPixelBufferRef pb) {
     size_t W = CVPixelBufferGetWidth(pb), H = CVPixelBufferGetHeight(pb);
-    UIImage *out = nil;
-    if (W > 8 && H > 8) {
-        *size = CGSizeMake(W, H);
-        out = CLDSampledFrame(pb, W, H);
-    }
-    if (!out && W > 8 && H > 8) {
-        *size = CGSizeMake(W, H);
-        CGFloat ow = 24, oh = MAX(6, round(24.0 * H / W));
-        CIImage *ci = [CIImage imageWithCVPixelBuffer:pb];
-        CIFilter *f = [CIFilter filterWithName:@"CILanczosScaleTransform"];
-        [f setValue:ci forKey:kCIInputImageKey];
-        [f setValue:@(ow / W) forKey:kCIInputScaleKey];
-        [f setValue:@((oh / H) / (ow / W)) forKey:kCIInputAspectRatioKey];
-        CIImage *small = f.outputImage;
-        CGImageRef cg = small ? [CLDAmbientCI() createCGImage:small fromRect:CGRectMake(0, 0, ow, oh)] : NULL;
-        if (cg) { out = [UIImage imageWithCGImage:cg]; CGImageRelease(cg); }
-    }
-    CVPixelBufferRelease(pb);
+    if (W <= 8 || H <= 8) return nil;
+    UIImage *out = CLDSampledFrame(pb, W, H);
+    if (out) return out;
+    CGFloat ow = 24, oh = MAX(6, round(24.0 * H / W));
+    CIImage *ci = [CIImage imageWithCVPixelBuffer:pb];
+    CIImage *small = [ci imageByApplyingTransform:CGAffineTransformMakeScale(ow / W, oh / H)];   // linear: enough for a colour
+    CGImageRef cg = small ? [CLDAmbientCI() createCGImage:small fromRect:CGRectMake(0, 0, ow, oh)] : NULL;
+    if (cg) { out = [UIImage imageWithCGImage:cg]; CGImageRelease(cg); }
     return out;
 }
 
@@ -350,51 +337,129 @@ static void CLDAmbientOff(UIView *host) {
 }
 
 static NSHashTable<UIView *> *gHosts;
+// 2.1.48 (owner: «эмбиент постоянно пропадает, полностью переработай его»; «не должен выключаться, когда делаешь кроп
+// видео двумя пальцами»; «должен работать всегда, если видео обрезано или само по себе не на весь экран»; «в комментариях
+// на фото / лайв-фото эмбиент не должен действовать»):
+//  - the frame is read off the main thread (only the buffer is taken on it): a lock of the decoder's buffer there could
+//    hold a swipe for a moment;
+//  - black bars inside the video itself (a wide film exported to a tall frame) count as bars: the picture's band is where
+//    the frame is not black;
+//  - while the picture is zoomed by two fingers the glow stays on, around the picture as it is now;
+//  - with the comments open there is no glow.
+static dispatch_queue_t CLDAmbientQueue(void) {
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ q = dispatch_queue_create("skytok.ambient", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0)); });
+    return q;
+}
+// The rows of the sampled frame that hold picture (not black): top and bottom as fractions of its height.
+static void CLDPictureRows(UIImage *img, CGFloat *top, CGFloat *bottom) {
+    *top = 0; *bottom = 1;
+    CGImageRef cg = img.CGImage;
+    if (!cg) return;
+    size_t W = CGImageGetWidth(cg), H = CGImageGetHeight(cg);
+    if (W < 4 || H < 6 || W * H > 24 * 96) return;
+    uint8_t px[24 * 96 * 4];
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(px, W, H, 8, W * 4, cs, kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, W, H), cg);
+    CGContextRelease(ctx);
+    const uint8_t *pxs = px;   // blocks cannot capture arrays
+    BOOL (^dark)(size_t) = ^BOOL(size_t y) {
+        for (size_t x = 0; x < W; x++) { const uint8_t *p = pxs + (y * W + x) * 4; if (MAX(p[0], MAX(p[1], p[2])) > 18) return NO; }
+        return YES;
+    };
+    size_t t = 0, b = H;
+    while (t < H / 2 && dark(t)) t++;
+    while (b > H / 2 && dark(b - 1)) b--;
+    if (t >= H / 2 || b <= H / 2) return;
+    *top = (CGFloat)t / H; *bottom = (CGFloat)b / H;
+}
+static BOOL CLDCommentsOpen(UIWindow *w) {
+    static Class panelA, panelB;
+    if (!panelA) panelA = NSClassFromString(@"AWECommentPanelContainerView");
+    if (!panelB) panelB = NSClassFromString(@"TTKCommentPanelViewController");
+    UIViewController *top = CLDTopVCOf(w);
+    for (UIViewController *vc = top; vc; vc = vc.presentingViewController)
+        if ([NSStringFromClass(vc.class) containsString:@"CommentPanel"]) return YES;
+    for (UIViewController *c in top.childViewControllers)
+        if ([NSStringFromClass(c.class) containsString:@"CommentPanel"] && c.view.window && !c.view.hidden) return YES;
+    return NO;
+}
+static BOOL CLDZoomed(UIView *pv, UIView *host) {
+    for (UIView *v = pv; v && v != host; v = v.superview) {
+        CGAffineTransform t = v.transform;
+        if (fabs(t.a - 1) > 0.02 || fabs(t.d - 1) > 0.02) return YES;
+    }
+    return NO;
+}
+static BOOL gSampling;
 static void CLDAmbientTick(void) {
     BOOL active = CLDAmbientOn() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     UIView *pv = nil, *host = nil;
     id e = active ? CLDRestingEngine(&pv, &host) : nil;
     for (UIView *h in gHosts.allObjects) if (h != host) CLDAmbientOff(h);
-    if (!e || CLDInMotion(host)) return;
-    // Where the picture is: the video's size fitted into TikTok's video view.
-    CGSize vs = CGSizeZero;
-    UIImage *img = CLDEngineFrame(e, &vs);
+    if (!e || CLDInMotion(host) || gSampling) return;
+    if (CLDCommentsOpen(host.window)) { CLDAmbientOff(host); return; }
+    BOOL zoomed = CLDZoomed(pv, host);
+    // 2.1.8: a FILLED video (-[TTVideoEngine scaleMode] 2, cropped by TikTok) has no bars and gets no glow — except while it
+    // is zoomed by hand, when the glow stays round what is shown
+    double mode = CLDNumberFrom(e, NSSelectorFromString(@"scaleMode"));
+    if (mode >= 2 && !zoomed) { CLDAmbientOff(host); return; }
+    SEL cp = NSSelectorFromString(@"copyPixelBuffer");
+    CVPixelBufferRef pbuf = [e respondsToSelector:cp] ? ((CVPixelBufferRef (*)(id, SEL))objc_msgSend)(e, cp) : NULL;
+    CGSize vs = pbuf ? CGSizeMake(CVPixelBufferGetWidth(pbuf), CVPixelBufferGetHeight(pbuf)) : CGSizeZero;
     if (vs.width < 8) {
         double w = CLDNumberFrom(e, NSSelectorFromString(@"getVideoWidth")), h = CLDNumberFrom(e, NSSelectorFromString(@"getVideoHeight"));
         if (w > 8 && h > 8) vs = CGSizeMake(w, h);
     }
-    if (vs.width < 8 || vs.height < 8) { CLDAmbientOff(host); return; }
-    // 2.1.8 (owner: «видео бешено цвета меняют»): TikTok often FILLS the screen with a video (cropping it,
-    // -[TTVideoEngine scaleMode] 2) instead of fitting it; the fit maths then saw bars where the picture is and the glow
-    // covered the video. Only a fitted video (scaleMode 1 / 0) has bars; a filled one never gets a glow.
-    double mode = CLDNumberFrom(e, NSSelectorFromString(@"scaleMode"));
-    if (mode >= 2) { CLDAmbientOff(host); return; }
-    CGRect pb = pv.bounds;
-    CGFloat k = MIN(pb.size.width / vs.width, pb.size.height / vs.height);
-    CGRect fit = CGRectMake((pb.size.width - vs.width * k) / 2, (pb.size.height - vs.height * k) / 2, vs.width * k, vs.height * k);
-    CGRect band = [pv convertRect:fit toView:host];
-    CGRect hb = host.bounds;
-    BOOL bars = band.size.height < hb.size.height - 48 || band.size.width < hb.size.width - 48;
-    if (!bars) { CLDAmbientOff(host); return; }
-    if (!img) img = CLDDrawnFrame(pv, fit);
-    if (!img) { CLDAmbientOff(host); CLDAmbientWhy(@"no frame of the video to take the colour from"); return; }
-    CLDAmbientGlow *g = objc_getAssociatedObject(host, kGlowKey);
-    if (!g) {
-        g = [[CLDAmbientGlow alloc] initWithFrame:hb];
-        objc_setAssociatedObject(host, kGlowKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (!gHosts) gHosts = [NSHashTable weakObjectsHashTable];
-        [gHosts addObject:host];
-    }
-    // Right above the branch that holds the video view: under everything else TikTok draws on the page.
-    UIView *branch = pv;
-    while (branch.superview && branch.superview != host) branch = branch.superview;
-    if (g.superview != host) [host insertSubview:g aboveSubview:branch];
-    else if ([host.subviews indexOfObject:g] != [host.subviews indexOfObject:branch] + 1) [host insertSubview:g aboveSubview:branch];
-    if (!CGRectEqualToRect(g.frame, hb)) g.frame = hb;
-    [g setBand:band];
-    [g offer:CLDSceneColor(img) engine:e];
-    static int n;
-    if (n++ < 3) CLDLog(@"ambient: glow around %@ in %@ (frame from %@)", NSStringFromCGRect(band), NSStringFromCGRect(hb), vs.width > 0 ? @"engine" : @"drawing");
+    if (vs.width < 8 || vs.height < 8) { if (pbuf) CVPixelBufferRelease(pbuf); CLDAmbientOff(host); return; }
+    CGRect pbnd = pv.bounds;
+    CGFloat k = MIN(pbnd.size.width / vs.width, pbnd.size.height / vs.height);
+    CGRect fit = CGRectMake((pbnd.size.width - vs.width * k) / 2, (pbnd.size.height - vs.height * k) / 2, vs.width * k, vs.height * k);
+    __weak UIView *wpv = pv, *whost = host;
+    __weak id we = e;
+    void (^apply)(UIImage *) = ^(UIImage *img) {
+        UIView *pv2 = wpv, *host2 = whost;
+        id e2 = we;
+        if (!pv2 || !host2 || !e2 || !pv2.window) return;
+        if (!img) img = CLDDrawnFrame(pv2, fit);
+        if (!img) { CLDAmbientOff(host2); CLDAmbientWhy(@"no frame of the video to take the colour from"); return; }
+        CGFloat top = 0, bottom = 1;
+        CLDPictureRows(img, &top, &bottom);
+        CGRect pic = CGRectMake(fit.origin.x, fit.origin.y + fit.size.height * top, fit.size.width, fit.size.height * (bottom - top));
+        CGRect band = [pv2 convertRect:pic toView:host2];
+        CGRect hb = host2.bounds;
+        BOOL bars = band.size.height < hb.size.height - 48 || band.size.width < hb.size.width - 48;
+        if (!bars) { CLDAmbientOff(host2); return; }
+        CLDAmbientGlow *g = objc_getAssociatedObject(host2, kGlowKey);
+        if (!g) {
+            g = [[CLDAmbientGlow alloc] initWithFrame:hb];
+            objc_setAssociatedObject(host2, kGlowKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!gHosts) gHosts = [NSHashTable weakObjectsHashTable];
+            [gHosts addObject:host2];
+        }
+        // Right above the branch that holds the video view: under everything else TikTok draws on the page.
+        UIView *branch = pv2;
+        while (branch.superview && branch.superview != host2) branch = branch.superview;
+        if (g.superview != host2) [host2 insertSubview:g aboveSubview:branch];
+        else if ([host2.subviews indexOfObject:g] != [host2.subviews indexOfObject:branch] + 1) [host2 insertSubview:g aboveSubview:branch];
+        if (!CGRectEqualToRect(g.frame, hb)) g.frame = hb;
+        [g setBand:band];
+        [g offer:CLDSceneColor(img) engine:e2];
+        static int n;
+        if (n++ < 3) CLDLog(@"ambient: glow around %@ in %@ (picture rows %.2f–%.2f)", NSStringFromCGRect(band), NSStringFromCGRect(hb), top, bottom);
+    };
+    if (!pbuf) { apply(nil); return; }
+    gSampling = YES;
+    dispatch_async(CLDAmbientQueue(), ^{
+        UIImage *img = nil;
+        @autoreleasepool { img = CLDFrameFromBuffer(pbuf); }
+        CVPixelBufferRelease(pbuf);
+        dispatch_async(dispatch_get_main_queue(), ^{ gSampling = NO; apply(img); });
+    });
 }
 
 // The engine playing on screen right now (also used by «Пропуск спонсоров» for the time and the seek).
@@ -424,6 +489,8 @@ BOOL CLDModDisabled(void);
     %init;
     NSTimer *tick = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *t) {
         if (!gEngines.count && !gHosts.count) return;
+        static unsigned n;   // «Режим производительности»: a look once a second instead of twice
+        if ((n++ & 1) && [CLDSettings.shared perfMode]) return;
         @try { CLDAmbientTick(); } @catch (__unused NSException *e) {}
     }];
     tick.tolerance = 0.1;

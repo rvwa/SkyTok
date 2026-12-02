@@ -60,7 +60,32 @@ static UIImage *CLDDrawnGlyph(NSString *name, CGFloat pointSize) {
         CGContextRef cx = rc.CGContext;
         CGFloat c = S / 2;
         [UIColor.blackColor setFill];
-        if ([name isEqualToString:@"cld:net"]) {
+        if ([name isEqualToString:@"cld:poop"]) {
+            // 2.1.48 (owner: «бейдж dolbaeb, на его картинке смайлик какашки»): three soft tiers with a curled tip, two eyes and
+            // a smile cut out of the bottom tier
+            UIBezierPath *p = [UIBezierPath bezierPath];
+            [p appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(S * 0.06, S * 0.62, S * 0.88, S * 0.30) cornerRadius:S * 0.15]];
+            [p appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(S * 0.16, S * 0.40, S * 0.68, S * 0.27) cornerRadius:S * 0.135]];
+            [p appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(S * 0.27, S * 0.21, S * 0.46, S * 0.23) cornerRadius:S * 0.115]];
+            UIBezierPath *tip = [UIBezierPath bezierPath];
+            [tip moveToPoint:CGPointMake(S * 0.36, S * 0.24)];
+            [tip addQuadCurveToPoint:CGPointMake(S * 0.58, S * 0.04) controlPoint:CGPointMake(S * 0.40, S * 0.06)];
+            [tip addQuadCurveToPoint:CGPointMake(S * 0.62, S * 0.24) controlPoint:CGPointMake(S * 0.56, S * 0.16)];
+            [tip closePath];
+            [p appendPath:tip];
+            [p fill];
+            CGContextSetBlendMode(cx, kCGBlendModeClear);
+            CGFloat er = S * 0.065;
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(S * 0.33 - er, S * 0.52 - er, er * 2, er * 2)] fill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(S * 0.67 - er, S * 0.52 - er, er * 2, er * 2)] fill];
+            UIBezierPath *smile = [UIBezierPath bezierPath];
+            [smile moveToPoint:CGPointMake(S * 0.34, S * 0.72)];
+            [smile addQuadCurveToPoint:CGPointMake(S * 0.66, S * 0.72) controlPoint:CGPointMake(S * 0.5, S * 0.86)];
+            smile.lineWidth = MAX(1, S * 0.06);
+            smile.lineCapStyle = kCGLineCapRound;
+            [smile stroke];
+            CGContextSetBlendMode(cx, kCGBlendModeNormal);
+        } else if ([name isEqualToString:@"cld:net"] || [name isEqualToString:@"cld:net2"]) {
             // 2.1.45 (owner: «иконку баг-хантера переделай в сачок для ловли бабочек»): a handle from the lower left up to a
             // hoop, and the net hanging from the hoop with its mesh
             [UIColor.blackColor setStroke];
@@ -99,6 +124,23 @@ static UIImage *CLDDrawnGlyph(NSString *name, CGFloat pointSize) {
             mesh.lineWidth = lw * 0.5;
             [mesh stroke];
             CGContextRestoreGState(cx);
+            if ([name isEqualToString:@"cld:net2"]) {
+                // level 2 (photo 4): two bands across the handle, cut out of it
+                CGContextSetBlendMode(cx, kCGBlendModeClear);
+                CGPoint h0 = CGPointMake(S * 0.12, S * 0.88), h1 = CGPointMake(hc.x - hr * 0.74, hc.y + hr * 0.74);
+                CGFloat ux = h1.x - h0.x, uy = h1.y - h0.y, len = hypot(ux, uy);
+                ux /= len; uy /= len;
+                for (int i = 0; i < 2; i++) {
+                    CGFloat t = len * (0.55 + 0.16 * i);
+                    CGPoint m = CGPointMake(h0.x + ux * t, h0.y + uy * t);
+                    UIBezierPath *band = [UIBezierPath bezierPath];
+                    [band moveToPoint:CGPointMake(m.x - uy * lw, m.y + ux * lw)];
+                    [band addLineToPoint:CGPointMake(m.x + uy * lw, m.y - ux * lw)];
+                    band.lineWidth = MAX(0.8, lw * 0.35);
+                    [band stroke];
+                }
+                CGContextSetBlendMode(cx, kCGBlendModeNormal);
+            }
         } else if ([name isEqualToString:@"cld:helper"]) {
             // Gear: radius swings between an outer and inner value with 8 rounded teeth.
             UIBezierPath *gear = [UIBezierPath bezierPath];
@@ -211,7 +253,8 @@ UIImage *CLDBadgeSymbol(CLDBadgeDef *def, CGFloat pointSize) {
     NSString *name = def.symbol ?: @"seal.fill";
     // 2.1.32 (owner: «верни иконки бейджей до того, как ты их менял, когда на овнере была корона просто»): the badges'
     // own symbols again, as up to 2.1.22 — no clouds (CLDCloudGlyph is kept below, unused).
-    if ([name isEqualToString:@"cld:helper"] || [name isEqualToString:@"cld:custom"] || [name isEqualToString:@"cld:net"]) return CLDDrawnGlyph(name, pointSize);
+    if ([name isEqualToString:@"cld:helper"] || [name isEqualToString:@"cld:custom"] || [name isEqualToString:@"cld:net"] ||
+        [name isEqualToString:@"cld:net2"] || [name isEqualToString:@"cld:poop"]) return CLDDrawnGlyph(name, pointSize);
     if ([name isEqualToString:@"cld:tester"]) {
         static UIImage *tester;
         static dispatch_once_t once;

@@ -52,6 +52,9 @@ const CATALOG = [
   ["developer", "Developer"], ["supporter", "Supporter"], ["old", "Олд"], ["bughunter", "Bug Hunter"],
   ["manager", "Менеджер"], ["helper", "Помощь в разработке"], ["idea", "Фишка-дел"], ["media", "Медийка"],
   ["friend", "Друг"], ["sweet", "Сладость"], ["zhyrny", "Жырный СкайТокер"],
+  // 2.1.48 (owner 02.12): промокодеры (also given by a promo code), joke and thanks badges
+  ["promocoder", "Промокодер"], ["promocoder_secret", "Секретный промокодер"], ["dolbaeb", "dolbaeb"],
+  ["artist", "Рисовальщик"], ["burgerking", "Бургер Кинг"],
 ];
 // 2.1.7 (owner): «Медийка» — for people who make adverts and videos about SkyTok; any admin gives it.
 // Only the owner gives these (the mod accepts them only as the owner's grants); an admin with a token gives the rest.
@@ -62,8 +65,10 @@ const GENITIVE = {
   developer: "разработчика", supporter: "саппортера", old: "олда", bughunter: "баг-хантера", tester: "тестера",
   manager: "менеджера", helper: "«Помощь в разработке»", idea: "«Фишка-дел»",
   friend: "«Друг»", sweet: "«Сладость»", zhyrny: "«Жырный СкайТокер»", media: "«Медийка»",
+  promocoder: "промокодера", promocoder_secret: "секретного промокодера", dolbaeb: "«dolbaeb»", artist: "«Рисовальщик»",
+  burgerking: "«Бургер Кинг»",
 };
-const EMOJI = { developer: "💻", supporter: "💖", old: "⏳", bughunter: "🐞", tester: "🧪", manager: "🛡", helper: "⚙️", idea: "💡", friend: "🤝", sweet: "🍬", zhyrny: "🍔", media: "🎬" };
+const EMOJI = { developer: "💻", supporter: "💖", old: "⏳", bughunter: "🐞", tester: "🧪", manager: "🛡", helper: "⚙️", idea: "💡", friend: "🤝", sweet: "🍬", zhyrny: "🍔", media: "🎬", promocoder: "🎟", promocoder_secret: "🗝", dolbaeb: "💩", artist: "🎨", burgerking: "🍔" };
 const OWNER_LABEL = "небесного";   // «… от небесного» — the owner; other admins set theirs with «подпись …»
 const isCustom = (bid) => /^c\d+$/.test(bid);
 
@@ -101,7 +106,9 @@ let users = load("users.json", {});          // tg id -> {username, name, at} �
 let requests = load("requests.json", {});    // tg id -> {username, name, at} — waiting for the owner
 let sessions = load("sessions.json", {});    // token -> {uid, summoner, pub: null|{inline}|{chat, msg}, news: [], at}
 
-const isAdmin = (u) => !!u && (isOwner(u) || !!admins[String(u.id)]);
+// 2.1.48 (owner 02.12: «бот в тг ни кому не отвечает, кроме @nebeesny»): only the owner is an admin now. admins.json stays
+// on disk untouched; everyone else gets silence, except the Sky Patcher Telegram link (/start link_…), which is theirs.
+const isAdmin = (u) => isOwner(u);
 function rememberUser(u) {
   if (!u || u.is_bot) return;
   const id = String(u.id), name = [u.first_name, u.last_name].filter(Boolean).join(" ");
@@ -230,6 +237,30 @@ async function setRec(uid, on, body) {
   if (!r.ok) throw new Error(`${on ? "PUT" : "DELETE"} rec: ${r.status} ${await r.text().catch(() => "")}`);
 }
 
+// 2.1.48: where a grant came from, for the admin only (grantlog.json on the badge server; badges.json never shows it).
+async function noteGrant(uid, bid, from) {
+  const src = from ? `bot:${String(from.username || "owner").replace(/[^A-Za-z0-9_]/g, "").slice(0, 40) || "owner"}` : null;
+  await fetch(`${BADGES_BASE}/grantlog/${uid}`, {
+    method: "PUT", headers: { "content-type": "application/json", authorization: `Bearer ${WRITE_TOKENS[0]}` },
+    body: JSON.stringify({ bid, src }),
+  }).catch((err) => console.error("grantlog:", err.message));
+}
+// Give Bug Hunter at a level, or raise 1 → 2. Returns {e, changed, lvl}.
+async function giveBugHunter(uid, lvl, profile) {
+  let changed = false;
+  const e = await editEntry(uid, profile, (en, doc) => {
+    if (!en.badges.includes("bughunter")) {
+      en.badges.push("bughunter");
+      en.grants.bughunter = { ...grantRecord(doc), lvl };
+      changed = true;
+    } else if (lvl === 2 && en.grants.bughunter?.lvl !== 2) {
+      en.grants.bughunter = { ...(en.grants.bughunter || grantRecord(doc)), lvl: 2, at: Math.floor(Date.now() / 1000) };
+      changed = true;
+    }
+  });
+  return { e, changed, lvl: bhLevel(e) };
+}
+
 // ---------- custom badge pictures (as the mod: centre square, 96×96 PNG, Pillow via stdin/stdout) ----------
 const PNG_SCRIPT = `
 import sys, io
@@ -337,7 +368,11 @@ async function resolve(query) {
 }
 
 // ---------- cards ----------
-function badgeName(bid, e) { return isCustom(bid) ? `«${e.custom[bid]?.title || bid}»` : (TITLES[bid] || bid); }
+const bhLevel = (e) => (e.grants?.bughunter?.lvl === 2 ? 2 : 1);
+function badgeName(bid, e) {
+  if (bid === "bughunter") return `Bug Hunter ${bhLevel(e)}`;
+  return isCustom(bid) ? `«${e.custom[bid]?.title || bid}»` : (TITLES[bid] || bid);
+}
 function cardText(uid, p, e) {
   const lines = [`<b>${esc(p?.nickname || e.nick || e.name || "Аккаунт TikTok")}</b>`];
   const handle = p?.uniqueId || e.name;
@@ -383,8 +418,13 @@ function panelKeyboard(token, e) {
     [{ text: "✖️ Отмена", callback_data: `q:${token}` }],
   ] };
   const rows = [], have = new Set(e.badges);
-  const btns = CATALOG.map(([bid, title]) => ({ text: `${have.has(bid) ? "✅" : "▫️"} ${title}`, callback_data: `g:${token}:${bid}` }));
+  const btns = CATALOG.filter(([bid]) => bid !== "bughunter")
+    .map(([bid, title]) => ({ text: `${have.has(bid) ? "✅" : "▫️"} ${title}`, callback_data: `g:${token}:${bid}` }));
   for (let i = 0; i < btns.length; i += 2) rows.push(btns.slice(i, i + 2));
+  // 2.1.48 (owner 02.12): Bug Hunter has two levels; a first level can only be raised, never lowered (tap ✅ takes it off).
+  if (!have.has("bughunter")) rows.push([{ text: "▫️ Bug Hunter 1", callback_data: `bh:${token}:1` }, { text: "▫️ Bug Hunter 2", callback_data: `bh:${token}:2` }]);
+  else if (bhLevel(e) === 1) rows.push([{ text: "✅ Bug Hunter 1", callback_data: `g:${token}:bughunter` }, { text: "⬆️ До 2 уровня", callback_data: `bh:${token}:2` }]);
+  else rows.push([{ text: "✅ Bug Hunter 2", callback_data: `g:${token}:bughunter` }]);
   for (const bid of e.badges.filter(isCustom)) {
     const t = String(e.custom[bid]?.title || bid).slice(0, 22);
     rows.push([{ text: `✅ «${t}»`, callback_data: `g:${token}:${bid}` },
@@ -686,8 +726,96 @@ const HELP_ADMIN = () => "Админ-панель открыта.\n" +
   "• Здесь можно просто прислать ID или @юзернейм TikTok.\n" +
   "• <code>подпись текст</code> — как тебя назвать в объявлениях («… от небесного»).\n" +
   "/logout — выйти.";
-const HELP_OWNER = () => HELP_ADMIN() + "\n\nВладельцу:\n• <code>выдать админку @юзернейм</code>\n• <code>админы</code> — список и отзыв." +
-  "\n• <code>/unlink @юзернейм</code> — отвязать его Telegram от аккаунта Sky Patcher";
+const HELP_OWNER = () => HELP_ADMIN() + "\n\nВладельцу:" +
+  "\n• <code>/unlink @юзернейм</code>: отвязать его Telegram от аккаунта Sky Patcher" +
+  "\n• <code>баг-хантер 1 @ник</code> или <code>баг-хантер 2 @ник</code>: выдать Bug Hunter (1 → 2 только повышает)" +
+  "\n• <code>промокод значки [кол-во|∞] [7д|12ч] [обычный|секретный|без] [заметка]</code>: новый код XXXX-XXXX-XXXX. " +
+  "Значки через запятую (<code>supporter,old</code>, «-»: только значок промокодера). По умолчанию: 1 активация, без срока, «обычный»." +
+  "\n  Пример: <code>промокод supporter 10 7д секретный розыгрыш в тгк</code>" +
+  "\n• <code>промокоды</code>: список; <code>промокод XXXX-XXXX-XXXX</code>: статистика, кто активировал, отзыв." +
+  "\nБот отвечает только владельцу.";
+
+// ---------- 2.1.48 (owner 02.12): Bug Hunter by text, promo codes ----------
+async function bugHunterByText(msg, lvl, query) {
+  const { uid, profile, notFound, bad } = await resolve(query);
+  if (bad) return send(msg.chat.id, "Пришли ID аккаунта TikTok или @юзернейм.");
+  if (!uid) return send(msg.chat.id, `Не нашёл @${esc(notFound)} в TikTok.`);
+  const { e, changed, lvl: now } = await giveBugHunter(uid, lvl, profile);
+  const name = profile?.uniqueId || e.name;
+  if (!changed) return send(msg.chat.id, `У @${esc(name || uid)} уже Bug Hunter ${now}. Понизить нельзя: сними значок в панели и выдай заново.`);
+  await noteGrant(uid, "bughunter", msg.from);
+  console.log(`bughunter ${now} -> ${uid} by tg ${msg.from.id} (text)`);
+  return send(msg.chat.id, `🐞 @${esc(name || uid)}: Bug Hunter ${now}.`);
+}
+async function badgesApi(method, pathname, body) {
+  const r = await fetch(`${BADGES_BASE}${pathname}`, {
+    method, headers: { "content-type": "application/json", authorization: `Bearer ${WRITE_TOKENS[0]}`, "cache-control": "no-store" },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+const PROMO_KIND = { "обычный": "promocoder", "секретный": "promocoder_secret", "без": null };
+const dateRu = (t) => new Date(t * 1000).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+function promoBadgesText(p) {
+  const list = [...p.badges, ...(p.promoBadge ? [p.promoBadge] : [])].map((b) => TITLES[b] || b);
+  return list.join(", ") || "нет";
+}
+async function promoCommand(msg, args) {
+  const words = args.split(/\s+/).filter(Boolean);
+  const asCode = words.length === 1 && /^[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}$/.test(words[0]);
+  if (asCode) return promoInfo(msg.chat.id, words[0].toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^(.{4})(.{4})(.{4})$/, "$1-$2-$3"));
+  if (!words.length) return send(msg.chat.id, "Напиши: <code>промокод значки [кол-во|∞] [7д|12ч] [обычный|секретный|без] [заметка]</code>");
+  const badges = words[0] === "-" ? [] : words[0].split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  const unknown = badges.filter((b) => !TITLES[b] || b === "owner");
+  if (unknown.length) return send(msg.chat.id, `Нет таких значков: ${esc(unknown.join(", "))}.\nЕсть: <code>${CATALOG.map(([b]) => b).join(", ")}</code>`);
+  let uses = 1, until = null, kind = "обычный", i = 1;
+  for (; i < words.length; i++) {
+    const w = words[i].toLowerCase();
+    if (/^\d+$/.test(w)) uses = Number(w);
+    else if (w === "∞" || w === "безлимит") uses = 0;
+    else if (/^\d+[дч]$/.test(w)) until = Math.floor(Date.now() / 1000) + Number(w.slice(0, -1)) * (w.endsWith("д") ? 86400 : 3600);
+    else if (w in PROMO_KIND) kind = w;
+    else break;
+  }
+  const note = words.slice(i).join(" ").slice(0, 200);
+  if (!badges.length && !PROMO_KIND[kind]) return send(msg.chat.id, "Код без значков: укажи значки или тип «обычный»/«секретный».");
+  const { code } = await badgesApi("POST", "/promo", { badges, promoBadge: PROMO_KIND[kind], uses, until, note, by: msg.from.username || "owner" });
+  console.log(`promo ${code} created by tg ${msg.from.id}`);
+  return send(msg.chat.id, `🎟 <code>${code}</code>\nЗначки: ${esc(promoBadgesText({ badges, promoBadge: PROMO_KIND[kind] }))}\n` +
+    `Активаций: ${uses || "без лимита"} · срок: ${until ? "до " + dateRu(until) + " МСК" : "без срока"}${note ? `\nЗаметка: ${esc(note)}` : ""}`);
+}
+async function promoListText() {
+  const all = await badgesApi("GET", "/promo.json");
+  const codes = Object.entries(all).sort((x, y) => y[1].created - x[1].created).slice(0, 25);
+  if (!codes.length) return "Промокодов пока нет. Создать: <code>промокод …</code>";
+  const t = Math.floor(Date.now() / 1000);
+  return "🎟 <b>Промокоды</b> (последние 25)\n\n" + codes.map(([code, p]) => {
+    const state = p.revoked ? "отозван" : p.until && t > p.until ? "истёк" : p.uses && p.used >= p.uses ? "закончился" : "работает";
+    return `<code>${code}</code> · ${p.used}/${p.uses || "∞"} · ${state}\n  ${esc(promoBadgesText(p))}${p.note ? ` · ${esc(p.note)}` : ""}`;
+  }).join("\n");
+}
+async function promoInfo(chat, code, editOf) {
+  const all = await badgesApi("GET", "/promo.json");
+  const p = all[code];
+  if (!p) return send(chat, `Кода <code>${esc(code)}</code> нет.`);
+  const t = Math.floor(Date.now() / 1000);
+  const lines = [`🎟 <code>${code}</code>${p.revoked ? " · <b>отозван</b>" + (p.takenBack ? ", награды забраны" : "") : ""}`,
+    `Значки: ${esc(promoBadgesText(p))}`,
+    `Активировано: ${p.used} из ${p.uses || "∞"} · срок: ${p.until ? (t > p.until ? "истёк " : "до ") + dateRu(p.until) + " МСК" : "без срока"}`,
+    `Создан ${dateRu(p.created)} МСК${p.note ? ` · ${esc(p.note)}` : ""}`];
+  const rs = p.redeemers || [];
+  if (rs.length) {
+    lines.push("", "Активировали:");
+    for (const r of rs.slice(-30)) lines.push(`• ${r.name ? "@" + esc(r.name) : `<code>${r.uid}</code>`} · ${dateRu(r.at)}${r.gave?.length ? "" : " · значки уже были"}`);
+    if (rs.length > 30) lines.push(`…и ещё ${rs.length - 30} раньше`);
+  }
+  const markup = p.revoked ? undefined : { inline_keyboard: [[{ text: "Отозвать", callback_data: `pr:${code}` }, { text: "Отозвать и забрать значки", callback_data: `pt:${code}` }]] };
+  const text = lines.join("\n").slice(0, 4000);
+  if (editOf) return tg("editMessageText", { ...editOf, text, parse_mode: "HTML", ...NO_PREVIEW, ...(markup ? { reply_markup: markup } : {}) }).catch(() => {});
+  return send(chat, text, markup ? { reply_markup: markup } : {});
+}
 
 // ---------- Sky Patcher accounts (2.1.21, owner 24.11: «привязать телеграм: тебя перекинет в бота, он предложит
 // «привязать аккаунт?» … я могу в бота ввести юзернейм телеграм и выдать бета-тест, только если привязан тг»). The account
@@ -750,7 +878,7 @@ async function onMessage(msg) {
   // «/card <query>» (or /card@bot) in a chat the bot is in. Everything else in groups is ignored.
   const cmd = text.match(/^\/card(?:@(\w+))?(?:\s+(\S+))?/i);
   if (cmd && (!cmd[1] || cmd[1].toLowerCase() === botName.toLowerCase())) {
-    if (!isAdmin(msg.from)) return priv ? send(msg.chat.id, "Нет доступа. Пришли <code>токен @юзернейм</code>, чтобы попросить его у владельца.") : undefined;
+    if (!isAdmin(msg.from)) return;
     if (!cmd[2]) return send(msg.chat.id, "Напиши: <code>/card ID или @юзернейм</code>", { reply_to_message_id: msg.message_id });
     return postCard(msg, cmd[2]);
   }
@@ -759,16 +887,19 @@ async function onMessage(msg) {
   const low = text.toLowerCase();
   const link = text.match(/^\/start\s+link_([a-z0-9]{16})$/);
   if (link) return startLink(msg, link[1]);
-  if (low === "/start" || low.startsWith("/start ") || low === "/help") {
-    return send(msg.chat.id, isOwner(msg.from) ? HELP_OWNER() : isAdmin(msg.from) ? HELP_ADMIN()
-      : "Это админ-панель значков SkyTok. Чтобы попросить доступ, пришли одним сообщением токен сервера значков и свой юзернейм в Telegram:\n<code>токен @юзернейм</code>\nДоступ выдаёт владелец.");
-  }
+  if (!isOwner(msg.from)) return;   // 2.1.48: silence for everyone but the owner (the link above stays open)
+  if (low === "/start" || low.startsWith("/start ") || low === "/help") return send(msg.chat.id, HELP_OWNER());
   if (low === "/logout") {
     if (isOwner(msg.from)) return send(msg.chat.id, "Владелец остаётся админом всегда.");
     delete admins[String(msg.from.id)]; save("admins.json", admins);
     return send(msg.chat.id, "Вышел из админ-панели.");
   }
   if (isOwner(msg.from)) {
+    const bh = text.match(/^(?:баг-?хантер|bughunter|bug\s+hunter)\s+([12])\s+(\S+)$/i);
+    if (bh) return bugHunterByText(msg, Number(bh[1]), bh[2]);
+    if (/^(промокоды|\/promos)$/i.test(text)) return send(msg.chat.id, await promoListText());
+    const pc = text.match(/^(?:промокод|\/promo)(?:\s+([\s\S]+))?$/i);
+    if (pc) return promoCommand(msg, (pc[1] || "").trim());
     const g = text.match(/^(?:выдать\s+админку|\/grant)\s+(@?\S+)/i);
     if (g) return grantAdminByUsername(msg, g[1]);
     if (/^(админы|\/admins)$/i.test(text)) return send(msg.chat.id, adminsListText(), { reply_markup: adminsListMarkup() });
@@ -792,7 +923,7 @@ async function onMessage(msg) {
     cache.set(uid, { profile, at: Date.now() });
     return openPanel(msg.chat.id, null, { uid, summoner: String(msg.from.id), chat: msg.chat.id, panel: null, card: null, inlinePanel: false });
   }
-  return handleLogin(msg, text);
+  // 2.1.48: no admin requests any more (handleLogin is kept for the day the owner opens the bot to admins again).
 }
 
 // A public card in a chat the bot is in (/card): «⚙️ Значки» opens the panel in private.
@@ -810,7 +941,7 @@ async function onInline(q) {
   rememberUser(q.from);
   latestInline.set(String(q.from.id), q.id);
   const reply = (results, extra = {}) => tg("answerInlineQuery", { inline_query_id: q.id, results, cache_time: 0, is_personal: true, ...extra }).catch(() => {});
-  if (!isAdmin(q.from)) return reply([], { button: { text: "Нет доступа к админке SkyTok", start_parameter: "access" } });
+  if (!isAdmin(q.from)) return;
   const query = String(q.query || "").trim().split(/\s+/)[0] || "";
   const ready = /^@?[A-Za-z0-9._]{2,40}$/.test(query) && !(/^\d+$/.test(query) && query.length < 6);
   if (!ready) return reply([], { button: { text: "Напиши ID или @юзернейм TikTok", start_parameter: "help" } });
@@ -842,6 +973,17 @@ async function onCallback(cb) {
   }
 
   // 2.1.9: a device asks for an account's badge binding (POST /rebind/<uid> from the mod); any admin decides.
+  if (kind === "pr" || kind === "pt") {
+    if (!isOwner(cb.from)) return answer(cb);
+    if (!/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(a || "")) return answer(cb);
+    try {
+      const r = await badgesApi("POST", `/promo/${a}/revoke`, { takeBack: kind === "pt" });
+      console.log(`promo ${a} revoked${kind === "pt" ? " + take back" : ""} by tg ${cb.from.id}`);
+      await promoInfo(cb.message.chat.id, a, { chat_id: cb.message.chat.id, message_id: cb.message.message_id });
+      return answer(cb, kind === "pt" ? `Отозван, забрано значков: ${r.taken}` : "Отозван");
+    } catch (err) { return answer(cb, "Ошибка: " + err.message.slice(0, 150), true); }
+  }
+
   if (kind === "rb" || kind === "rx") {
     if (!isAdmin(cb.from)) return answer(cb, "Только для админов.", true);
     if (!/^\d{5,30}$/.test(a || "")) return answer(cb);
@@ -990,6 +1132,18 @@ async function onCallback(cb) {
       return s.chat ? answer(cb, "Напиши причину ответом на вопрос бота")
                     : tg("answerCallbackQuery", { callback_query_id: cb.id, url: `https://t.me/${botName}` }).catch(() => answer(cb, "Причину — в личку боту"));
     }
+    if (kind === "bh" && (b === "1" || b === "2")) {
+      const profile = cache.get(uid)?.profile;
+      const { e, changed, lvl } = await giveBugHunter(uid, Number(b), profile);
+      if (!changed) return answer(cb, "Уровень не меняется: понизить нельзя.");
+      await noteGrant(uid, "bughunter", cb.from);
+      console.log(`bughunter ${lvl} -> ${uid} by tg ${me}`);
+      const name = profile?.uniqueId || e.name;
+      await announce(s, `${name ? `@${esc(name)}` : `<code>${esc(uid)}</code>`} получил значок баг-хантера ${lvl} уровня SkyTok от ${esc(labelOf(s.summoner))} 🐞`);
+      await drawPanel(s, a, e);
+      if (!s.inlinePanel) await drawCard(s, e);
+      return answer(cb, `Bug Hunter ${lvl}`);
+    }
     if (kind === "g" && b && (OWNER_ONLY.has(b) || isCustom(b)) && !isOwner(cb.from))
       return answer(cb, "Этот значок выдаёт только владелец.", true);
     if (kind === "g" && b && ((TITLES[b] && b !== "owner") || isCustom(b))) {
@@ -1008,6 +1162,7 @@ async function onCallback(cb) {
         }
       });
       console.log(`${added ? "+" : "-"}${b} -> ${uid} by tg ${me}`);
+      await noteGrant(uid, b, added ? cb.from : null);
       const named = added ? e : { ...e, custom: before.custom };   // a removed custom badge is named from before
       await announce(s, grantLine(s, uid, named, b, added, profile));
       await drawPanel(s, a, e);

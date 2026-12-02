@@ -289,8 +289,10 @@ static BOOL CLDSpoofRequest(id urlish) {
     static NSArray<NSString *> *never;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        // 2.1.48 (owner: «когда подписываешься, сразу отписывается, и в профиле подписки нет»): a follow is the account's
+        // own action; it goes as the phone really is, like the login
         never = @[ @"/passport/", @"/account/", @"login", @"/captcha", @"verify", @"/sec_",
-                   @"risk", @"device_register", @"/service/2/" ];
+                   @"risk", @"device_register", @"/service/2/", @"/commit/follow/", @"/relation/" ];
     });
     for (NSString *k in never) if ([path containsString:k]) return NO;
     return YES;

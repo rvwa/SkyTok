@@ -64,7 +64,12 @@ static void CLDCacheClear(void) {
 // motion blur, motion cues, zero gravity, fake lags, Konata, the adaptive interface, the ambient glow, the flowing nicks
 // and their particles, the feed's scroll effects. The glass bar drops its bent rim and the bent lens (CLDM3Hook.x).
 static volatile int gPerf = -1;   // -1: not read since the last change
+// 2.1.48 (owner: «у некоторых ни одна функция из «Смифно» не работает … режим производительности не должен вырубать функции,
+// он должен оптимизировать их и уменьшать тяжёлые эффекты»): nothing reads as off any more. Each heavy module asks
+// -perfMode itself and runs lighter (motion blur weaker at 30 Hz, ambient read once a second, konatas and zero gravity
+// at 60 Hz, half the particles, the nick colour flow at 30 Hz).
 static BOOL CLDHeavyBool(NSString *k) {
+    return NO;
     static NSSet<NSString *> *keys;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -73,7 +78,7 @@ static BOOL CLDHeavyBool(NSString *k) {
     });
     return k && [keys containsObject:k];
 }
-static BOOL CLDHeavyInt(NSString *k) { return [k isEqualToString:@"feed.scrollAnim"]; }
+static BOOL CLDHeavyInt(__unused NSString *k) { return NO; }
 
 - (void)notifyChanged {
     gPerf = -1;

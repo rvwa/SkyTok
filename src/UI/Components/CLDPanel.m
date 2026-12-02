@@ -103,7 +103,9 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
     _grip.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.4];
     _grip.layer.cornerRadius = 2;
     [_card addSubview:_grip];
-    [_card addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)]];
+    // 2.1.48 (owner: «убери все панели, которые выходят снизу … замени на более минимальный вариант Material 3, и чтобы он был
+    // посередине экрана, как при нажатии на бейдж»): the panel is a dialog in the middle of the screen now, no grip, no drag.
+    _grip.hidden = YES;
     _scroll = [UIScrollView new];
     _scroll.alwaysBounceVertical = NO;
     _scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
@@ -325,7 +327,7 @@ static const void *kTapKey = &kTapKey, *kKeepKey = &kKeepKey;
     UIEdgeInsets sa = win.safeAreaInsets;
     _root.frame = B;
     _dim.frame = B;
-    CGFloat W = B.size.width - 16, inner = W - 32;
+    CGFloat W = MIN(B.size.width - 48, 420), inner = W - 48;   // M3 dialog: 24 pt in from each side of it
     if (_buttons.superview != _stack && _buttons.arrangedSubviews.count) {
         UIView *pad = [UIView new];
         _buttons.translatesAutoresizingMaskIntoConstraints = NO;
@@ -341,12 +343,12 @@ static const void *kTapKey = &kTapKey, *kKeepKey = &kKeepKey;
     CGSize fit = [_stack systemLayoutSizeFittingSize:CGSizeMake(inner, UILayoutFittingCompressedSize.height)
                        withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
     CGFloat bottomGap = MAX(sa.bottom, 8) + 8 + _keyboard;
-    CGFloat maxH = MIN(B.size.height * 0.78, B.size.height - bottomGap - sa.top - 8);
-    CGFloat H = MIN(maxH, 28 + fit.height + 14);
+    CGFloat top = sa.top + 16, bottom = B.size.height - bottomGap;
+    CGFloat maxH = MIN(B.size.height * 0.8, bottom - top);
+    CGFloat H = MIN(maxH, 24 + fit.height + 20);
     _card.bounds = CGRectMake(0, 0, W, H);
-    _card.center = CGPointMake(B.size.width / 2, B.size.height - bottomGap - H / 2);
-    _grip.frame = CGRectMake((W - 32) / 2, 12, 32, 4);
-    _scroll.frame = CGRectMake(16, 28, inner, H - 28 - 14);
+    _card.center = CGPointMake(B.size.width / 2, top + (bottom - top) / 2);
+    _scroll.frame = CGRectMake(24, 24, inner, H - 24 - 20);
     _stack.frame = CGRectMake(0, 0, inner, fit.height);
     _scroll.contentSize = CGSizeMake(inner, fit.height);
 }
@@ -362,10 +364,10 @@ static const void *kTapKey = &kTapKey, *kKeepKey = &kKeepKey;
     [self layout];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboard:) name:UIKeyboardWillChangeFrameNotification object:nil];
     _dim.alpha = 0;
-    CGFloat drop = win.bounds.size.height - CGRectGetMinY(_card.frame);
-    _card.transform = CGAffineTransformMakeTranslation(0, drop);
-    [UIView animateWithDuration:0.28 animations:^{ self->_dim.alpha = 1; }];
-    [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0.2 options:0
+    _card.alpha = 0;
+    _card.transform = CGAffineTransformMakeScale(0.9, 0.9);
+    [UIView animateWithDuration:0.22 animations:^{ self->_dim.alpha = 1; self->_card.alpha = 1; }];
+    [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.3 options:0
                      animations:^{ self->_card.transform = CGAffineTransformIdentity; } completion:^(__unused BOOL f) {
         if (self->_field) [self->_field becomeFirstResponder];
     }];
@@ -394,10 +396,10 @@ static const void *kTapKey = &kTapKey, *kKeepKey = &kKeepKey;
     _closing = YES;
     [_root endEditing:YES];
     [NSNotificationCenter.defaultCenter removeObserver:self];
-    CGFloat drop = _root.bounds.size.height - CGRectGetMinY(_card.frame);
-    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+    [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
         self->_dim.alpha = 0;
-        self->_card.transform = CGAffineTransformMakeTranslation(0, drop);
+        self->_card.alpha = 0;
+        self->_card.transform = CGAffineTransformMakeScale(0.94, 0.94);
     } completion:^(__unused BOOL f) {
         [self->_root removeFromSuperview];
         if (after) after();

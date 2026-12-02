@@ -149,6 +149,7 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
     }
     _last = 0;
     _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(step:)];
+    if (@available(iOS 15.0, *)) if ([CLDSettings.shared perfMode]) _link.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy] impactOccurred];
     CLDLog(@"zero-g: %lu views afloat", (unsigned long)bodies.count);

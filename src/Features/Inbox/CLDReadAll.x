@@ -297,20 +297,27 @@ static void CLDSetPress(UIView *v, BOOL on) {
     lp.enabled = on;
 }
 
-static void CLDReadAllAttach(UIView *bar) {
-    BOOL on = CLDReadAllOn();
+// The M3 capsule: its items sit over TikTok's (invisible) buttons and take the touches. 2.1.48 (owner: «пропала функция
+// прочитать все»): since 2.1.43 the items live one level deeper (the capsule's `_content`), where the old two-level look
+// never reached, so the inbox item had no long press at all. Looked for down to four levels now.
+static void CLDReadAllAttachItems(UIView *v, BOOL on, int depth) {
     static Class itemCls;
     if (!itemCls) itemCls = NSClassFromString(@"CLDM3Item");
+    if (!itemCls) return;
+    for (UIView *it in v.subviews) {
+        if ([it isKindOfClass:itemCls]) {
+            UIView *src = CLDKV(it, @"source");
+            if ([src isKindOfClass:UIView.class] && CLDIsInboxTab(src)) CLDSetPress(it, on);
+        } else if (depth > 0) CLDReadAllAttachItems(it, on, depth - 1);
+    }
+}
+static void CLDReadAllAttach(UIView *bar) {
+    BOOL on = CLDReadAllOn();
     for (UIView *v in bar.subviews) {
         NSString *n = NSStringFromClass(v.class);
         if ([n containsString:@"TabBarButton"] && ![n containsString:@"Plus"] && CLDIsInboxTab(v)) CLDSetPress(v, on);
-        // The M3 capsule: its items sit over TikTok's (invisible) buttons and take the touches.
-        for (UIView *it in v.subviews) {
-            if (!itemCls || ![it isKindOfClass:itemCls]) continue;
-            UIView *src = CLDKV(it, @"source");
-            if ([src isKindOfClass:UIView.class] && CLDIsInboxTab(src)) CLDSetPress(it, on);
-        }
     }
+    CLDReadAllAttachItems(bar, on, 4);
 }
 
 %hook TTKTabBar

@@ -10,6 +10,8 @@ SkyTok_FILES = Tweak.x \
                   UI/Components/CLDStickerPicker.m UI/Components/CLDScrollAnimPicker.m \
                   Core/CLDLogger.m \
                   Features/Debug/CLDCrashCatch.m \
+                  Features/Debug/CLDFollowLog.x \
+                  Features/Fun/CLDParticles.x \
                   Core/CLDFiles.m \
                   UI/CLDAdminViewController.m \
                   UI/Components/CLDTileGrid.m \
@@ -28,6 +30,7 @@ SkyTok_FILES = Tweak.x \
                   Theme/CLDShapes.m \
                   UI/Components/CLDSparkChip.m \
                   UI/Components/CLDSectionArt.m \
+                  UI/Components/CLDGlassPlate.m \
                   UI/Components/CLDSurfaceView.m \
                   UI/Components/CLDRowView.m \
                   UI/Components/CLDPreviewArt.m \
@@ -40,7 +43,7 @@ SkyTok_FILES = Tweak.x \
                   Features/Typing/CLDDust.m \
                   Features/Ghost/CLDGhostHook.x \
                   Features/Download/CLDDownloadHUD.m \
-                  Features/OLED/CLDBurnInGuard.m \
+                  Features/OLED/CLDBurnInGuard.x \
                   Features/Fonts/CLDFontHook.x \
                   Features/Avatar/CLDAvatarHook.x \
                   Features/Video/CLDFillHook.x \
@@ -107,7 +110,7 @@ SkyTok_FILES = Tweak.x \
                   Features/Fun/CLDOwnRepost.x \
                   Features/Fonts/CLDEmojiFont.x \
                   Features/Fonts/CLDCBDT.m \
-                  Features/Badges/CLDSocial.m Features/Badges/CLDVerify.x Features/Badges/CLDPeerBadges.m Features/Badges/CLDGrantNotice.m Features/Links/CLDPatcherAccount.m                    Features/M3/CLDFeedTopTabs.x                   Features/Badges/CLDNoticeNames.x                   Features/Fun/CLDLinkOpen.x \
+                  Features/Badges/CLDSocial.m Features/Badges/CLDVerify.x Features/Badges/CLDPromo.m Features/Badges/CLDPeerBadges.m Features/Badges/CLDGrantNotice.m Features/Links/CLDPatcherAccount.m                    Features/M3/CLDFeedTopTabs.x                   Features/Badges/CLDNoticeNames.x                   Features/Fun/CLDLinkOpen.x \
                   Features/Badges/CLDRecPlaque.x \
                   Features/Debug/CLDSheetWatch.x \
                   Features/Debug/CLDFlex.x \
@@ -117,6 +120,6 @@ SkyTok_FILES = Tweak.x \
 
 SkyTok_CFLAGS = -fobjc-arc -I. -ICore -ITheme -IUI -IUI/Components -IFeatures/Download -IFeatures/OLED -IFeatures/Fonts -IFeatures/Avatar -IFeatures/Badges -IFeatures/Region -IFeatures/Streak -IFeatures/Auth -IFeatures/Loader -IFeatures/Fun -IFeatures/Guard -Wno-deprecated-declarations -fvisibility=hidden -Os
 SkyTok_LDFLAGS = -Wl,-dead_strip
-SkyTok_FRAMEWORKS = UIKit Foundation UserNotifications QuartzCore Photos CoreTelephony Security AVFoundation CoreText UniformTypeIdentifiers PhotosUI CoreMotion ImageIO CoreVideo CoreMedia AVKit Vision CoreImage AudioToolbox Accelerate Speech
+SkyTok_FRAMEWORKS = UIKit Foundation UserNotifications QuartzCore Photos CoreTelephony Security AVFoundation CoreText UniformTypeIdentifiers PhotosUI CoreMotion ImageIO CoreVideo CoreMedia AVKit Vision CoreImage AudioToolbox Accelerate Speech LocalAuthentication
 
 include $(THEOS_MAKE_PATH)/tweak.mk

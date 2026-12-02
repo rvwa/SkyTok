@@ -259,6 +259,27 @@ static const void *kCollapsedKey = &kCollapsedKey;
 }
 %end
 
+// 2.1.48 (owner: «если в верхнем таббаре убрал вкладки, то вкладки, которые остались, должны быть посередине»): with tabs
+// hidden, the row of the ones left (and TikTok's indicator with them: the whole holder of the items moves) is centred in
+// the bar. Measured each layout without the shift, so it never adds up; nothing hidden: no shift.
+static const void *kCenterShiftKey = &kCenterShiftKey;
+static void CLDCenterTabs(UIView *bar, NSArray<UIView *> *items, BOOL anyHidden) {
+    UIView *holder = items.firstObject.superview;
+    for (UIView *it in items) if (it.superview != holder) { holder = nil; break; }
+    if (!holder || holder == bar || ![holder isDescendantOfView:bar]) return;
+    BOOL ours = objc_getAssociatedObject(holder, kCenterShiftKey) != nil;
+    if (ours) holder.transform = CGAffineTransformIdentity;
+    if (!anyHidden) { if (ours) objc_setAssociatedObject(holder, kCenterShiftKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
+    if (!ours && !CGAffineTransformIsIdentity(holder.transform)) return;   // TikTok's own transform: left alone
+    CGRect u = CGRectNull;
+    for (UIView *it in items) if (it.alpha > 0.01 && !it.hidden && it.bounds.size.width > 1) u = CGRectUnion(u, [it convertRect:it.bounds toView:bar]);
+    if (CGRectIsNull(u)) return;
+    CGFloat dx = round(CGRectGetMidX(bar.bounds) - CGRectGetMidX(u));
+    if (u.size.width > bar.bounds.size.width - 8 || fabs(dx) < 1) return;
+    holder.transform = CGAffineTransformMakeTranslation(dx, 0);
+    objc_setAssociatedObject(holder, kCenterShiftKey, @(dx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 %hook TikTokFeedTabControl
 // Fallback when the tab is still in TikTok's list: TikTok measures it as zero wide, so ITS layout closes the row
 // and its indicator follows the real frames — nothing of ours moves items around (the 0.93 drift).
@@ -290,6 +311,7 @@ static const void *kCollapsedKey = &kCollapsedKey;
         }
         CLDLearnTabKeys(items);
         if (hidden.count) CLDLogBar(items, hidden);
+        CLDCenterTabs((UIView *)self, items, hidden.count > 0);
     } @catch (__unused NSException *e) {}
 }
 - (void)selectedItemAtIndex:(NSInteger)index transitionType:(NSInteger)type completion:(id)completion {

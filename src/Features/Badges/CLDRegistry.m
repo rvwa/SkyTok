@@ -1,6 +1,7 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 #import "CLDSafeKV.h"
 #import "CLDRegistry.h"
+#import <os/lock.h>
 #import "CLDLoc.h"
 #import "CLDTheme.h"
 NSDictionary *CLDSocialMe(NSString *uid);
@@ -31,6 +32,20 @@ static NSString * const kGradPick  = @"badges.gradPick";     // bid whose gradie
 static NSString * const kGradPickAt = @"badges.gradPickAt";  // when it was picked (a newer grant wins)
 static NSString * const kGradOn    = @"badges.gradOn";       // NO → no nick gradient at all
 static NSString * const kNames     = @"badges.displayNames"; // display name -> uid (styled users)
+// 2.1.48 (owner: «если у человека такой же ник, как у меня, например «небесный», то иногда у него отображается мой градиент и мои
+// значки»): a display name is not unique. A name met on two different accounts goes here and is never matched again
+// (the @handle, which is unique, still is).
+static NSString * const kAmbiguous = @"badges.ambiguousNames";
+static NSSet<NSString *> *gNameKeys;      // snapshot of the display-name keys, read from any thread
+static os_unfair_lock gNameKeysLock = OS_UNFAIR_LOCK_INIT;
+BOOL CLDRegistryKnowsName(NSString *nick) {
+    NSString *k = [nick stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (k.length < 3) return NO;
+    os_unfair_lock_lock(&gNameKeysLock);
+    BOOL has = [gNameKeys containsObject:k];
+    os_unfair_lock_unlock(&gNameKeysLock);
+    return has;
+}
 static NSString * const kLocalFormat = @"badges.localFormat"; // 2: kUIDMap holds only unpublished edits
 static NSString * const kDeleted   = @"_deleted";            // local tombstone: the uid was removed here
 
@@ -70,6 +85,8 @@ static NSString * const kDeleted   = @"_deleted";            // local tombstone:
         }
         id n = [_db dictionaryForKey:kNames];
         _names = [n isKindOfClass:NSDictionary.class] ? [n mutableCopy] : [NSMutableDictionary dictionary];
+        for (id a in [_db arrayForKey:kAmbiguous] ?: @[]) if ([a isKindOfClass:NSString.class]) [_names removeObjectForKey:a];
+        [self snapshotNames];
         _styledUIDs = [NSSet setWithArray:[_db dictionaryForKey:kSharedMap].allKeys ?: @[]];
         [self refreshShared];
         // Real time: a new grant shows up within ~30 s. Only while the app is in front (the
@@ -95,36 +112,47 @@ static NSString * const kDeleted   = @"_deleted";            // local tombstone:
     NSString *bug = @"cld:net";   // 2.1.45 (owner): a butterfly net, drawn (CLDBadgeView.m)
     NSString *cake = [UIImage systemImageNamed:@"birthday.cake.fill"] ? @"birthday.cake.fill" : @"gift.fill";
     return @{
-        @"owner"     : mk(@"owner",     @"Owner",      CLDL(@"Создатель skytok."),                          @"crown.fill",  0xFFD65A, 0xF0932B),
-        @"developer" : mk(@"developer", @"Developer",  CLDL(@"Разработчик skytok. Может выдавать бейджи."), @"chevron.left.forwardslash.chevron.right", 0x34D399, 0x0EA5E9),
-        @"supporter" : mk(@"supporter", @"Supporter",  CLDL(@"Поддерживает проект."),                       @"heart.fill",  0xFF7EB3, 0xC084FC),
-        @"old"       : mk(@"old",       CLDL(@"Олд"),        CLDL(@"С нами с самых первых версий."),              @"hourglass",   0x60A5FA, 0x6366F1),
-        @"bughunter" : mk(@"bughunter", @"Bug Hunter", CLDL(@"Нашёл и прислал баг."),                       bug,            0xFB923C, 0xEF4444),
+        // 2.1.48 (owner: «чуток переделай бейджи, а также описания, сделай более подходящими под бейдж»): shorter, about
+        // the holder, in the badge's own voice.
+        @"owner"     : mk(@"owner",     @"Owner",      CLDL(@"Создатель SkyTok."),                          @"crown.fill",  0xFFD65A, 0xF0932B),
+        @"developer" : mk(@"developer", @"Developer",  CLDL(@"Пишет код SkyTok и может выдавать значки."), @"chevron.left.forwardslash.chevron.right", 0x34D399, 0x0EA5E9),
+        @"supporter" : mk(@"supporter", @"Supporter",  CLDL(@"Поддержал SkyTok донатом."),                  @"heart.fill",  0xFF7EB3, 0xC084FC),
+        @"old"       : mk(@"old",       CLDL(@"Олд"),        CLDL(@"С SkyTok с самых первых версий."),            @"hourglass",   0x60A5FA, 0x6366F1),
+        // 2.1.48 (owner: «переделай бейдж баг-хантера, сделай ему уровни: 1 — зелёный …, 2 — золотой», photo 4): level 1 here,
+        // level 2 from grants.bughunter.lvl (-defFor:entry:).
+        @"bughunter" : mk(@"bughunter", @"Bug Hunter", CLDL(@"Охотник за багами! Сообщил о лёгком баге."),  bug,            0x6EE7B7, 0x059669),
+        @"promocoder": mk(@"promocoder", CLDL(@"Промокодер"), CLDL(@"Активировал промокод SkyTok."), @"ticket.fill", 0x93C5FD, 0x6366F1),
+        @"promocoder_secret": mk(@"promocoder_secret", CLDL(@"Секретный промокодер"), CLDL(@"Нашёл и активировал секретный промокод."), @"key.fill", 0xC4B5FD, 0x7C3AED),
+        @"dolbaeb"   : mk(@"dolbaeb",   @"dolbaeb", CLDL(@"Выдаётся за всякое: за промокоды, по просьбе или по приколу друзьям и знакомым небесного. Без обид."), @"cld:poop", 0xC2895B, 0x7C4A21),
+        @"artist"    : mk(@"artist",    CLDL(@"Рисовальщик"), CLDL(@"Иконка этого человека добавлена в SkyTok!"), @"paintbrush.pointed.fill", 0xF9A8D4, 0xA855F7),
+        @"burgerking": mk(@"burgerking", CLDL(@"Бургер Кинг"), CLDL(@"Начальник отдела KFC."), @"takeoutbag.and.cup.and.straw.fill", 0xFBBF24, 0xDC2626),
         // 0.69 (owner): «Тестер» — the owner's flask icon (built in), pink → cyan like the picture.
         @"tester"    : mk(@"tester",    CLDL(@"Тестер"), CLDL(@"Один из первых тестеров skytok: присылает много багов и помогает разработке."), @"cld:tester", 0xF29AF7, 0x1BC8FA),
         // 0.84 (owner): «Менеджер» — следит за ТГК и модерирует чат (a shield with a check: the
         // moderator); «Помощь в разработке» — the owner's design: a gear with a four-point star inside,
         // pale lavender on deep violet; «Фишка-дел» — given for an idea that made it into SkyTok.
-        @"manager"   : mk(@"manager",   CLDL(@"Менеджер"), CLDL(@"Следит за телеграм-каналом и модерирует чат SkyTok."), @"checkmark.shield.fill", 0x5EEAD4, 0x3B82F6),
-        @"helper"    : mk(@"helper",    CLDL(@"Помощь в разработке"), CLDL(@"Помог в разработке мода."), @"cld:helper", 0xD6DEFF, 0x7C83E8),
-        @"idea"      : mk(@"idea",      CLDL(@"Фишка-дел"), CLDL(@"Выдаётся за идею фишки, которая была реализована в SkyTok."), @"lightbulb.fill", 0xFDE68A, 0xF59E0B),
+        @"manager"   : mk(@"manager",   CLDL(@"Менеджер"), CLDL(@"Ведёт телеграм-канал и следит за порядком в чате SkyTok."), @"checkmark.shield.fill", 0x5EEAD4, 0x3B82F6),
+        @"helper"    : mk(@"helper",    CLDL(@"Помощь в разработке"), CLDL(@"Помог с разработкой мода."), @"cld:helper", 0xD6DEFF, 0x7C83E8),
+        @"idea"      : mk(@"idea",      CLDL(@"Фишка-дел"), CLDL(@"Придумал фишку, которая вошла в SkyTok."), @"lightbulb.fill", 0xFDE68A, 0xF59E0B),
         // 0.101 (owner): «Друг» — друг создателя SkyTok; «Сладость» — любимчик небесного. Only the owner gives them.
         @"friend"    : mk(@"friend",    CLDL(@"Друг"), CLDL(@"Друг создателя SkyTok."), @"person.2.fill", 0x86EFAC, 0x22C55E),
         @"sweet"     : mk(@"sweet",     CLDL(@"Сладость"), CLDL(@"Любимчик небесного."), cake, 0xFBCFE8, 0xF472B6),
         // 2.1.4 (owner: «новый бейдж «Жырный СкайТокер» — шуточный, выдаю вручную кому захочу»). Only the owner gives it.
-        @"zhyrny"    : mk(@"zhyrny",    CLDL(@"Жырный СкайТокер"), CLDL(@"Шуточный бейдж от небесного. Самый жырный SkyTok-ер."), @"fork.knife.circle.fill", 0xFFD166, 0xF97316),
+        @"zhyrny"    : mk(@"zhyrny",    CLDL(@"Жырный СкайТокер"), CLDL(@"Самый жырный SkyTok-ер. Шуточный значок от небесного."), @"fork.knife.circle.fill", 0xFFD166, 0xF97316),
         // 2.1.7 (owner: «добавь бейдж «Медийка»: реклама, видео про мод»). Any admin gives it, the bot too.
-        @"media"     : mk(@"media",     CLDL(@"Медийка"), CLDL(@"Рассказывает о SkyTok: реклама, видео и посты про мод."), @"megaphone.fill", 0xFF6A88, 0xFFB45E),
+        @"media"     : mk(@"media",     CLDL(@"Медийка"), CLDL(@"Рассказывает о SkyTok: видео, посты и реклама мода."), @"megaphone.fill", 0xFF6A88, 0xFFB45E),
     };
 }
 
 - (CLDBadgeDef *)badgeForID:(NSString *)bid { return bid ? _catalog[bid] : nil; }
 // 2.1.4 (owner: «убери бейдж тестера»): «tester» is no longer shown anywhere (old grants stay in the data, unseen).
-- (NSArray<NSString *> *)catalogIDs { return @[@"owner", @"developer", @"supporter", @"old", @"bughunter", @"manager", @"helper", @"idea", @"media", @"friend", @"sweet", @"zhyrny"]; }
+- (NSArray<NSString *> *)catalogIDs { return @[@"owner", @"developer", @"supporter", @"old", @"bughunter", @"manager", @"helper", @"idea", @"media", @"friend", @"sweet", @"zhyrny", @"promocoder", @"promocoder_secret", @"artist", @"dolbaeb", @"burgerking"]; }
 - (BOOL)isCustomID:(NSString *)bid { return [bid hasPrefix:@"c"] && !_catalog[bid]; }
 - (BOOL)isPrivileged:(NSString *)bid {
     return [bid isEqualToString:@"owner"] || [bid isEqualToString:@"developer"] || [bid isEqualToString:@"friend"] ||
-           [bid isEqualToString:@"sweet"] || [bid isEqualToString:@"zhyrny"] || [self isCustomID:bid];
+           [bid isEqualToString:@"sweet"] || [bid isEqualToString:@"zhyrny"] || [bid isEqualToString:@"dolbaeb"] ||
+           [bid isEqualToString:@"burgerking"] || [bid isEqualToString:@"artist"] || [bid isEqualToString:@"promocoder"] ||
+           [bid isEqualToString:@"promocoder_secret"] || [self isCustomID:bid];
 }
 
 // Ids renamed in 0.3.
@@ -297,6 +325,11 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
         if ([c[@"img"] isKindOfClass:NSString.class] && [c[@"img"] hasPrefix:@"https://"]) d.imageURL = c[@"img"];
     }
     NSDictionary *g = CLDDict(CLDDict(e[@"grants"])[bid]);
+    if ([bid isEqualToString:@"bughunter"] && [g[@"lvl"] respondsToSelector:@selector(integerValue)] && [g[@"lvl"] integerValue] >= 2) {
+        d.title = @"Bug Hunter II";
+        d.desc = CLDL(@"Охотник за багами. Сообщил о серьёзном баге или о многих небольших.");
+        d.symbol = @"cld:net2"; d.c1 = 0xFDE68A; d.c2 = 0xF59E0B;
+    }
     // 0.84: «Фишка-дел» names its feature (the note written when it was granted).
     NSString *note = [g[@"note"] isKindOfClass:NSString.class] ? g[@"note"] : nil;
     if ([bid isEqualToString:@"idea"] && note.length)
@@ -684,8 +717,45 @@ static void CLDAnnounceNames(void) {
     queued = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         queued = NO;
+        [CLDRegistry.shared snapshotNames];
         [NSNotificationCenter.defaultCenter postNotificationName:CLDRegistryNamesChangedNotification object:nil];
     });
+}
+
+- (void)snapshotNames {
+    NSMutableSet *keys = [NSMutableSet set];
+    for (NSString *k in _names) if (![k hasPrefix:@"@"]) [keys addObject:k];
+    NSString *mine = CLDNameKey([CLDKVC([self currentUserModel], @"nickname") isKindOfClass:NSString.class] ? CLDKVC([self currentUserModel], @"nickname") : nil);
+    if (mine) [keys addObject:mine];
+    os_unfair_lock_lock(&gNameKeysLock);
+    gNameKeys = keys;
+    os_unfair_lock_unlock(&gNameKeysLock);
+}
+static NSSet<NSString *> *gAmbiguous;   // main thread only
+- (BOOL)nameIsAmbiguous:(NSString *)k {
+    if (!k) return NO;
+    if (!gAmbiguous) gAmbiguous = [NSSet setWithArray:[_db arrayForKey:kAmbiguous] ?: @[]];
+    return [gAmbiguous containsObject:k];
+}
+// A user model with a display name we decorate by name: another account wearing it makes the name ambiguous.
+- (void)noteNickname:(NSString *)nick ofUser:(id)user {
+    NSString *k = CLDNameKey(nick), *uid = [self uidFromUser:user];
+    if (!k || !uid || [self nameIsAmbiguous:k]) return;
+    NSString *known = _names[k];
+    if (!known) {
+        NSString *mine = CLDNameKey([CLDKVC([self currentUserModel], @"nickname") isKindOfClass:NSString.class] ? CLDKVC([self currentUserModel], @"nickname") : nil);
+        if ([mine isEqualToString:k] && ![uid isEqualToString:[self currentUID]]) known = [self currentUID];
+    }
+    if (!known || [known isEqualToString:uid]) return;
+    NSMutableArray *amb = [[_db arrayForKey:kAmbiguous] ?: @[] mutableCopy];
+    [amb addObject:k];
+    while (amb.count > 400) [amb removeObjectAtIndex:0];
+    [_db setObject:amb forKey:kAmbiguous];
+    gAmbiguous = [NSSet setWithArray:amb];
+    [_names removeObjectForKey:k];
+    [_db setObject:_names forKey:kNames];
+    CLDLog(@"registry: display name shared by %@ and %@, matched by @handle only now", known, uid);
+    CLDAnnounceNames();
 }
 
 // nick → uid and, 0.98, "@handle" → uid for every entry of `map` (the list's "name" field is the handle: lists
@@ -695,7 +765,7 @@ static void CLDAnnounceNames(void) {
     for (NSString *uid in map) {
         NSDictionary *e = CLDDict(map[uid]);
         NSString *k = CLDNameKey([e[@"nick"] isKindOfClass:NSString.class] ? e[@"nick"] : nil);
-        if (k && ![_names[k] isEqualToString:uid]) { _names[k] = uid; changed = YES; }
+        if (k && ![_names[k] isEqualToString:uid] && ![self nameIsAmbiguous:k]) { _names[k] = uid; changed = YES; }
         NSString *h = [e[@"name"] isKindOfClass:NSString.class] && [e[@"name"] length] ? e[@"name"] : nil;
         NSString *hk = h ? CLDNameKey([@"@" stringByAppendingString:h]) : nil;
         if (hk && ![_names[hk] isEqualToString:uid]) { _names[hk] = uid; changed = YES; }
@@ -732,7 +802,7 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
         [_db setObject:_names forKey:kNames];
         CLDAnnounceNames();
     }
-    if (!uid || !k || [_names[k] isEqualToString:uid]) return;
+    if (!uid || !k || [_names[k] isEqualToString:uid] || [self nameIsAmbiguous:k]) return;
     if (![self badgesForUID:uid].count && !CLDPeerHas(uid)) return;   // only styled users are worth remembering
     // A renamed user: the old nickname would now decorate whoever else carries it (the handle stays).
     [_names removeObjectsForKeys:[[_names allKeysForObject:uid] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"NOT (SELF BEGINSWITH '@')"]]];
@@ -743,7 +813,7 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
 
 - (NSString *)uidForDisplayName:(NSString *)text {
     NSString *k = CLDNameKey(text);
-    if (!k) return nil;
+    if (!k || [self nameIsAmbiguous:k]) return nil;
     NSString *uid = _names[k];
     if (uid) return uid;
     if (![k hasPrefix:@"@"] && k.length <= 24 && [k rangeOfString:@" "].location == NSNotFound) {
@@ -941,6 +1011,12 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
                 if ([d.bid isEqualToString:pick] && pickAt >= d.grantedAt.timeIntervalSince1970 &&
                     pickAt >= newest.grantedAt.timeIntervalSince1970) grad = d;
         }
+    } else {
+        // 2.1.48 (owner: «с одного акка выбрал градиент саппорта, он показывает тот; с другого акка показывает не тот»): the
+        // pick the holder published (me.json "gp", 2.1.42) was read by the patcher only; every other phone showed the newest
+        // badge's gradient. Now it is the holder's pick everywhere.
+        NSString *gp = [me[@"gp"] isKindOfClass:NSString.class] ? me[@"gp"] : nil;
+        for (CLDBadgeDef *d in all) if (gp.length && [d.bid isEqualToString:gp]) { grad = d; break; }
     }
     if (grad) { s.hasNickColor = YES; s.nickHex = grad.c1; s.nickHex2 = grad.c2; s.nickGradient = grad.c1 != grad.c2; }
     // A plain colour anyone may set for themselves (0.45); a badge gradient wins unless its owner

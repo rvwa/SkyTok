@@ -1,0 +1,200 @@
+// SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+// 2.1.48 (owner 02.12): promo codes that grant badges, and an admin-only record of where every grant came from.
+//   POST /promo                 admins: {badges:[bid…], promoBadge:"promocoder"|"promocoder_secret"|null, uses:N (0 = no limit),
+//                               until:epoch|null, note} → {code}
+//   GET  /promo.json            admins: {code: {badges, promoBadge, uses, used, until, created, by, note, revoked, redeemers:[{uid,name,at,gave}]}}
+//   POST /promo/<code>/revoke   admins: {takeBack:bool} → the code stops working; takeBack also removes what it granted
+//   POST /promo/redeem          the mod: x-skytok-verify + {uid, code} → {ok, badges}
+//                               401 need_verify · 404 not_found · 410 expired|revoked · 409 used_up|already · 429 slow_down
+//   GET  /grantlog.json         admins: {uid: {bid: {src:"promo:<code>"|"bot:@admin"|"panel", at}}}
+//   PUT  /grantlog/<uid>        admins: {bid, src} records a grant; {bid, src:null} forgets it
+// badges.json keeps its format; a grant from a code is recorded as the owner's (grants[bid].by = _owner), the only
+// granter the mod accepts. A badge the account already held is not counted as given by the code, so taking a code's
+// rewards back never removes a badge someone had before.
+import { verifiedRequest } from "./verify.js";
+
+const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";   // no 0/O, 1/I/L
+const CODE_RE = /^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/;
+const BID_RE = /^[a-z0-9_-]{1,40}$/;
+const PROMO_BADGES = ["promocoder", "promocoder_secret"];
+const TRIES = 5, TRIES_WINDOW = 600;                  // redeem tries per uid
+const MAX_CODES = 5000;
+const BACKUPS = 20;
+
+const JSONH = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "access-control-allow-origin": "*" };
+const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: JSONH });
+const now = () => Math.floor(Date.now() / 1000);
+
+async function readDoc(env, key) {
+  try { const d = JSON.parse((await env.BADGES.get(key)) || "{}"); return d && typeof d === "object" && !Array.isArray(d) ? d : {}; } catch { return {}; }
+}
+// badges.json is written the way PUT /badges.json writes it: the previous version goes to the backup ring.
+async function writeBadges(env, doc) {
+  const cur = (await env.BADGES.get("badges")) || "{}";
+  const n = (Number(await env.BADGES.get("bak:next")) || 0) % BACKUPS;
+  await env.BADGES.put("bak:" + n, cur);
+  await env.BADGES.put("bak:next", String(n + 1));
+  await env.BADGES.put("badges", JSON.stringify(doc));
+}
+
+export function normCode(raw) {
+  const s = String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return s.length === 12 ? `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8)}` : "";
+}
+function newCode(taken) {
+  for (;;) {
+    const bytes = crypto.getRandomValues(new Uint8Array(12));
+    const s = [...bytes].map((b) => ALPHABET[b % ALPHABET.length]).join("");
+    const code = `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8)}`;
+    if (!taken[code]) return code;
+  }
+}
+
+async function create(request, env) {
+  let b;
+  try { b = await request.json(); } catch { return json({ error: "bad json" }, 400); }
+  if (!b || typeof b !== "object") return json({ error: "bad json" }, 400);
+  const badges = Array.isArray(b.badges) ? [...new Set(b.badges.map(String))] : [];
+  const promoBadge = b.promoBadge == null || b.promoBadge === "" ? null : String(b.promoBadge);
+  if (badges.length > 20 || badges.some((x) => !BID_RE.test(x) || x === "owner")) return json({ error: "bad badges" }, 400);
+  if (promoBadge !== null && !PROMO_BADGES.includes(promoBadge)) return json({ error: "bad promoBadge" }, 400);
+  if (!badges.length && !promoBadge) return json({ error: "no badges" }, 400);
+  const uses = Number(b.uses ?? 1);
+  if (!Number.isInteger(uses) || uses < 0 || uses > 1_000_000) return json({ error: "bad uses" }, 400);
+  const until = b.until == null || b.until === "" ? null : Number(b.until);
+  if (until !== null && (!Number.isInteger(until) || until <= now())) return json({ error: "bad until" }, 400);
+  const promo = await readDoc(env, "promo");
+  if (Object.keys(promo).length >= MAX_CODES) return json({ error: "too many codes" }, 507);
+  const code = newCode(promo);
+  promo[code] = { badges, promoBadge, uses, used: 0, until, created: now(), by: String(b.by || "").slice(0, 40),
+    note: String(b.note || "").slice(0, 200), revoked: false, redeemers: [] };
+  await env.BADGES.put("promo", JSON.stringify(promo));
+  return json({ code });
+}
+
+async function revoke(request, env, code) {
+  let b;
+  try { b = await request.json(); } catch { b = {}; }
+  const promo = await readDoc(env, "promo");
+  const p = promo[code];
+  if (!p) return json({ error: "not_found" }, 404);
+  p.revoked = true;
+  p.revokedAt = now();
+  let taken = 0;
+  if (b && b.takeBack) {
+    const doc = await readDoc(env, "badges");
+    const log = await readDoc(env, "grantlog");
+    const src = "promo:" + code;
+    for (const r of p.redeemers || []) {
+      const e = doc[r.uid];
+      const mine = log[r.uid] || {};
+      for (const bid of r.gave || []) {
+        if (!mine[bid] || mine[bid].src !== src) continue;   // re-granted since by someone else: stays
+        delete mine[bid];
+        if (e && Array.isArray(e.badges)) {
+          e.badges = e.badges.filter((x) => x !== bid);
+          if (e.grants) delete e.grants[bid];
+          taken++;
+        }
+      }
+      if (log[r.uid] && !Object.keys(log[r.uid]).length) delete log[r.uid];
+    }
+    p.takenBack = true;
+    if (taken) await writeBadges(env, doc);
+    await env.BADGES.put("grantlog", JSON.stringify(log));
+  }
+  await env.BADGES.put("promo", JSON.stringify(promo));
+  return json({ ok: true, taken });
+}
+
+const tries = new Map();   // uid -> [times]
+function slowDown(uid) {
+  const t = now();
+  const list = (tries.get(uid) || []).filter((x) => t - x < TRIES_WINDOW);
+  if (list.length >= TRIES) { tries.set(uid, list); return true; }
+  list.push(t);
+  tries.set(uid, list);
+  if (tries.size > 20000) for (const [k, v] of tries) if (!v.some((x) => t - x < TRIES_WINDOW)) tries.delete(k);
+  return false;
+}
+
+async function redeem(request, env) {
+  let b;
+  try { b = await request.json(); } catch { return json({ error: "bad json" }, 400); }
+  const uid = String(b?.uid || "");
+  if (!/^\d{1,30}$/.test(uid)) return json({ error: "bad uid" }, 400);
+  if (!(await verifiedRequest(request, env, uid))) return json({ error: "need_verify" }, 401);
+  if (slowDown(uid)) return json({ error: "slow_down" }, 429);
+  const code = normCode(b.code);
+  const promo = await readDoc(env, "promo");
+  const p = CODE_RE.test(code) ? promo[code] : null;
+  if (!p) return json({ error: "not_found" }, 404);
+  if (p.revoked) return json({ error: "revoked" }, 410);
+  if (p.until && now() > p.until) return json({ error: "expired" }, 410);
+  if ((p.redeemers || []).some((r) => r.uid === uid)) return json({ error: "already" }, 409);
+  if (p.uses > 0 && p.used >= p.uses) return json({ error: "used_up" }, 409);
+
+  const doc = await readDoc(env, "badges");
+  const log = await readDoc(env, "grantlog");
+  const owner = String(doc._owner || "");
+  const ownerName = (doc[owner] && doc[owner].name) || "nebeesny";
+  const e = doc[uid] && typeof doc[uid] === "object" ? doc[uid] : {};
+  e.badges = Array.isArray(e.badges) ? e.badges : [];
+  e.grants = e.grants && typeof e.grants === "object" ? e.grants : {};
+  const want = [...p.badges, ...(p.promoBadge ? [p.promoBadge] : [])];
+  const gave = [];
+  const t = now();
+  for (const bid of want) {
+    if (e.badges.includes(bid)) continue;
+    e.badges.push(bid);
+    e.grants[bid] = { by: owner, byName: ownerName, at: t };
+    (log[uid] ||= {})[bid] = { src: "promo:" + code, at: t };
+    gave.push(bid);
+  }
+  doc[uid] = e;
+  const name = String(e.name || b.name || "").toLowerCase().replace(/[^a-z0-9._]/g, "").slice(0, 40);
+  p.used = (p.used || 0) + 1;
+  (p.redeemers ||= []).push({ uid, name, at: t, gave });
+  if (gave.length) {
+    await writeBadges(env, doc);
+    await env.BADGES.put("grantlog", JSON.stringify(log));
+  }
+  await env.BADGES.put("promo", JSON.stringify(promo));
+  return json({ ok: true, badges: want });
+}
+
+async function grantlogPut(request, env, uid) {
+  let b;
+  try { b = await request.json(); } catch { return json({ error: "bad json" }, 400); }
+  const bid = String(b?.bid || "");
+  if (!BID_RE.test(bid)) return json({ error: "bad bid" }, 400);
+  const log = await readDoc(env, "grantlog");
+  if (b.src == null || b.src === "") {
+    if (log[uid]) { delete log[uid][bid]; if (!Object.keys(log[uid]).length) delete log[uid]; }
+  } else {
+    const src = String(b.src);
+    if (src.length > 60 || !/^(bot:@?[A-Za-z0-9_]{1,40}|panel|promo:[A-Z0-9-]{14})$/.test(src)) return json({ error: "bad src" }, 400);
+    (log[uid] ||= {})[bid] = { src, at: now() };
+  }
+  await env.BADGES.put("grantlog", JSON.stringify(log));
+  return json({ ok: true });
+}
+
+export const isPromoPath = (p) =>
+  p === "/promo" || p === "/promo.json" || p === "/promo/redeem" || p === "/grantlog.json" ||
+  /^\/promo\/[A-Za-z0-9-]{12,14}\/revoke$/.test(p) || /^\/grantlog\/\d{1,30}$/.test(p);
+
+// serialized: the worker's write queue (badges.json, promo and grantlog change under one lock).
+export async function handlePromo(request, env, p, isAdmin, serialized) {
+  const m = request.method;
+  if (p === "/promo/redeem" && m === "POST") return serialized(() => redeem(request, env));
+  if (!isAdmin(request)) return json({ error: "bad token" }, 401);
+  if (p === "/promo" && m === "POST") return serialized(() => create(request, env));
+  if (p === "/promo.json" && m === "GET") return new Response((await env.BADGES.get("promo")) || "{}", { headers: JSONH });
+  if (p === "/grantlog.json" && m === "GET") return new Response((await env.BADGES.get("grantlog")) || "{}", { headers: JSONH });
+  const rv = p.match(/^\/promo\/([A-Za-z0-9-]{12,14})\/revoke$/);
+  if (rv && m === "POST") return serialized(() => revoke(request, env, normCode(rv[1])));
+  const gl = p.match(/^\/grantlog\/(\d{1,30})$/);
+  if (gl && m === "PUT") return serialized(() => grantlogPut(request, env, gl[1]));
+  return new Response("method not allowed", { status: 405 });
+}

@@ -1,6 +1,8 @@
 [Unit]
 Description=SkyTok: publish promoted releases to git.skytok.site
 After=forgejo.service skytok.service
+# releases.json is rewritten several times in a row on promote; without this the path unit dies on start-limit-hit
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

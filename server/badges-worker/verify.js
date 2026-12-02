@@ -35,7 +35,7 @@ const AUTHOR_ID = "7555802330240336918";        // @nebeesny: any of this accoun
 const AUTHOR_NAME = "nebeesny";
 const UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
 
-const CODE_LIVES = 30 * 60;        // s: a code is good this long (the one before it as long again after a fresh one)
+const CODE_LIVES = 3 * 60;         // s: a code is good this long (the one before it as long again after a fresh one); owner 02.12: 3 minutes
 const ASKERS = 5;                  // codes out per account at once, one per asking phone
 const TOKENS = 5;                  // phones (or reinstalls) verified per account at once
 const TRIES = 40;                  // checks per code

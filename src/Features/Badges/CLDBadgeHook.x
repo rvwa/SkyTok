@@ -1410,6 +1410,17 @@ static void CLDSweepNick(UILabel *l) {
 // once the model is complete), so lists with no model at hand find them by name even
 // after a rename. Only uids in the downloaded badge list get past the cheap check.
 %hook AWEUserModel
+// 2.1.48: someone else wearing a decorated display name makes that name ambiguous (CLDRegistry -noteNickname:ofUser:).
+- (void)setNickname:(NSString *)nick {
+    %orig;
+    if (![nick isKindOfClass:NSString.class] || !CLDRegistryKnowsName(nick)) return;
+    __weak id wm = self;
+    NSString *n = [nick copy];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        id m = wm;
+        if (m) @try { [CLDRegistry.shared noteNickname:n ofUser:m]; } @catch (__unused NSException *e) {}
+    });
+}
 - (void)setUserID:(NSString *)uid {
     %orig;
     if (![uid isKindOfClass:NSString.class] || ![CLDRegistry.shared mayBeStyledUID:uid]) return;

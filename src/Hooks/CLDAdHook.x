@@ -184,6 +184,11 @@ static BOOL CLDInMix(id a) {
 }
 
 static NSMutableOrderedSet<NSString *> *gSeen;
+// 2.1.48 (owner: «при заходе именно в первом видео багается звук: листаю самое первое видео, его звук накладывается на
+// звук следующего, а потом пропадает»): TikTok plays its cached first video at once (marked seen as it shows), then the
+// fresh feed page arrives with that same video first — and it was filtered out as «already seen» while it played: its
+// player lost its cell and went on under the next video. The last few videos shown are never filtered.
+static NSMutableArray<NSString *> *gRecentShown;
 static void CLDSeenLoad(void) {
     if (gSeen) return;
     NSArray *a = [NSUserDefaults.standardUserDefaults arrayForKey:@"cld.feed.seen"];
@@ -193,6 +198,10 @@ void CLDFeedMarkSeen(id aweme) {
     if (![CLDSettings.shared boolForKey:@"feed.noRepeats"]) return;
     NSString *aid = CLDAwemeID(aweme);
     if (!aid.length) return;
+    if (!gRecentShown) gRecentShown = [NSMutableArray array];
+    [gRecentShown removeObject:aid];
+    [gRecentShown addObject:aid];
+    if (gRecentShown.count > 4) [gRecentShown removeObjectAtIndex:0];
     CLDSeenLoad();
     if ([gSeen containsObject:aid]) return;
     [gSeen addObject:aid];
@@ -218,7 +227,7 @@ static NSArray *CLDFilterFeedOnly(NSArray *list) {
             if (h && [blocked containsObject:h]) { byAuthor++; continue; }
             if (mixes && CLDInMix(a)) { byMix++; continue; }
             NSString *aid = seen ? CLDAwemeID(a) : nil;
-            if (aid && [gSeen containsObject:aid]) { bySeen++; continue; }
+            if (aid && [gSeen containsObject:aid] && ![gRecentShown containsObject:aid]) { bySeen++; continue; }
         }
         [kept addObject:a];
     }

@@ -458,9 +458,27 @@ static void CLDPhotoHUDEnd(BOOL ok) {
 }
 %end
 
+// 2.1.48 (owner: «когда фото из комментов качаешь, тупо ТТ вылетает»): the watermarked address was answered with nil, and
+// TikTok passes it on without a check (into a request / a dictionary), which ends the app. The address without the mark
+// stands in for it now, and is the download address too; nil is never handed back.
+static id CLDNoMarkURL(id cfg) {
+    SEL s = NSSelectorFromString(@"p_clientOrNoWatermarkDownloadURL");
+    if (![cfg respondsToSelector:s]) return nil;
+    id u = ((id (*)(id, SEL))objc_msgSend)(cfg, s);
+    return [u isKindOfClass:NSURL.class] || ([u isKindOfClass:NSString.class] && [u length]) ? u : nil;
+}
 %hook AWEMediaDownloadConfigCommon
 - (id)serverWaterMarkURL {
-    return CLD_DOWNLOADS_ON && CLDIsCommentImageConfig(self) ? nil : %orig;
+    id u = %orig;
+    if (!CLD_DOWNLOADS_ON || !CLDIsCommentImageConfig(self)) return u;
+    @try { id nm = CLDNoMarkURL(self); if (nm) return nm; } @catch (__unused NSException *e) {}
+    return u;
+}
+- (id)downloadURL {
+    id u = %orig;
+    if (!CLD_DOWNLOADS_ON || !CLDIsCommentImageConfig(self)) return u;
+    @try { id nm = CLDNoMarkURL(self); if (nm) return nm; } @catch (__unused NSException *e) {}
+    return u;
 }
 %end
 
@@ -537,21 +555,49 @@ extern void CLDStickerSave(NSURL *url, BOOL asVideo, void (^done)(BOOL ok));
 // app on an unknown message (no exception @try could catch). Only getters an object really has are called now
 // (CLDSafeKV, here and everywhere in this file), and the walk remembers objects by address, neither retaining them
 // nor taking weak references to them.
+// 2.1.48 (owner's crash 28.11: a tap on «Скачать», then an endless array): the walk called every object property it met,
+// system ones included — NSSet's `ef_subsets` (a category of EmailFoundation) builds every subset of the set. And walking
+// the whole screen's models picked up other stickers' addresses («сохраняются вообще не те стикеры»). Now only the app's own
+// model classes are walked (no system class, no lists of other items), and the shown sticker's own model comes first.
+static BOOL CLDSystemObject(id obj) {
+    const char *n = object_getClassName(obj);
+    if (n && !strncmp(n, "_Tt", 3)) return NO;   // TikTok's Swift classes
+    return !n || !strncmp(n, "NS", 2) || !strncmp(n, "__NS", 4) || !strncmp(n, "UI", 2) || !strncmp(n, "CA", 2) || n[0] == '_'
+        || !strncmp(n, "AV", 2) || !strncmp(n, "OS_", 3) || !strncmp(n, "CF", 2) || !strncmp(n, "Swift.", 6);
+}
+static BOOL CLDSkipProperty(NSString *name) {
+    NSString *l = name.lowercaseString;
+    for (NSString *bad in @[@"delegate", @"parent", @"view", @"controller", @"superclass", @"list", @"array", @"datasource",
+                            @"items", @"models", @"recommend", @"related", @"history", @"cache", @"manager", @"service"])
+        if ([l containsString:bad]) return YES;
+    return NO;
+}
 static void CLDCollectURLs(id obj, int depth, NSMutableOrderedSet<NSString *> *out, NSHashTable *seen) {
     if (!obj || depth > 3 || out.count > 40 || [seen containsObject:obj]) return;
     [seen addObject:obj];
     if ([obj isKindOfClass:NSURL.class]) obj = [(NSURL *)obj absoluteString];
     if ([obj isKindOfClass:NSString.class]) { if ([obj hasPrefix:@"http"]) [out addObject:obj]; return; }
-    if ([obj isKindOfClass:NSArray.class]) { for (id x in [(NSArray *)obj subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)8, [(NSArray *)obj count]))]) CLDCollectURLs(x, depth + 1, out, seen); return; }
-    if ([obj isKindOfClass:UIView.class] || [obj isKindOfClass:NSNumber.class] || [obj isKindOfClass:NSData.class] || [obj isKindOfClass:UIImage.class]) return;
-    for (Class c = [obj class]; c && c != NSObject.class && c != UIViewController.class && c != UIResponder.class; c = class_getSuperclass(c)) {
+    if ([obj isKindOfClass:NSArray.class]) {   // a model's own url list (the same picture at several sizes)
+        NSArray *a = obj;
+        for (NSUInteger i = 0; i < MIN((NSUInteger)8, a.count); i++) CLDCollectURLs(a[i], depth + 1, out, seen);
+        return;
+    }
+    if ([obj isKindOfClass:NSDictionary.class]) {
+        NSUInteger k = 0;
+        for (id key in (NSDictionary *)obj) { if (k++ > 16) break; CLDCollectURLs(((NSDictionary *)obj)[key], depth + 1, out, seen); }
+        return;
+    }
+    if (CLDSystemObject(obj)) return;
+    for (Class c = [obj class]; c && c != NSObject.class; c = class_getSuperclass(c)) {
+        const char *cn = class_getName(c);
+        if (!strncmp(cn, "NS", 2) || !strncmp(cn, "UI", 2)) break;
         unsigned n = 0;
         objc_property_t *pl = class_copyPropertyList(c, &n);
         for (unsigned i = 0; i < n && out.count <= 40; i++) {
             const char *attr = property_getAttributes(pl[i]);
             if (!attr || strncmp(attr, "T@", 2) != 0) continue;   // objects only
             NSString *name = @(property_getName(pl[i]));
-            if ([name hasPrefix:@"delegate"] || [name containsString:@"Delegate"] || [name containsString:@"parent"] || [name containsString:@"View"] || [name isEqualToString:@"superclass"]) continue;
+            if (CLDSkipProperty(name)) continue;
             const char *g = strstr(attr, ",G");   // a custom getter name
             NSString *getter = name;
             if (g) { g += 2; const char *e = strchr(g, ','); getter = e ? [[NSString alloc] initWithBytes:g length:(NSUInteger)(e - g) encoding:NSUTF8StringEncoding] : @(g); }
@@ -564,15 +610,23 @@ static void CLDCollectURLs(id obj, int depth, NSMutableOrderedSet<NSString *> *o
 static NSURL *CLDStickerFileURL(UIView *panel) {
     NSMutableOrderedSet<NSString *> *urls = [NSMutableOrderedSet orderedSet];
     NSHashTable *seen = [NSHashTable hashTableWithOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality];
-    for (UIResponder *r = panel; r; r = r.nextResponder) {
-        if ([r isKindOfClass:UIViewController.class]) { CLDCollectURLs(r, 0, urls, seen); if (urls.count) break; }
+    for (UIResponder *r = panel; r && !urls.count; r = r.nextResponder) {
+        if (![r isKindOfClass:UIViewController.class]) continue;
+        // the shown sticker's own model first: the controller's properties named after it
+        for (NSString *k in @[@"sticker", @"stickerModel", @"stickerItem", @"emoji", @"emojiModel", @"model", @"item", @"viewModel"]) {
+            id m = CLDSafeKV(r, k);
+            if (m) CLDCollectURLs(m, 0, urls, seen);
+            if (urls.count) break;
+        }
+        if (!urls.count) CLDCollectURLs(r, 0, urls, seen);
     }
     NSString *video = nil, *any = nil;
     for (NSString *u in urls) {
         NSString *l = u.lowercaseString;
         if ([l containsString:@"avatar"] || [l containsString:@"profile"]) continue;
         if (!video && ([l containsString:@".mp4"] || [l containsString:@"video"] || [l containsString:@"mime_type=video"])) video = u;
-        if (!any && ([l containsString:@"sticker"] || [l containsString:@"emoji"] || [l containsString:@"tos-"])) any = u;
+        // the reference: the same picture comes at several sizes, and the longest address is the largest one
+        if (([l containsString:@"sticker"] || [l containsString:@"emoji"] || [l containsString:@"tos-"]) && u.length > any.length) any = u;
     }
     NSString *pick = video ?: any;
     return pick ? [NSURL URLWithString:pick] : nil;
@@ -632,7 +686,11 @@ static void CLDSaveSticker(UIView *panel) {
     @try { player = CLDPanelPlayerURL(panel.layer, 14); } @catch (__unused NSException *e) {}
     if (!(player.isFileURL || [player.scheme hasPrefix:@"http"])) player = nil;
     @try { if (!player) frames = CLDPanelFrames(panel, &delays, &where); } @catch (__unused NSException *e) {}
-    @try { if (!player && !frames) file = CLDStickerFileURL(panel); } @catch (__unused NSException *e) {}
+    @try { if (!player) file = CLDStickerFileURL(panel); } @catch (__unused NSException *e) {}
+    if (frames && file) {   // an animated view: its own file first when that is a video, else the frames it plays
+        NSString *l = file.absoluteString.lowercaseString;
+        if (![l containsString:@".mp4"] && ![l containsString:@"video"]) file = nil;
+    }
     UIImageView *iv = CLDLargestImageView(panel);
     CLDLog(@"sticker panel: %@, player %@, %lu frames (%@), file %@%@, picture %@ %.0fx%.0f",
            CLDPanelName(panel), player.lastPathComponent ?: @"-", (unsigned long)frames.count, where ?: @"-",
@@ -651,7 +709,7 @@ static void CLDSaveSticker(UIView *panel) {
         [hud failWithTitle:CLDL(@"Сохраняю картинку стикера")];
         still();
     };
-    if (frames) CLDStickerSaveFrames(frames, delays, YES, done);
+    if (frames && !file) CLDStickerSaveFrames(frames, delays, YES, done);
     else CLDStickerSave(player ?: file, YES, done);
 }
 
@@ -702,7 +760,7 @@ static void CLDAddStickerButton(UIView *panel) {
     // Top centre: the panel's report flag sits top-left (the pill used to cover it), × top-right.
     [NSLayoutConstraint activateConstraints:@[
         [b.centerXAnchor constraintEqualToAnchor:panel.centerXAnchor],
-        [b.topAnchor constraintEqualToAnchor:panel.topAnchor constant:14],
+        [b.topAnchor constraintEqualToAnchor:panel.topAnchor constant:6],   // 2.1.48 (owner): «подними чуток вверх»
     ]];
     objc_setAssociatedObject(panel, kStickerBtnKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CLDLog(@"sticker panel: «Скачать» added to %@", CLDPanelName(panel));

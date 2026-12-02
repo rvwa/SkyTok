@@ -30,11 +30,11 @@
 
 static BOOL CLDKonataOn(void) { return [CLDSettings.shared boolForKey:@"feature.konata"]; }
 
-// «Ещё о конатах»: how many (konata.count, 1–5) and where they walk (konata.offset, pt below
+// «Ещё о конатах»: how many (konata.count, 1–10; 2.1.48, owner: «повысь лимит конат до 10») and where they walk (konata.offset, pt below
 // the default line; negative = higher).
 static NSInteger CLDKonataCount(void) {
     id v = [CLDSettings.shared objectForKey:@"konata.count"];
-    return [v respondsToSelector:@selector(integerValue)] ? MIN(5, MAX(1, [v integerValue])) : 3;
+    return [v respondsToSelector:@selector(integerValue)] ? MIN(10, MAX(1, [v integerValue])) : 3;
 }
 // konata.touch: 0 everything, 1 tap only, 2 drag only, 3 hands off (touches pass through).
 static NSInteger CLDKonataTouch(void) {
@@ -198,6 +198,23 @@ static UIImage *CLDKonataImage(void) {
     return img;
 }
 
+// 2.1.48 (owner: «добавь изменение эффектов при нажатии на своё png, по умолчанию обычные красные сердечки; также шанс
+// выпадения фраз при нажатии»): konata.effect = a picture of one's own that flies up instead of the hearts
+// (konata/effect.png), konata.phraseChance = how often a tap brings a phrase (0–100 %, 100 by default).
+static UIImage *gEffect;
+static BOOL gEffectLooked;
+static UIImage *CLDKonataEffect(void) {
+    if (gEffectLooked) return gEffect;
+    gEffectLooked = YES;
+    NSURL *u = CLDKonataFile(@"konata.effect");
+    gEffect = u ? [UIImage imageWithContentsOfFile:u.path] : nil;
+    return gEffect;
+}
+static NSInteger CLDKonataPhraseChance(void) {
+    id v = [CLDSettings.shared objectForKey:@"konata.phraseChance"];
+    return [v respondsToSelector:@selector(integerValue)] ? MAX(0, MIN(100, [v integerValue])) : 100;
+}
+
 static NSData *CLDKonataSound(void) {
     NSURL *u = CLDKonataFile(@"konata.sound");
     NSData *d = u ? [NSData dataWithContentsOfURL:u] : nil;
@@ -312,7 +329,8 @@ static BOOL CLDKonataPlayPitched(float vol, float rate) {
 static void CLDKonataPlaySoundFor(CGFloat side) {
     float vol = CLDKonataVolume();
     if (vol <= 0.001) return;
-    float rate = (float)MIN(1.9, MAX(0.55, 62.0 / MAX(1.0, side)));
+    // 2.1.48 (owner: «сделай им голос ниже, как было, а то слишком высокий»): never above the recording; big ones lower
+    float rate = (float)MIN(1.0, MAX(0.6, 62.0 / MAX(1.0, side)));
     if (fabsf(rate - 1) < 0.02 || !CLDKonataPlayPitched(vol, rate)) CLDKonataPlaySound();
 }
 
@@ -423,8 +441,10 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
         k.contentMode = UIViewContentModeScaleAspectFit;
         k.userInteractionEnabled = YES;
         CGFloat sc = CLDKonataSize();
-        k.side = sides[i] * sc; k.speed = speeds[i]; k.face = 1;
-        k.hopMin = hops[i][0] * sc; k.hopMax = hops[i][1] * sc; k.runMin = runs[i][0] * sc; k.runMax = runs[i][1] * sc;
+        int j = i % 5;   // past five the same kinds come again, a little smaller or bigger
+        CGFloat vary = i < 5 ? 1 : (i % 2 ? 0.9 : 1.1);
+        k.side = sides[j] * sc * vary; k.speed = speeds[j]; k.face = 1;
+        k.hopMin = hops[j][0] * sc; k.hopMax = hops[j][1] * sc; k.runMin = runs[j][0] * sc; k.runMax = runs[j][1] * sc;
         k.bounds = CGRectMake(0, 0, k.side, k.side);
         k.layer.anchorPoint = CGPointMake(0.5, 1.0);   // squash from the feet
         [k addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tap:)]];
@@ -548,7 +568,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
             self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(step:)];
             // 0.71 (owner: «сделай анимации плавными»): up to 120 Hz on ProMotion (TikTok's Info.plist
             // already allows it), 60 elsewhere; the physics step uses the real frame time.
-            if (@available(iOS 15.0, *)) self.link.preferredFrameRateRange = CAFrameRateRangeMake(40, 60, 60);   // 2.1.47: hops are smooth at 60
+            if (@available(iOS 15.0, *)) self.link.preferredFrameRateRange = [CLDSettings.shared perfMode] ? CAFrameRateRangeMake(60, 60, 60) : CAFrameRateRangeMake(60, 120, 120);   // 2.1.48 (owner: «у конат очень маленький фпс»): the 2.1.47 cap let the system drop them to 40
             else self.link.preferredFramesPerSecond = 60;
             [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         }
@@ -745,7 +765,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     if (![k isKindOfClass:CLDKonataView.class]) return;
     CLDKonataPlaySoundFor(k.side);
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft] impactOccurred];
-    [self bubbleOver:k];
+    if ((NSInteger)arc4random_uniform(100) < CLDKonataPhraseChance()) [self bubbleOver:k];
     [self heartsOver:k];
     if (k.state == CLDKIdle) [self hop:k height:20 run:0];
 }
@@ -839,12 +859,23 @@ static NSArray<NSString *> *CLDKonataParsePhrases(NSString *text) {
 }
 
 - (void)heartsOver:(CLDKonataView *)k {
+    UIImage *own = CLDKonataEffect();
     for (int i = 0; i < 3; i++) {
-        UILabel *h = [UILabel new];
-        h.text = @"♥";
-        h.font = [UIFont systemFontOfSize:CLDRand(12, 19) weight:UIFontWeightBold];
-        h.textColor = [UIColor colorWithRed:1.0 green:0.42 blue:0.62 alpha:1];
-        [h sizeToFit];
+        UIView *h;
+        if (own) {
+            UIImageView *iv = [[UIImageView alloc] initWithImage:own];
+            iv.contentMode = UIViewContentModeScaleAspectFit;
+            CGFloat side = CLDRand(16, 26);
+            iv.bounds = CGRectMake(0, 0, side, side);
+            h = iv;
+        } else {
+            UILabel *l = [UILabel new];
+            l.text = @"♥";
+            l.font = [UIFont systemFontOfSize:CLDRand(12, 19) weight:UIFontWeightBold];
+            l.textColor = [UIColor colorWithRed:1.0 green:0.42 blue:0.62 alpha:1];
+            [l sizeToFit];
+            h = l;
+        }
         h.center = CGPointMake(k.x + CLDRand(-k.side * 0.3, k.side * 0.3), k.y - k.side * 0.8);
         h.alpha = 0;
         [self.stage addSubview:h];
@@ -1405,7 +1436,7 @@ static const CGFloat kRealH = 300;   // the preview shows the bottom 300 pt of t
     while ((NSInteger)_ks.count > _count) { [_ks.lastObject removeFromSuperview]; [_ks removeLastObject]; }
     CGFloat sides[5] = {52, 62, 72, 57, 67};
     for (NSUInteger i = 0; i < _ks.count; i++) {
-        CGFloat side = sides[i] * s, x = w * (0.14 + 0.72 * (i + 0.5) / _ks.count);
+        CGFloat side = sides[i % 5] * s * (_ks.count > 5 ? 0.8 : 1), x = w * (0.14 + 0.72 * (i + 0.5) / _ks.count);
         _ks[i].frame = CGRectMake(x - side / 2, ground - side, side, side);
     }
 }
@@ -1458,6 +1489,44 @@ static BOOL CLDKonataPresetActive(NSDictionary *p) {
     UILabel *_level, *_status;
     NSArray<UIButton *> *_swatches;
     UIStackView *_presetStack;
+    UILabel *_chanceLabel;
+}
+- (void)showChance:(NSInteger)v {
+    _chanceLabel.text = v >= 100 ? CLDL(@"фраза при каждом нажатии") : v <= 0 ? CLDL(@"без фраз")
+                      : [NSString stringWithFormat:CLDL(@"фраза в %ld %% нажатий"), (long)v];
+}
+- (void)chanceMoved:(UISlider *)s { [self showChance:lround(s.value / 5) * 5]; }
+- (void)chanceDone:(UISlider *)s {
+    NSInteger v = lround(s.value / 5) * 5;
+    s.value = v;
+    [CLDSettings.shared setObject:@(v) forKey:@"konata.phraseChance"];
+    [self showChance:v];
+}
+- (void)effectPill:(UIButton *)b {
+    __weak typeof(self) ws = self;
+    if (b.tag == 1) {
+        CLDRemoveFiles(@"effect.");
+        [CLDSettings.shared setObject:@"" forKey:@"konata.effect"];
+        gEffect = nil; gEffectLooked = NO;
+        [self showStatus:CLDL(@"Вернул сердечки")];
+        return;
+    }
+    CLDKonataPickMediaEx(self, NO, ^(NSString *status) { [ws showStatus:status]; }, ^(UIImage *img) {
+        if (!img) return;
+        // kept small: it is drawn at 16–26 pt
+        CGFloat side = 96, k = MIN(1.0, side / MAX(img.size.width, img.size.height));
+        UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
+        f.opaque = NO; f.scale = 1;
+        UIImage *small = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(img.size.width * k, img.size.height * k) format:f]
+                          imageWithActions:^(__unused UIGraphicsImageRendererContext *c) { [img drawInRect:CGRectMake(0, 0, img.size.width * k, img.size.height * k)]; }];
+        CLDRemoveFiles(@"effect.");
+        NSData *png = UIImagePNGRepresentation(small);
+        if ([png writeToURL:[CLDKonataDir() URLByAppendingPathComponent:@"effect.png"] atomically:YES]) {
+            [CLDSettings.shared setObject:@"effect.png" forKey:@"konata.effect"];
+            gEffect = nil; gEffectLooked = NO;
+            [ws showStatus:CLDL(@"Своя картинка эффекта поставлена")];
+        }
+    });
 }
 
 - (UIView *)presetRow {
@@ -1684,13 +1753,13 @@ static NSArray<NSString *> *CLDWaveHexes(void) {
     title.font = [t displayFontOfSize:22 weight:UIFontWeightBold];
     title.textColor = t.textPrimary;
 
-    UISegmentedControl *count = [[UISegmentedControl alloc] initWithItems:@[@"1", @"2", @"3", @"4", @"5"]];
+    UISegmentedControl *count = [[UISegmentedControl alloc] initWithItems:@[@"1", @"2", @"3", @"4", @"5", @"6", @"7", @"8", @"9", @"10"]];
     count.selectedSegmentIndex = CLDKonataCount() - 1;
     count.selectedSegmentTintColor = t.accentBright;
     [count setTitleTextAttributes:@{NSForegroundColorAttributeName: t.textPrimary,
-                                    NSFontAttributeName: [t bodyFontOfSize:16 weight:UIFontWeightSemibold]} forState:UIControlStateNormal];
+                                    NSFontAttributeName: [t bodyFontOfSize:14 weight:UIFontWeightSemibold]} forState:UIControlStateNormal];
     [count setTitleTextAttributes:@{NSForegroundColorAttributeName: t.bg,
-                                    NSFontAttributeName: [t bodyFontOfSize:16 weight:UIFontWeightBold]} forState:UIControlStateSelected];
+                                    NSFontAttributeName: [t bodyFontOfSize:14 weight:UIFontWeightBold]} forState:UIControlStateSelected];
     [count addTarget:self action:@selector(countChanged:) forControlEvents:UIControlEventValueChanged];
     [count.heightAnchor constraintEqualToConstant:40].active = YES;
 
@@ -1727,6 +1796,20 @@ static NSArray<NSString *> *CLDWaveHexes(void) {
     UIStackView *soundRow = [self pills:@[CLDL(@"Файл"), CLDL(@"Из видео"), CLDL(@"Послушать"), CLDL(@"Сброс")] action:@selector(soundPill:)];
     UIStackView *imageRow = [self pills:@[CLDL(@"Своя картинка"), CLDL(@"Стандартная")] action:@selector(imagePill:)];
     UIStackView *phraseRow = [self pills:@[CLDL(@"Изменить фразы"), CLDL(@"Стандартные")] action:@selector(phrasePill:)];
+    UIStackView *effectRow = [self pills:@[CLDL(@"Своя картинка"), CLDL(@"Сердечки")] action:@selector(effectPill:)];
+    UISlider *chance = [UISlider new];
+    chance.minimumValue = 0;
+    chance.maximumValue = 100;
+    chance.value = CLDKonataPhraseChance();
+    chance.minimumTrackTintColor = t.accentBright;
+    chance.tintColor = t.textMuted;
+    [chance addTarget:self action:@selector(chanceMoved:) forControlEvents:UIControlEventValueChanged];
+    [chance addTarget:self action:@selector(chanceDone:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+    _chanceLabel = [UILabel new];
+    _chanceLabel.font = [t bodyFontOfSize:14 weight:UIFontWeightMedium];
+    _chanceLabel.textColor = t.textMuted;
+    _chanceLabel.textAlignment = NSTextAlignmentCenter;
+    [self showChance:CLDKonataPhraseChance()];
     _status = [UILabel new];
     _status.font = [t bodyFontOfSize:13 weight:UIFontWeightMedium];
     _status.textColor = t.textMuted;
@@ -1770,6 +1853,8 @@ static NSArray<NSString *> *CLDWaveHexes(void) {
         [self caption:CLDL(@"Звук при нажатии: файл или звук из видео в «Фото»; длиннее 4 с — обрежешь")], soundRow,
         [self caption:CLDL(@"Картинка (лучше PNG без фона)")], imageRow, _status,
         [self caption:CLDL(@"Пресеты: картинка и звук вместе. Нажми, чтобы включить, зажми, чтобы удалить")], [self presetRow],
+        [self caption:CLDL(@"Эффект при нажатии: своя картинка (PNG без фона) вместо сердечек")], effectRow,
+        [self caption:CLDL(@"Как часто нажатие показывает фразу")], chance, _chanceLabel,
         [self caption:[NSString stringWithFormat:CLDL(@"Фразы при нажатии — через запятую, до %lu штук, каждая до %lu символов. Сейчас: %@"),
                        (unsigned long)kPhraseCount, (unsigned long)kPhraseMax, [CLDKonataPhrases() componentsJoinedByString:@", "]]], phraseRow,
         done ]];

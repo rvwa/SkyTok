@@ -114,6 +114,8 @@ extern NSString * const CLDBadgesFeedURL;       // default badges server URL; em
 // (likes list, followers, reposts…) can be decorated. Learned as users are seen.
 - (NSString *)uidForDisplayName:(NSString *)text;
 - (void)learnUser:(id)user;
+- (void)snapshotNames;                                   // 2.1.48: display-name keys for CLDRegistryKnowsName
+- (void)noteNickname:(NSString *)nick ofUser:(id)user;  // 2.1.48: the same display name on another account → ambiguous
 - (void)indexHandlesFrom:(NSDictionary *)map;   // 0.98: me.json names/handles → uid (styled set untouched)
 // Any thread, cheap: is this uid in the downloaded badge list (worth learning its name)?
 - (BOOL)mayBeStyledUID:(NSString *)uid;
@@ -141,3 +143,5 @@ extern NSString * const CLDBadgesFeedURL;       // default badges server URL; em
 + (NSString *)normalizeUsername:(NSString *)raw;  // trims, strips "@", lowercases; nil if empty
 + (NSString *)normalizeUID:(NSString *)raw;       // digits only; nil if none
 @end
+
+BOOL CLDRegistryKnowsName(NSString *nick);   // 2.1.48: any thread; a display name the registry decorates by name

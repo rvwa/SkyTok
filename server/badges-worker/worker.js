@@ -16,10 +16,12 @@
 //   the nick shows.
 //   GET  /rec.json      public: recommended accounts {uid: {by, byName, reason, at}}
 //   PUT  /rec/<uid>     admins only (WRITE_TOKENS): {byName, reason}; DELETE removes it
+//   /promo…, /grantlog… 2.1.48: promo codes and where each grant came from (promo.js)
 //   /verify…            2.1.40: account verification by a comment (verify.js); with it turned on, PUT /me needs its token
 // The mod validates privileged grants itself (only `_owner` may grant owner/developer/custom), so this
 // server only decides who may write at all. Give a token to the owner and to each developer.
 import { handleVerify, enforced, verifiedRequest } from "./verify.js";
+import { isPromoPath, handlePromo } from "./promo.js";
 const KEY = "badges";
 const MAX_BYTES = 512 * 1024;
 const ME_BODY_MAX = 400 * 1024;        // one PUT /me (a base64 PNG of ≤128 KB fits)
@@ -38,7 +40,8 @@ const JSON_HEADERS = {
   "cache-control": "no-store",
   "access-control-allow-origin": "*",
 };
-const RESERVED = ["owner", "developer", "создатель", "разработчик", "supporter", "old", "олд", "bughunter", "skytok", "admin", "админ", "verified", "рекомендуемый", "manager", "менеджер", "фишка-дел", "помощь в разработке", "helper", "тестер", "tester", "друг", "friend", "сладость", "sweet"];
+const RESERVED = ["owner", "developer", "создатель", "разработчик", "supporter", "old", "олд", "bughunter", "skytok", "admin", "админ", "verified", "рекомендуемый", "manager", "менеджер", "фишка-дел", "помощь в разработке", "helper", "тестер", "tester", "друг", "friend", "сладость", "sweet",
+  "promocoder", "promocoder_secret", "промокодер", "dolbaeb", "artist", "рисовальщик", "burgerking", "бургер кинг"];
 
 // 2.1.8: names compared by their «skeleton»: compatibility form, no invisible / formatting characters, lower case,
 // Cyrillic and Greek look-alikes as their Latin twins, only letters and digits.
@@ -282,6 +285,7 @@ export default {
       const r = await handleVerify(request, env, pathname, (req) => tokenOK(req, env));
       if (r) return r;
     }
+    if (isPromoPath(pathname)) return handlePromo(request, env, pathname, (req) => tokenOK(req, env), serialized);
     if (pathname === "/me.json" && request.method === "GET")
       return new Response((await env.BADGES.get("me")) || "{}", { headers: JSON_HEADERS });
     if (pathname === "/rec.json" && request.method === "GET")

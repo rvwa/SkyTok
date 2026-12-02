@@ -261,7 +261,20 @@ void CLDStickerSave(NSURL *url, BOOL asVideo, void (^done)(BOOL ok)) {
                 if (f2.count > 1) { frames = f2; delays = d2; }
             }
             CLDLog(@"sticker save: %lu frames in the file", (unsigned long)frames.count);
-            if (frames.count < 2) { finish(NO); return; }   // a still: not passed off as a video
+            // 2.1.48 (owner: «если стикер статичный — качается фото в наилучшем качестве, если видео — видео»): a still
+            // goes to Photos as the picture itself, at the file's own size (its own bytes when Photos reads the format)
+            if (frames.count < 2) {
+                UIImage *img = [UIImage imageWithData:data];
+                if (!img) { finish(NO); return; }
+                const uint8_t *hb = data.bytes;
+                BOOL png = !memcmp(hb, "\x89PNG", 4), jpg = hb[0] == 0xFF && hb[1] == 0xD8, native = png || jpg;
+                NSURL *out = CLDTmp(jpg ? @"jpg" : @"png");
+                NSData *bytes = native ? data : UIImagePNGRepresentation(img);
+                if (!bytes || ![bytes writeToURL:out atomically:YES]) { finish(NO); return; }
+                CLDLog(@"sticker save: a still, %.0fx%.0f, as a photo", img.size.width * img.scale, img.size.height * img.scale);
+                CLDToPhotos(out, NO, finish);
+                return;
+            }
             if (!asVideo) {
                 NSURL *gif = CLDFramesToGIF(frames, delays);
                 if (!gif) { finish(NO); return; }

@@ -196,6 +196,21 @@ static void CLDLagTick(void) {
     still.frame = w.bounds;
     still.userInteractionEnabled = YES;   // a frozen screen takes no taps
     [w addSubview:still];
+    // 2.1.48 (owner: «при включённых лагах сделай также, что интерфейс съезжает, дёргается и потом обратно»): about every
+    // other freeze the frozen picture slides off a little (sometimes tilted) and shudders; on the thaw it is back in place.
+    if (arc4random_uniform(100) < 55) {
+        CGFloat dx = CLDPrankBetween(-16, 16), dy = CLDPrankBetween(-22, 22);
+        CGFloat tilt = arc4random_uniform(100) < 30 ? CLDPrankBetween(-0.035, 0.035) : 0;
+        [UIView animateWithDuration:0.07 animations:^{
+            still.transform = CGAffineTransformRotate(CGAffineTransformMakeTranslation(dx, dy), tilt);
+        }];
+        CAKeyframeAnimation *shake = [CAKeyframeAnimation animationWithKeyPath:@"position.x"];
+        shake.values = @[@0, @-5, @4, @-3, @2, @0];
+        shake.additive = YES;
+        shake.duration = 0.22;
+        shake.beginTime = CACurrentMediaTime() + 0.08;
+        [still.layer addAnimation:shake forKey:@"cld.lagShake"];
+    }
     gLagCover = still;
     gLagFrozen = YES;
     gLagNext = now + CLDPrankBetween(0.35, 1.2);
@@ -297,10 +312,10 @@ void CLDScreamerShowNow(void) {
     });
 }
 
+// 2.1.48 (owner: «убери настройку частоты скримеров, аварийки, оно само появляется, желательно часто»): one pace, often,
+// with no setting: every 1.5–4 minutes at a random moment.
 static NSTimeInterval CLDScreamGap(void) {
-    NSInteger often = [CLDSettings.shared integerForKey:@"screamer.often"];
-    double lo = often == 2 ? 60 : often == 1 ? 240 : 900, hi = often == 2 ? 120 : often == 1 ? 720 : 2400;
-    return lo + (hi - lo) * (arc4random_uniform(10000) / 10000.0);
+    return 90 + 150 * (arc4random_uniform(10000) / 10000.0);
 }
 
 static void CLDScreamTick(void) {

@@ -15,6 +15,7 @@
 #import "Claudetok.h"
 #import "CLDSettings.h"
 #import "CLDLogger.h"
+#import "CLDBurnInGuard.h"
 #import "CLDTheme.h"
 #import "CLDSurfaceView.h"
 #import "CLDSettingsViewController.h"
@@ -73,6 +74,8 @@ static AWESettingSectionModel *CLDEntrySection(void) {
 
 - (void)viewDidLoad {
     %orig;
+    // 2.1.48 (owner: «убери «настройки мода» в каждой вкладке настроек TikTok»): only the main settings page has the row.
+    if ((YES)) return;
     @try {
         AWESettingBaseViewModel *vm = self.viewModel;
         if (!vm) return;
@@ -334,7 +337,20 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
         if (first && !fallback) {
             NSIndexPath *ip = [cv indexPathForCell:first];
             NSNumber *had = objc_getAssociatedObject(cv, &kCLDSectionKey);
-            if (ip && ip.item == 0 && (!had || had.integerValue != ip.section)) {
+            // 2.1.48 (owner: «если пролистать настройки вниз и открыть какой-то раздел, то настройки SkyTok, которые должны
+            // быть сверху, опустятся вниз»): back from a sub-page the topmost visible row is a later section's; the row moved
+            // there. The section is now only ever moved up (to a smaller index), and the row sits over that section's own
+            // first item wherever the list is scrolled.
+            if (had && ip && ip.section > had.integerValue) {
+                UICollectionViewLayoutAttributes *a = [cv.collectionViewLayout layoutAttributesForItemAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:had.integerValue]];
+                if (a) {
+                    [row copyLookFrom:first];
+                    row.frame = CGRectMake(0, CGRectGetMinY(a.frame) - kCLDRowGap - kCLDRowH, cv.bounds.size.width, kCLDRowH);
+                    [cv bringSubviewToFront:row];
+                    return;
+                }
+            }
+            if (ip && ip.item == 0 && (!had || ip.section < had.integerValue)) {
                 objc_setAssociatedObject(cv, &kCLDSectionKey, @(ip.section), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [cv.collectionViewLayout invalidateLayout];
                 CLDLog(@"settings row: room above section %ld", (long)ip.section);
@@ -422,6 +438,7 @@ static void CLDWatchKeyboard(void) {
 
 static void CLDTrackTwoFinger(UIEvent *event, UIWindow *w) {
     if (event.type != UIEventTypeTouches) return;
+    CLDBurnInTouched();
     CLDWatchKeyboard();
     NSString *wc = NSStringFromClass(w.class);
     if (gKeyboardUp || [wc containsString:@"Keyboard"] || [wc containsString:@"TextEffects"]) { gTapActive = NO; gLastTapAt = 0; return; }

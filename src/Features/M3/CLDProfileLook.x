@@ -156,9 +156,17 @@ static void CLDStyleButtons(UIView *container) {
 // 24 pt corners, and never above the header's top block.
 static void CLDBioPlate(id comp, UIView *header) {
     UIView *plate = objc_getAssociatedObject(header, kBioPlateKey);
-    if (!CLDLookOn() || !header.window) { plate.hidden = YES; return; }
     UIView *bio = CLDCompView(CLDSafeKV(comp, @"bioComponent"));
     UIView *adv = CLDCompView(CLDSafeKV(comp, @"advancedComponent"));
+    // 2.1.48 (owner's photo 3: «поднять вверх чуток панель с описанием»): measured where TikTok put it, then raised so the
+    // card starts 8 pt under the buttons (at most 12 pt higher than TikTok's place)
+    static const void *kLiftKey = &kLiftKey;
+    for (UIView *part in @[bio ?: (UIView *)NSNull.null, adv ?: (UIView *)NSNull.null])
+        if ([part isKindOfClass:UIView.class] && objc_getAssociatedObject(part, kLiftKey)) part.transform = CGAffineTransformIdentity;
+    if (!CLDLookOn() || !header.window) {
+        plate.hidden = YES;
+        return;
+    }
     // What the bio really shows: its visible content, not our buttons, not empty room.
     CGRect u = CGRectNull;
     for (UIView *part in @[bio ?: (UIView *)NSNull.null, adv ?: (UIView *)NSNull.null]) {
@@ -174,6 +182,21 @@ static void CLDBioPlate(id comp, UIView *header) {
         }
     }
     if (CGRectIsNull(u) || u.size.height < 12) { plate.hidden = YES; return; }
+    UIView *cta = CLDCompView(CLDSafeKV(comp, @"ctaComponent"));
+    UIView *box = CLDSafeKV(CLDSafeKV(comp, @"ctaComponent"), @"containerView");
+    if ([box isKindOfClass:UIView.class]) cta = box;
+    if (cta && !cta.hidden && [cta isDescendantOfView:header]) {
+        CGRect cr = [cta convertRect:cta.bounds toView:header];
+        CGFloat lift = MIN(12, (CGRectGetMinY(u) - 14) - (CGRectGetMaxY(cr) + 8));
+        if (cr.size.height > 10 && CGRectGetMaxY(cr) < CGRectGetMinY(u) && lift > 0.5) {
+            for (UIView *part in @[bio ?: (UIView *)NSNull.null, adv ?: (UIView *)NSNull.null]) {
+                if (![part isKindOfClass:UIView.class] || ![part isDescendantOfView:header]) continue;
+                part.transform = CGAffineTransformMakeTranslation(0, -lift);
+                objc_setAssociatedObject(part, kLiftKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            u.origin.y -= lift;
+        }
+    }
     CGFloat W = header.bounds.size.width;
     CGRect f = CGRectMake(12, CGRectGetMinY(u) - 14, W - 24, u.size.height + 28);
     // never over the block above it (name, counters, avatar — the header's first child)

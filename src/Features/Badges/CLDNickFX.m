@@ -59,6 +59,57 @@ static BOOL CLDHasInk(CGImageRef img) {
     return ink > 0 && solid < 32 * 8 * 0.8;
 }
 
+// 2.1.48 (owner: «эмодзи в нике не должны краситься под градиент, цвет ника»): the band followed every glyph of the mask,
+// emoji too. The emoji's boxes are cut out of the mask: TextKit lays the label's text out the way UILabel does (one
+// block, centred vertically, the label's alignment) and each emoji's rectangle is cleared.
+static BOOL CLDIsEmojiSeq(NSString *t) {
+    for (NSUInteger i = 0; i < t.length; ) {
+        UTF32Char c;
+        unichar h = [t characterAtIndex:i];
+        if (CFStringIsSurrogateHighCharacter(h) && i + 1 < t.length) { c = CFStringGetLongCharacterForSurrogatePair(h, [t characterAtIndex:i + 1]); i += 2; }
+        else { c = h; i += 1; }
+        if (c >= 0x1F000 || (c >= 0x2600 && c <= 0x27BF) || (c >= 0x2B00 && c <= 0x2BFF) || c == 0x00A9 || c == 0x00AE || (c >= 0x2190 && c <= 0x21FF)) return YES;
+    }
+    return NO;
+}
+static UIImage *CLDMaskWithoutEmoji(UIView *label, UIImage *mask) {
+    if (![label isKindOfClass:UILabel.class]) return mask;
+    UILabel *l = (UILabel *)label;
+    NSAttributedString *at = l.attributedText;
+    if (!at.length) return mask;
+    NSMutableArray<NSValue *> *ranges = [NSMutableArray array];
+    [at.string enumerateSubstringsInRange:NSMakeRange(0, at.length) options:NSStringEnumerationByComposedCharacterSequences
+                               usingBlock:^(NSString *sub, NSRange r, __unused NSRange e, __unused BOOL *stop) {
+        if (CLDIsEmojiSeq(sub)) [ranges addObject:[NSValue valueWithRange:r]];
+    }];
+    if (!ranges.count) return mask;
+    CGSize sz = l.bounds.size;
+    NSTextStorage *ts = [[NSTextStorage alloc] initWithAttributedString:at];
+    NSLayoutManager *lm = [NSLayoutManager new];
+    NSTextContainer *tc = [[NSTextContainer alloc] initWithSize:CGSizeMake(sz.width, CGFLOAT_MAX)];
+    tc.lineFragmentPadding = 0;
+    tc.maximumNumberOfLines = (NSUInteger)l.numberOfLines;
+    tc.lineBreakMode = l.lineBreakMode;
+    [lm addTextContainer:tc];
+    [ts addLayoutManager:lm];
+    CGRect used = [lm usedRectForTextContainer:tc];
+    CGFloat dy = (sz.height - used.size.height) / 2;
+    CGFloat dx = l.textAlignment == NSTextAlignmentCenter ? (sz.width - used.size.width) / 2 - used.origin.x
+               : l.textAlignment == NSTextAlignmentRight ? sz.width - used.size.width - used.origin.x : 0;
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    fmt.scale = mask.scale;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+        [mask drawInRect:CGRectMake(0, 0, sz.width, sz.height)];
+        CGContextSetBlendMode(c.CGContext, kCGBlendModeClear);
+        for (NSValue *v in ranges) {
+            NSRange g = [lm glyphRangeForCharacterRange:v.rangeValue actualCharacterRange:NULL];
+            CGRect r = [lm boundingRectForGlyphRange:g inTextContainer:tc];
+            UIRectFill(CGRectInset(CGRectOffset(r, dx, dy), -1.5, -1.5));
+        }
+    }];
+}
+
 // The mask: the label as drawn right now (letters opaque, the rest clear), without the band itself.
 static BOOL CLDSheenMask(UIView *label, CALayer *box) {
     CGSize sz = label.bounds.size;
@@ -78,6 +129,7 @@ static BOOL CLDSheenMask(UIView *label, CALayer *box) {
     if (fill) CGColorRelease(fill);
     box.hidden = wasHidden;
     if (!img.CGImage || !CLDHasInk(img.CGImage)) return NO;   // 2.1.23: not drawn yet — tried again next pass
+    img = CLDMaskWithoutEmoji(label, img);
     CALayer *m = box.mask ?: [CALayer layer];
     m.frame = box.bounds;
     m.contents = (__bridge id)img.CGImage;
@@ -121,6 +173,7 @@ static void CLDSheenPass(UIView *label) {
     a.beginTime = CACurrentMediaTime() + fmod(MAX(0, CGRectGetMinX(onScreen)), 320) / 320.0 * 0.35;   // a slow wave down a list
     a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
     a.removedOnCompletion = YES;
+    if (@available(iOS 15.0, *)) if ([CLDSettings.shared perfMode]) a.preferredFrameRateRange = CAFrameRateRangeMake(20, 30, 30);
     [band addAnimation:a forKey:@"cld.sheen"];
 }
 

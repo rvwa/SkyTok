@@ -381,16 +381,20 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     _body.translatesAutoresizingMaskIntoConstraints = NO;
     [_scroll addSubview:_body];
 
-    NSLayoutConstraint *width = [_card.widthAnchor constraintEqualToAnchor:v.widthAnchor constant:-20];
+    // 2.1.48 (owner: «убери все панели, которые выходят снизу … замени на более минимальный вариант Material 3, и чтобы он был
+    // посередине экрана, как при нажатии на бейдж»): every sheet is a dialog in the middle of the screen now (lifted by half
+    // the keyboard when one is up), no grabber, no drag; it comes in by scale and fade.
+    NSLayoutConstraint *width = [_card.widthAnchor constraintEqualToAnchor:v.widthAnchor constant:-48];
     width.priority = UILayoutPriorityDefaultHigh;
     NSLayoutConstraint *fit = [_scroll.heightAnchor constraintEqualToAnchor:_body.heightAnchor];
     fit.priority = UILayoutPriorityDefaultHigh;
-    _cardBottom = [_card.bottomAnchor constraintEqualToAnchor:v.bottomAnchor constant:-12];
+    _cardBottom = [_card.centerYAnchor constraintEqualToAnchor:v.centerYAnchor constant:0];
     [NSLayoutConstraint activateConstraints:@[
         [_card.centerXAnchor constraintEqualToAnchor:v.centerXAnchor],
         [_card.leadingAnchor constraintGreaterThanOrEqualToAnchor:v.leadingAnchor constant:10],
-        [_card.widthAnchor constraintLessThanOrEqualToConstant:520],
+        [_card.widthAnchor constraintLessThanOrEqualToConstant:420],
         width, _cardBottom,
+        [_card.bottomAnchor constraintLessThanOrEqualToAnchor:v.safeAreaLayoutGuide.bottomAnchor constant:-10],
         [_card.topAnchor constraintGreaterThanOrEqualToAnchor:v.safeAreaLayoutGuide.topAnchor constant:10],
 
         [grabber.topAnchor constraintEqualToAnchor:c.topAnchor constant:8],
@@ -430,17 +434,14 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
         [_scroll.bottomAnchor constraintEqualToAnchor:c.bottomAnchor constant:-14].active = YES;
     }
 
-    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pan:)];
-    pan.delegate = self;
-    [_card addGestureRecognizer:pan];
+    grabber.hidden = YES;
 
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillChange:)
                                                name:UIKeyboardWillChangeFrameNotification object:nil];
 }
 
 - (void)updateGap {
-    CGFloat gap = _keyboard > 0 ? _keyboard + 10 : MAX(self.view.safeAreaInsets.bottom - 6, 12);
-    _cardBottom.constant = -gap;
+    _cardBottom.constant = _keyboard > 0 ? -_keyboard / 2 : 0;
 }
 
 - (void)viewSafeAreaInsetsDidChange {
@@ -500,8 +501,8 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     [self updateGap];
     [self.view layoutIfNeeded];
     if (NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) { _card.alpha = 0; return; }
-    _card.transform = CGAffineTransformMakeTranslation(0, CGRectGetHeight(self.view.bounds) + 40);
-    if (CLDTheme.shared.design == CLDDesignGlass) { _card.transform = CGAffineTransformMakeScale(0.9, 0.9); _card.alpha = 0; }
+    _card.transform = CGAffineTransformMakeScale(0.9, 0.9);
+    _card.alpha = 0;
     for (UIView *row in _body.arrangedSubviews) {
         row.alpha = 0;
         row.transform = CGAffineTransformMakeTranslation(0, 14);
@@ -515,15 +516,15 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     [self.view layoutIfNeeded];
     if (NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) {
         [UIView animateWithDuration:0.2 animations:^{ self->_card.alpha = 1; self->_dim.alpha = 1; }];
-    } else if (CLDTheme.shared.design == CLDDesignGlass) {
-        // Liquid Glass: the panel condenses into place — scale and transparency, a soft spring.
+    } else if ((YES)) {
+        // 2.1.48: every design: the dialog condenses into place, scale and transparency, a soft spring.
         _card.transform = CGAffineTransformMakeScale(0.9, 0.9);
         _card.alpha = 0;
         [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.74 initialSpringVelocity:0.4
                             options:UIViewAnimationOptionAllowUserInteraction
                          animations:^{ self->_card.transform = CGAffineTransformIdentity; } completion:nil];
         [UIView animateWithDuration:0.22 animations:^{ self->_card.alpha = 1; }];
-        [self revealRowsSpring:NO step:0.03 duration:0.3];
+        [self revealRowsSpring:NO step:0.025 duration:0.26];
     } else if (CLDTheme.shared.design == CLDDesignNothing) {
         // Nothing UI: a precise slide, no bounce.
         _card.transform = CGAffineTransformMakeTranslation(0, [self offscreenOffset]);
@@ -558,8 +559,7 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
                         options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState
                      animations:^{
         if (reduce) self->_card.alpha = 0;
-        else if (CLDTheme.shared.design == CLDDesignGlass) { self->_card.transform = CGAffineTransformMakeScale(0.92, 0.92); self->_card.alpha = 0; }
-        else self->_card.transform = CGAffineTransformMakeTranslation(0, off);
+        else { self->_card.transform = CGAffineTransformMakeScale(0.94, 0.94); self->_card.alpha = 0; (void)off; }
         self->_dim.alpha = 0;
     } completion:^(BOOL finished) {
         [self dismissWhenFree:then attempt:0];

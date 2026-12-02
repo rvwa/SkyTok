@@ -334,16 +334,10 @@ static UIColor *CLDMixColor(UIColor *a, UIColor *b, CGFloat t) {
             _toggle = [CLDSealToggle new];
             [_toggle addTarget:self action:@selector(toggleChanged) forControlEvents:UIControlEventValueChanged];
             [self addSubview:_toggle];
-            if (subtitle.length) {
-                _info = [UIButton buttonWithType:UIButtonTypeSystem];
-                [_info setImage:[UIImage systemImageNamed:@"info.circle" withConfiguration:
-                                 [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
-                _info.alpha = 0;
-                _info.accessibilityLabel = subtitle;
-                [_info addTarget:self action:@selector(infoTapped) forControlEvents:UIControlEventTouchUpInside];
-                [self addSubview:_info];
-            }
         }
+        // 2.1.48 (owner: «в меню мода вместо зажатия для просмотра полного описания функций всегда есть кнопочка с i»):
+        // every row with words about it (a subtitle or a longer description) has its (i)
+        if (subtitle.length) [self cldEnsureInfo];
         if (trailing == CLDTrailingValueChevron) {
             _valueLabel = [UILabel new];
             _valueLabel.textAlignment = NSTextAlignmentRight;
@@ -367,6 +361,26 @@ static UIColor *CLDMixColor(UIColor *a, UIColor *b, CGFloat t) {
     return self;
 }
 
+- (void)cldEnsureInfo {
+    if (_info) return;
+    _info = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_info setImage:[UIImage systemImageNamed:@"info.circle" withConfiguration:
+                     [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+    _info.accessibilityLabel = _detail.length ? _detail : _subtitle.text;
+    [_info addTarget:self action:@selector(infoTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:_info];
+    [self applyTheme];
+    [self setNeedsLayout];
+}
+- (void)setDetail:(NSString *)detail {
+    _detail = [detail copy];
+    if (_detail.length && _title.text.length) [self cldEnsureInfo];
+    if (_info && _detail.length) _info.accessibilityLabel = _detail;
+}
+- (void)setOnInfo:(void (^)(void))onInfo {
+    _onInfo = [onInfo copy];
+    if (_onInfo && _title.text.length && (_subtitle.text.length || _detail.length)) [self cldEnsureInfo];
+}
 - (void)setValue:(NSString *)value { _value = [value copy]; _valueLabel.text = value; }
 - (void)setPreview:(UIView *)preview {
     [_preview removeFromSuperview];
@@ -379,11 +393,11 @@ static UIColor *CLDMixColor(UIColor *a, UIColor *b, CGFloat t) {
     [[UISelectionFeedbackGenerator new] selectionChanged];
     if (self.onInfo) { self.onInfo(); return; }
     // 2.1.24: what the function does, in the same window as the badges' (the reference's (i))
-    [CLDInfoCard showWithIcon:nil tint:nil title:_title.text body:_subtitle.text details:@[]];
+    [CLDInfoCard showWithIcon:nil tint:nil title:_title.text body:_detail.length ? _detail : _subtitle.text details:@[]];
 }
 static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 // ON + a subtitle: the subtitle folds into ⓘ. Material 3 (2.1.24): a switch's words always live behind its (i).
-- (BOOL)folded { return _info && (_toggle.isOn || CLDM3()); }
+- (BOOL)folded { return _info && _toggle && (_toggle.isOn || CLDM3()); }   // only a switch's words fold into its (i)
 - (void)setTileFill:(UIColor *)f { _tileFill = f; [self setNeedsLayout]; }
 - (void)setBelow:(UIView *)below {
     [_below removeFromSuperview];
@@ -398,7 +412,7 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     if (!CLDM3()) return t.rowHeight + (_below ? bh + 14 : 0);
     if (_below) return 56 + bh + 14;
     if (_subtitle.superview && ![self folded]) {
-        CGFloat w = UIScreen.mainScreen.bounds.size.width - 32 - 56 - 16 - (_chevron ? 24 : 0) - (_valueLabel ? 90 : 0);
+        CGFloat w = UIScreen.mainScreen.bounds.size.width - 32 - 56 - 16 - (_chevron ? 24 : 0) - (_valueLabel ? 90 : 0) - (_info ? 38 : 0);
         CGFloat h = [_subtitle.text boundingRectWithSize:CGSizeMake(MAX(60, w), CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin
                                               attributes:@{NSFontAttributeName: [t bodyFontOfSize:14 weight:UIFontWeightRegular]} context:nil].size.height;
         return h > 22 ? 88 : 72;
@@ -566,8 +580,12 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
         _subtitle.transform = CGAffineTransformIdentity;
         _subtitle.frame = CGRectMake(textX, H / 2 + 1, textW, 16);
         _subtitle.alpha = 1;
-        _info.alpha = 0;
-        _info.transform = CGAffineTransformMakeScale(0.4, 0.4);
+        // 2.1.48: the (i) stays, after the name on its line
+        CGFloat tw = _info ? MIN(textW - 26, ceil([_title sizeThatFits:CGSizeMake(textW, 19)].width)) : textW;
+        if (_info) _title.frame = CGRectMake(textX, H / 2 - 19, tw, 19);
+        _info.alpha = 1;
+        _info.transform = CGAffineTransformIdentity;
+        if (_info) _info.frame = CGRectMake(CGRectGetMaxX(_title.frame) + 4, CGRectGetMidY(_title.frame) - 12, 24, 24);
     } else {
         CGFloat tw = _info ? MIN(textW - 26, ceil([_title sizeThatFits:CGSizeMake(textW, 20)].width)) : textW;
         _title.frame = CGRectMake(textX, (H - 20) / 2, tw, 20);
@@ -580,7 +598,8 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
         _info.alpha = 1;
         _info.transform = CGAffineTransformIdentity;
     }
-    if (_info) _info.frame = CGRectMake(CGRectGetMaxX(_title.frame) + 4, (H - 24) / 2, 24, 24);
+    if (_info && fold) _info.frame = CGRectMake(CGRectGetMaxX(_title.frame) + 4, (H - 24) / 2, 24, 24);
+    else if (_info && !_subtitle.superview) _info.frame = CGRectMake(CGRectGetMaxX(_title.frame) + 4, (H - 24) / 2, 24, 24);
 }
 // 2.1.24: the reference's list row — 16 pt in, a 24 pt icon, the name at 56 pt, then the (i) and the switch on the right;
 // a choice row holds its segments under the name.
@@ -614,13 +633,13 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     if (!_chip.hidden) _chip.frame = CGRectMake(pad + 1, (top - 26) / 2, 26, 26);
     CGFloat textX = hasIcon || !_chip.hidden ? 56 : pad, rightX = W - pad;
     if (_toggle) { _toggle.frame = CGRectMake(rightX - 52, (top - 32) / 2, 52, 32); rightX -= 52 + 6; }
+    if (_chevron) { _chevron.frame = CGRectMake(rightX - 9, (top - 15) / 2, 9, 15); rightX -= 22; }   // 2.1.48: the (i) left of it
     if (_info) {
         _info.transform = CGAffineTransformIdentity;
         _info.alpha = 1;
         _info.frame = CGRectMake(rightX - 36, (top - 36) / 2, 36, 36);
         rightX -= 36 + 2;
     }
-    if (_chevron) { _chevron.frame = CGRectMake(rightX - 9, (top - 15) / 2, 9, 15); rightX -= 22; }
     if (_preview) {
         CGSize ps = _preview.bounds.size;
         if (ps.width < 1) ps = CGSizeMake(44, 26);

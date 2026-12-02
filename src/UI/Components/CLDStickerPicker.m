@@ -5,6 +5,8 @@
 // chosen sticker large on top (what the friends will get), the favourites as a grid of their own pictures under it, a
 // «Текст» tile first. One tap chooses; the choice is marked with an accent ring and a tick.
 #import <UIKit/UIKit.h>
+#import "CLDSettings.h"
+#import "CLDSheet.h"
 #import "CLDStreak.h"
 #import "CLDTheme.h"
 #import "CLDLoc.h"
@@ -253,8 +255,18 @@ static void CLDLoadSticker(CLDStreakStickerCandidate *c, BOOL animatedFirst, voi
 }
 - (void)collectionView:(UICollectionView *)cv didSelectItemAtIndexPath:(NSIndexPath *)ip {
     [[UISelectionFeedbackGenerator new] selectionChanged];
-    if (ip.item == 0) CLDStreak.shared.contentType = CLDStreakContentTypeText;
-    else {
+    if (ip.item == 0) {
+        CLDStreak.shared.contentType = CLDStreakContentTypeText;
+        __weak typeof(self) ws = self;
+        __weak UICollectionView *wcv = cv;
+        [CLDSheet showTextFieldFrom:self title:CLDL(@"Текст огонька") placeholder:CLDL(@"варианты через |, выбирается случайный")
+                               text:[CLDSettings.shared objectForKey:@"streak.text"] onDone:^(NSString *text) {
+            NSString *t = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            [CLDSettings.shared setObject:(t.length ? t : @"🔥") forKey:@"streak.text"];
+            [wcv reloadData];
+            [ws showChoice];
+        }];
+    } else {
         CLDStreak.shared.selectedStickerID = self.items[(NSUInteger)ip.item - 1].stickerID;
         CLDStreak.shared.contentType = CLDStreakContentTypeSticker;
     }
