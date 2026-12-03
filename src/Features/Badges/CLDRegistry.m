@@ -504,6 +504,23 @@ NSDictionary *CLDSocialMe(NSString *uid);
     return [self setBadge:bid granted:on forUID:uid name:name nick:nick note:nil];
 }
 
+// 2.1.50: where a badge came from, for the admin panel only (server grantlog; the public list never shows it). A grant
+// from the mod's own panel says "panel"; taking it off clears the mark. Fire and forget, with the publish token.
+NSString *CLDSocialServerBase(void);
+static void CLDGrantLog(NSString *uid, NSString *bid, BOOL on, NSString *token) {
+    NSString *base = CLDSocialServerBase();
+    if (!base || !token.length || !uid.length || !bid.length) return;
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[base stringByAppendingFormat:@"/grantlog/%@", uid]]];
+    r.HTTPMethod = @"PUT";
+    r.timeoutInterval = 20;
+    [r setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
+    [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    r.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{ @"bid": bid, @"src": on ? @"panel" : NSNull.null } options:0 error:nil];
+    [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(__unused NSData *d, NSURLResponse *resp, __unused NSError *e) {
+        CLDLog(@"registry: grantlog %@ %@ → %ld", uid, bid, (long)([resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0));
+    }] resume];
+}
+
 - (BOOL)setBadge:(NSString *)bid granted:(BOOL)on forUID:(NSString *)uid name:(NSString *)name nick:(NSString *)nick note:(NSString *)note {
     uid = [CLDRegistry normalizeUID:uid];
     if (!uid || !bid || ![self canGrant:bid]) { CLDLog(@"registry: grant of %@ refused", bid); return NO; }
@@ -526,6 +543,7 @@ NSDictionary *CLDSocialMe(NSString *uid);
     m[uid] = e;
     [self saveMap:m];
     CLDLog(@"registry: uid %@ %@ %@ by @%@", uid, on ? @"+" : @"-", bid, [self currentUsername]);
+    CLDGrantLog(uid, bid, on, [_db stringForKey:kToken]);
     return YES;
 }
 
