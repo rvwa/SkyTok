@@ -23,7 +23,7 @@ step() { printf '%-10s' "$1"; }
 [ -f "build/notes-$VER.txt" ] || [ $PUBLISH = 0 ] || fail "no build/notes-$VER.txt" /dev/null
 if [ $FROM_STAGE = 0 ]; then
 step build;   distrobox enter skytok -- bash build/build.sh > "$L/build.log" 2>&1 || fail build "$L/build.log"; echo ok
-step safari;  bash build/build-safari-ext.sh > "$L/safari.log" 2>&1 || fail safari "$L/safari.log"; echo ok
+rm -rf build/out/SkyTokSafari.appex   # 2.1.56 (owner): no Safari extension any more
 step sign;    bash tools/sign-build.sh > "$L/sign.log" 2>&1 || fail sign "$L/sign.log"; echo ok
 step repack;  distrobox enter skytok -- bash build/repack.sh "$IPA_IN" > "$L/repack.log" 2>&1 || fail repack "$L/repack.log"; echo ok
 bad=0

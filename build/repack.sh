@@ -67,36 +67,25 @@ EOF
   rm -rf "$STAGE"
   echo "brand assets -> $APPDIR"
 fi
-# 2.1.8: «SkyTok для Safari» (build/build-safari-ext.sh → build/out/SkyTokSafari.appex) goes into PlugIns with the id
-# <app id>.skytoksafari, and the app gets the «skytok» URL scheme the extension opens (appended to TikTok's own
-# CFBundleURLTypes, which stay as they are).
-EXT="$OUT/SkyTokSafari.appex"
-if [ -d "$EXT" ]; then
-  APPDIR=$(unzip -Z1 "$OUT/Claudetok.ipa" | awk -F/ '$2 ~ /\.app$/ && !d {d=$1"/"$2} END{print d}')
-  STAGE=$(mktemp -d)
-  mkdir -p "$STAGE/$APPDIR/PlugIns"
-  cp -R "$EXT" "$STAGE/$APPDIR/PlugIns/"
-  unzip -p "$OUT/Claudetok.ipa" "$APPDIR/Info.plist" > "$STAGE/Info.orig.plist"
-  python3 - "$STAGE/Info.orig.plist" "$STAGE/$APPDIR/Info.plist" "$STAGE/$APPDIR/PlugIns/SkyTokSafari.appex/Info.plist" <<'PY'
+# 2.1.56 (owner: «функцию ссылок не делай вообще, удали всё»): no Safari extension any more. The app keeps the «skytok»
+# URL scheme (appended to TikTok's own CFBundleURLTypes): Sky Patcher's login comes through it (skytok://patcher-login).
+APPDIR=$(unzip -Z1 "$OUT/Claudetok.ipa" | awk -F/ '$2 ~ /\.app$/ && !d {d=$1"/"$2} END{print d}')
+STAGE=$(mktemp -d)
+mkdir -p "$STAGE/$APPDIR"
+unzip -p "$OUT/Claudetok.ipa" "$APPDIR/Info.plist" > "$STAGE/Info.orig.plist"
+python3 - "$STAGE/Info.orig.plist" "$STAGE/$APPDIR/Info.plist" <<'PY'
 import plistlib, sys
-src, dst, ext = sys.argv[1:4]
+src, dst = sys.argv[1:3]
 d = plistlib.load(open(src, 'rb'))
 types = d.setdefault('CFBundleURLTypes', [])
 if not any('skytok' in (t.get('CFBundleURLSchemes') or []) for t in types):
     types.append({'CFBundleURLName': 'skytok', 'CFBundleURLSchemes': ['skytok']})
 plistlib.dump(d, open(dst, 'wb'), fmt=plistlib.FMT_BINARY)
-e = plistlib.load(open(ext, 'rb'))
-e['CFBundleIdentifier'] = d['CFBundleIdentifier'] + '.skytoksafari'
-# 2.1.11: an extension carries its app's version (iOS / Safari expect the two to match).
-for k in ('CFBundleShortVersionString', 'CFBundleVersion'):
-    if d.get(k): e[k] = d[k]
-plistlib.dump(e, open(ext, 'wb'))
-print('safari extension:', e['CFBundleIdentifier'], '| skytok:// scheme added')
+print('skytok:// scheme (patcher login)')
 PY
-  rm -f "$STAGE/Info.orig.plist"
-  (cd "$STAGE" && zip -q -r "$OUT/Claudetok.ipa" Payload)
-  rm -rf "$STAGE"
-fi
+rm -f "$STAGE/Info.orig.plist"
+(cd "$STAGE" && zip -q -r "$OUT/Claudetok.ipa" Payload)
+rm -rf "$STAGE"
 # TikTok ships 62 language packs (Languages/*.zip); only English (the base, en.awelocdata)
 # and the ones in KEEP_LANGS are kept. Override: KEEP_LANGS="ru-RU uk-UA" bash repack.sh …
 KEEP_LANGS="${KEEP_LANGS:-ru-RU}"

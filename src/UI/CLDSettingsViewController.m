@@ -81,10 +81,8 @@ NSArray<NSString *> *CLDSponsorIDs(void);             // CLDSponsorSkip.x (2.1.4
 BOOL CLDSponsorSpeechPossible(NSArray<NSString *> *phrases);   // CLDSponsorSpeech.m (2.1.7)
 NSString *CLDSponsorName(NSString *sid);
 void CLDShowFlagsEditor(UIViewController *from);      // CLDFlagsEditor.m (2.1.4)
-BOOL CLDSafariExtensionInstalled(void);               // CLDSafariLinks.x (2.1.8)
 NSString *CLDSocialTransferCode(void);                // CLDSocial.m (2.1.8)
 BOOL CLDSocialAdoptCode(NSString *code);              // CLDSocial.m (2.1.8)
-void CLDShowSafariGuide(UIViewController *from);      // CLDSafariLinks.x (2.1.8)
 BOOL CLDLockIsSet(void);                              // CLDPrivacy.x (2.1.4)
 void CLDLockSet(NSString *password, NSString *codeWord);
 void CLDLockPrompt(void (^unlocked)(void));
@@ -3892,8 +3890,6 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     [self addSection:CLDL(@"Разделы") rows:@[
         // 2.1.7 (owner: «добавь встроенный редактор A/B-флагов»): its own row (it was only inside «Дополнительно»).
         [self linkRow:@"flag.2.crossed" title:CLDL(@"Флаги TikTok") subtitle:CLDL(@"редактор A/B-флагов: скрытые функции TikTok") tap:^{ CLDShowFlagsEditor(ws); }],
-        // 2.1.11 (owner: «убери из меню мода переключатели ссылок в Safari, сделай это просто рабочим всегда»): no row any
-        // more; the links always work once iOS has the extension switched on (the one-time guide says how).
         [self linkRow:@"ellipsis.circle" title:CLDL(@"Журнал и отчёт") subtitle:CLDL(@"логи для разработчика") tap:^{ [ws showMore]; }],
     ]];
     if (reportsRow) [self addSection:CLDL(@"Разделы") rows:@[ reportsRow ]];

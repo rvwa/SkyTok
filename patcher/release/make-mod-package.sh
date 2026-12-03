@@ -50,21 +50,7 @@ cp "$ROOT/build/appicon.png" "$P/icon.png"
 # to TikTok's CFBundleURLTypes). An older patcher ignores both.
 # 2.1.21: «skytok» is also Sky Patcher's way into the mod (skytok://patcher-login), so it goes in always.
 EXTJSON='  "urlSchemes": ["skytok"],'
-if [ -d "$ROOT/build/out/SkyTokSafari.appex" ]; then
-  mkdir -p "$P/PlugIns" && cp -R "$ROOT/build/out/SkyTokSafari.appex" "$P/PlugIns/" || exit 1
-  # 2.1.11: the extension takes TikTok's version (the app it goes into), as iOS / Safari expect.
-  python3 - "$APP/Info.plist" "$P/PlugIns/SkyTokSafari.appex/Info.plist" <<'PY' || exit 1
-import plistlib, sys
-d = plistlib.load(open(sys.argv[1], 'rb'))
-e = plistlib.load(open(sys.argv[2], 'rb'))
-for k in ('CFBundleShortVersionString', 'CFBundleVersion'):
-    if d.get(k): e[k] = d[k]
-plistlib.dump(e, open(sys.argv[2], 'wb'))
-print('safari extension version:', e.get('CFBundleShortVersionString'), e.get('CFBundleVersion'))
-PY
-  EXTJSON='  "plugins": ["PlugIns/SkyTokSafari.appex"],
-  "urlSchemes": ["skytok"],'
-fi
+# 2.1.56 (owner): no Safari extension in the package any more ("plugins" gone); the scheme stays for the patcher login.
 # The launch-screen logo is a same-length name swap inside TikTok's own nib, applied by the patcher on
 # the device (same 21 bytes repack.sh changes) — so no TikTok file is ever published.
 cat > "$P/mod.json" <<EOF
