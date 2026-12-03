@@ -3497,6 +3497,14 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                    tap:^{ [ws editHandles:@"feed.blockedAuthors" title:CLDL(@"Скрытые авторы через пробел")]; }],
         [self toggleRow:@"square.stack" title:CLDL(@"Без подборок") subtitle:CLDL(@"видео из подборок не попадают в ленту") key:@"feed.hideMixes"],
     ]];
+    {   // 2.1.57 (owner: «все функции Material 3 из эталона, например вкладка «Входящие»»)
+        CLDRowView *im = [[CLDRowView alloc] initWithSymbol:@"tray.full" title:CLDL(@"Входящие в Material 3")
+                                                   subtitle:CLDL(@"крупнее имена, время справа, кнопка «Новый чат»") trailing:CLDTrailingToggle];
+        id v = [CLDSettings.shared objectForKey:@"inbox.m3"];
+        im.on = !v || [v boolValue];
+        im.onToggle = ^(BOOL on) { [CLDSettings.shared setBool:on forKey:@"inbox.m3"]; };
+        [self addSection:CLDL(@"Чаты") rows:@[ im ]];
+    }
     [self addSection:CLDL(@"Чаты") rows:@[
         [self groupRow:CLDL(@"Комментарии")],
         [self toggleRow:@"text.alignleft" title:CLDL(@"Полные комменты") subtitle:CLDL(@"комментарии сразу целиком, без «…ещё»") key:@"comments.expandAll"],

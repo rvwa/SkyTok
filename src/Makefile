@@ -9,7 +9,7 @@ TWEAK_NAME = SkyTok
 SkyTok_FILES = Tweak.x \
                   UI/Components/CLDStickerPicker.m UI/Components/CLDScrollAnimPicker.m \
                   Core/CLDLogger.m \
-                  Features/Debug/CLDCrashCatch.m Features/Debug/CLDAutoReport.m Features/Debug/CLDReportConsent.m Features/Camera/CLDColorFlash.x \
+                  Features/Debug/CLDCrashCatch.m Features/Debug/CLDAutoReport.m Features/Debug/CLDReportConsent.m Features/Camera/CLDColorFlash.x Features/Inbox/CLDInboxM3.x \
                   Features/Debug/CLDFollowLog.x \
                   Features/Fun/CLDParticles.x \
                   Core/CLDFiles.m \
