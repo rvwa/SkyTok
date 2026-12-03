@@ -7,7 +7,7 @@
 # apps cannot share one bundle id. Display name/icon stay "Claudetok" (cosmetic,
 # like another mod's own name over the same id).
 #
-# Run (Linux / distrobox skytok):  bash $HOME/Claudetok/build/repack.sh "$HOME/work/TikTok_v47.9.0.ipa"
+# Run (Linux / distrobox skytok):  bash $HOME/Claudetok/build/repack.sh "$HOME/work/TikTok_v48.0.0.ipa"
 #
 # cyan bundles an ElleKit/CydiaSubstrate shim so the tweak's hooks work on a
 # non-jailbroken (sideloaded) install, and rewrites the CydiaSubstrate load path.

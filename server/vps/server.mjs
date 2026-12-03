@@ -95,7 +95,7 @@ const isBadgesPath = (p) =>
   p === "/badges.json" || p === "/me.json" || p === "/rec.json" || p === "/rebind.json" || p === "/verify.json" ||
   /^\/verify\/\d{1,30}(\/check)?$/.test(p) ||
   /^\/(me|sec|rec)\/\d{1,30}$/.test(p) || /^\/rebind\/\d{1,30}(\/ok)?$/.test(p) || /^\/img\/[A-Za-z0-9_-]{1,64}\.png$/.test(p) ||
-  p === "/promo" || p === "/promo.json" || p === "/promo/redeem" || p === "/grantlog.json" ||
+  p === "/config.json" || p === "/promo" || p === "/promo.json" || p === "/promo/redeem" || p === "/grantlog.json" ||
   /^\/promo\/[A-Za-z0-9-]{12,14}\/revoke$/.test(p) || /^\/grantlog\/\d{1,30}$/.test(p);
 
 // ---- static big files straight from disk ----------------------------------------------------------------
@@ -271,7 +271,7 @@ async function sendSite(req, res, p) {
 // Goes away with the mod's switch once the crashes are fixed (owner).
 const LOGS_IN = path.join(DATA, "logs-in");
 const LOGS_MAX = 64 * 1024, LOGS_PER_INSTALL = 20, LOGS_PER_DAY = 2000, LOGS_KEEP_DAYS = 14;
-const LOG_KINDS = new Set(["crash", "hang", "lag", "memory"]);
+const LOG_KINDS = new Set(["crash", "hang", "lag", "memory", "feature"]);   // feature (03.12): a feature did not work
 let logsPruned = "";
 async function takeLog(req, res) {
   const reply = (status, obj) => { res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }); res.end(obj ? JSON.stringify(obj) : undefined); };

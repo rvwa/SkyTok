@@ -1201,6 +1201,30 @@ async function onCallback(cb) {
 }
 
 // 2.1.9: rebind requests from the mod («Попросить перепривязку»), shown once to the owner and every admin.
+// 2.1.49 (owner 03.12: «все активации промокодов скидываются мне через бота: промокод и юзернейм»): every new
+// redemption in promo.json goes to the owner once (seen counts per code survive a restart).
+let promoSeen = load("promo-seen.json", null);   // code -> redeemers already announced; null = first run, nothing old is sent
+async function pollPromo() {
+  const all = await badgesApi("GET", "/promo.json");
+  const first = promoSeen === null;
+  if (first) promoSeen = {};
+  let changed = first;
+  for (const [code, p] of Object.entries(all)) {
+    const rs = Array.isArray(p.redeemers) ? p.redeemers : [];
+    const seen = promoSeen[code] || 0;
+    if (rs.length === seen) continue;
+    promoSeen[code] = rs.length; changed = true;
+    if (first) continue;
+    for (const r of rs.slice(seen)) {
+      const left = p.uses ? `осталось ${Math.max(0, p.uses - rs.indexOf(r) - 1)} из ${p.uses}` : "без лимита";
+      const gave = r.gave?.length ? r.gave.map((b) => TITLES[b] || b).join(", ") : "ничего нового (значки уже были)";
+      await send(OWNER_ID, `🎟 Промокод <code>${code}</code> активировал ${r.name ? "@" + esc(r.name) : "аккаунт"} (uid <code>${r.uid}</code>)\n` +
+        `Выдано: ${esc(gave)}\nАктиваций: ${left}`).catch((err) => console.error("promo notify:", err.message));
+    }
+  }
+  if (changed) save("promo-seen.json", promoSeen);
+}
+
 let rebindSeen = load("rebind-seen.json", {});   // uid -> request time already announced
 async function pollRebind() {
   const r = await fetch(`${BADGES_BASE}/rebind.json`, { headers: { authorization: `Bearer ${WRITE_TOKENS[0]}`, "cache-control": "no-store" } });
@@ -1234,6 +1258,8 @@ async function main() {
   console.log(`@${botName} up; inline ${me.supports_inline_queries ? "on" : "OFF (enable in @BotFather: /setinline)"}; admins ${Object.keys(admins).length}`);
   setInterval(() => pollRebind().catch((err) => console.error("rebind:", err.message)), 60e3);
   pollRebind().catch((err) => console.error("rebind:", err.message));
+  setInterval(() => pollPromo().catch((err) => console.error("promo poll:", err.message)), 30e3);
+  pollPromo().catch((err) => console.error("promo poll:", err.message));
   let offset = 0;
   for (;;) {
     let updates = [];

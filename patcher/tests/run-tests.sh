@@ -7,8 +7,8 @@
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 P="$(cd "$HERE/.." && pwd)"
-IPA="${1:-$HOME/work/TikTok_v47.9.0.ipa}"
-TKVER="${TKVER:-47.9.0}"   # the version inside that IPA
+IPA="${1:-$HOME/work/TikTok_v48.0.0.ipa}"
+TKVER="${TKVER:-48.0.0}"   # the version inside that IPA
 MODZIP="$(ls -t "$P"/release/out/skytok-mod-*.zip 2>/dev/null | head -1)"
 OTOOL="$HOME/patcher-deps/swift-tc/linux/iphone/bin/otool"
 W="${TMPDIR:-/tmp}/skytok-tests"; rm -rf "$W"; mkdir -p "$W"

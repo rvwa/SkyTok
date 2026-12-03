@@ -11,9 +11,9 @@
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>skytok распознаёт речь в видео прямо на телефоне, чтобы пропускать рекламу по вашим фразам. Звук никуда не отправляется.</string>
 	<key>SkyTokBuildHash</key>
-	<string>v3Zgp1LIfm8DIUFIPMkFFcECrb3UZFIKInF4M1AuwXE=</string>
+	<string>+ZFiPQf1VLDq6EAyAJFpT+QZMWijBYc3+JLI6Xt+tz4=</string>
 	<key>SkyTokBuildSignature</key>
-	<string>MEQCIDq0f8amF10P3/hmatttaeT4GH434ChRtSf2pKJ4nVjmAiA6NMZS7+qzrH6lu3BAEQ3J09S0tXYs5JbcUfVvU4Ixdg==</string>
+	<string>MEQCIBVbk6y5kf8yJmFfvkuCJVVL7YS7+Bu2OlddHNjpA9itAiBT1kmKGBKJ4UfU0NsGmmXzTGf8b3IERW3r1Lev2RDiOw==</string>
 	<key>UIFileSharingEnabled</key>
 	<false/>
 </dict>

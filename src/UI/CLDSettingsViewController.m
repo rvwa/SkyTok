@@ -1120,42 +1120,135 @@ static AVAudioPlayer *gMeow;
 }
 
 // Logo tile + wordmark. cld_logo@2x/@3x are injected loose into the .app by repack.sh.
+// 2.1.52 (owner: «ОЧЕНЬ ВАЖНО: скопируй у эталона оформление меню мода полностью»; «верхнюю плашку в меню мода с версией,
+// бета или релиз, точно такую же сделай», photo 19 of 02.12): the home page opens with a card in the accent — the account
+// (picture and @name), the app's name large beside its cloud, whether this is a beta or a release with its version, and
+// three buttons to where the mod lives (channel, bot, source code), each a tonal tile of its own colour.
+static NSString *CLDMyAvatarURL(void) {
+    id me = [CLDRegistry.shared currentUserModel];
+    for (NSString *k in @[@"avatarThumb", @"avatarMedium"]) {
+        id m = [me respondsToSelector:NSSelectorFromString(k)] ? [me valueForKey:k] : nil;
+        for (NSString *lk in @[@"originURLList", @"URLList", @"urlList"]) {
+            id list = [m respondsToSelector:NSSelectorFromString(lk)] ? [m valueForKey:lk] : nil;
+            if ([list isKindOfClass:NSArray.class]) for (id u in list) if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"]) return u;
+        }
+    }
+    return nil;
+}
+- (UIButton *)heroButton:(NSString *)symbol title:(NSString *)title fill:(UIColor *)fill url:(NSString *)url {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration *c = [UIButtonConfiguration filledButtonConfiguration];
+    c.baseBackgroundColor = fill;
+    c.baseForegroundColor = UIColor.whiteColor;
+    c.image = [UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold]];
+    c.imagePlacement = NSDirectionalRectEdgeTop;
+    c.imagePadding = 4;
+    c.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+    c.contentInsets = NSDirectionalEdgeInsetsMake(10, 6, 10, 6);
+    NSAttributedString *t = [[NSAttributedString alloc] initWithString:title attributes:@{ NSFontAttributeName: [CLDTheme.shared bodyFontOfSize:13 weight:UIFontWeightSemibold] }];
+    c.attributedTitle = t;
+    b.configuration = c;
+    b.accessibilityLabel = title;
+    [b addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+        [[UIImpactFeedbackGenerator new] impactOccurred];
+        [UIApplication.sharedApplication openURL:[NSURL URLWithString:url] options:@{} completionHandler:nil];
+    }] forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
 - (UIView *)brandHeader {
-    UIImage *logo = [UIImage imageNamed:@"cld_logo"];
-    if (!logo) return nil;
-    logo = CLDAccentLogo(logo);
     CLDTheme *t = CLDTheme.shared;
+    UIColor *acc = t.accentBright;
+    CGFloat lum = 0; [acc getWhite:&lum alpha:NULL];
+    UIColor *ink = lum > 0.62 ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.whiteColor;   // words on the accent, readable either way
+    UIView *card = [UIView new];
+    card.backgroundColor = acc;
+    card.layer.cornerRadius = 28;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
 
-    UIImageView *iv = [[UIImageView alloc] initWithImage:logo];
-    iv.layer.cornerRadius = 14;
+    // the account
+    UIImageView *ava = [UIImageView new];
+    ava.backgroundColor = [ink colorWithAlphaComponent:0.15];
+    ava.layer.cornerRadius = 16;
+    ava.clipsToBounds = YES;
+    ava.contentMode = UIViewContentModeScaleAspectFill;
+    [ava.widthAnchor constraintEqualToConstant:32].active = YES;
+    [ava.heightAnchor constraintEqualToConstant:32].active = YES;
+    NSString *aurl = CLDMyAvatarURL();
+    if (aurl) {
+        __weak UIImageView *wa = ava;
+        [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:aurl] completionHandler:^(NSData *d, __unused NSURLResponse *r, __unused NSError *e) {
+            UIImage *img = d ? [UIImage imageWithData:d] : nil;
+            if (img) dispatch_async(dispatch_get_main_queue(), ^{ wa.image = img; });
+        }] resume];
+    }
+    UILabel *who = [UILabel new];
+    NSString *handle = [CLDRegistry.shared currentUsername];
+    who.text = handle.length ? [@"@" stringByAppendingString:handle] : CLDL(@"Настройки мода");
+    who.font = [t bodyFontOfSize:15 weight:UIFontWeightSemibold];
+    who.textColor = ink;
+    UIStackView *account = [[UIStackView alloc] initWithArrangedSubviews:@[ava, who]];
+    account.spacing = 10;
+    account.alignment = UIStackViewAlignmentCenter;
+
+    // the name, large, beside the cloud
+    UIImage *logo = [UIImage imageNamed:@"cld_logo"];
+    UIImageView *iv = [[UIImageView alloc] initWithImage:logo ? CLDAccentLogo(logo) : nil];
+    iv.layer.cornerRadius = 12;
     iv.layer.cornerCurve = kCACornerCurveContinuous;
     iv.clipsToBounds = YES;
-    iv.translatesAutoresizingMaskIntoConstraints = NO;
-    [iv.widthAnchor constraintEqualToConstant:56].active = YES;
-    [iv.heightAnchor constraintEqualToConstant:56].active = YES;
-
+    [iv.widthAnchor constraintEqualToConstant:44].active = YES;
+    [iv.heightAnchor constraintEqualToConstant:44].active = YES;
     UILabel *name = [UILabel new];
-    name.text = @"skytok";
-    name.font = [t bodyFontOfSize:24 weight:UIFontWeightBold];
-    name.textColor = t.textPrimary;
+    name.text = @"SkyTok";
+    name.font = [t displayFontOfSize:34 weight:UIFontWeightBold];
+    name.textColor = ink;
     name.userInteractionEnabled = YES;
     [name addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(catTap)]];
+    UIStackView *titleRow = [[UIStackView alloc] initWithArrangedSubviews:@[iv, name]];
+    titleRow.spacing = 12;
+    titleRow.alignment = UIStackViewAlignmentCenter;
 
+    // beta or release, and the version
+    BOOL release = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"SkyTokDisplayVersion"] isKindOfClass:NSString.class];
+    UILabel *chip = [UILabel new];
+    chip.text = [NSString stringWithFormat:@"  %@  ", release ? CLDL(@"Релиз") : CLDL(@"Бета")];
+    chip.font = [t bodyFontOfSize:12 weight:UIFontWeightBold];
+    chip.textColor = acc;
+    chip.backgroundColor = ink;
+    chip.layer.cornerRadius = 10;
+    chip.clipsToBounds = YES;
+    [chip.heightAnchor constraintEqualToConstant:20].active = YES;
     UILabel *ver = [UILabel new];
-    ver.text = [NSString stringWithFormat:CLDL(@"версия %@ · сборка %d · @nebeesny"), CLDVersionString(), CLD_BUILD];
+    ver.text = [NSString stringWithFormat:@"%@ (%d) · TikTok %@", CLDVersionString(), CLD_BUILD, CLD_TIKTOK_VERSION];
     ver.font = [t bodyFontOfSize:13 weight:UIFontWeightMedium];
-    ver.textColor = t.textMuted;
-    UIStackView *texts = [[UIStackView alloc] initWithArrangedSubviews:@[name, ver]];
-    texts.axis = UILayoutConstraintAxisVertical;
-    texts.spacing = 2;
+    ver.textColor = [ink colorWithAlphaComponent:0.8];
+    UIStackView *verRow = [[UIStackView alloc] initWithArrangedSubviews:@[chip, ver]];
+    verRow.spacing = 8;
+    verRow.alignment = UIStackViewAlignmentCenter;
 
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[iv, texts]];
-    row.axis = UILayoutConstraintAxisHorizontal;
-    row.alignment = UIStackViewAlignmentCenter;
-    row.spacing = 14;
-    row.isAccessibilityElement = YES;
-    row.accessibilityLabel = [NSString stringWithFormat:CLDL(@"skytok, версия %@, сборка %d"), CLDVersionString(), CLD_BUILD];
-    return row;
+    // where the mod lives
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self heroButton:@"paperplane.fill" title:CLDL(@"Канал") fill:[UIColor colorWithRed:0.13 green:0.52 blue:0.83 alpha:1] url:@"https://t.me/SkyTok_Mod"],
+        [self heroButton:@"person.2.fill" title:CLDL(@"Бот") fill:[UIColor colorWithRed:0.10 green:0.27 blue:0.55 alpha:1] url:@"https://t.me/SkyTok_Robot"],
+        [self heroButton:@"chevron.left.forwardslash.chevron.right" title:CLDL(@"Исходники") fill:[UIColor colorWithRed:0.93 green:0.45 blue:0.13 alpha:1] url:@"https://git.skytok.site/skytok/SkyTok"],
+    ]];
+    buttons.distribution = UIStackViewDistributionFillEqually;
+    buttons.spacing = 8;
+
+    UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[account, titleRow, verRow, buttons]];
+    all.axis = UILayoutConstraintAxisVertical;
+    all.spacing = 12;
+    [all setCustomSpacing:16 afterView:verRow];
+    all.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:all];
+    [NSLayoutConstraint activateConstraints:@[
+        [all.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
+        [all.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [all.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+        [all.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
+    ]];
+    card.isAccessibilityElement = NO;
+    return card;
 }
 
 - (CLDSurfaceView *)cardWithRows:(NSArray<CLDRowView *> *)rows {
@@ -1430,6 +1523,7 @@ static AVAudioPlayer *gMeow;
 // 0.70: three sizes (CLDTileGrid): 0 small — picture and name; 1 medium — the old tile; 2 wide —
 // picture on the left, name and what is inside on the right, the whole row.
 static NSArray<NSString *> *CLDTileDefaultOrder(void);
+static NSString *CLDSectionSymbol(NSString *key);
 - (UIView *)tileFor:(NSString *)section size:(NSInteger)size {
     CLDTheme *t = CLDTheme.shared;
     NSArray<NSString *> *style = [self tileStyleFor:section];
@@ -1447,8 +1541,13 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void);
     [tile addSubview:card];
     // 2.1.47 (owner: «вместо материал три формы должны быть картинки под раздел, минималистичные»): a small picture of
     // the section (CLDSectionArt) in place of the icon in an M3 shape; the rows inside keep theirs.
+    // 2.1.52 (owner: «верни иконки для разделов, в стиле Material 3, минималистичные»): one plain symbol per section in
+    // the accent, as the reference's tiles have it, in place of the small pictures.
     NSString *artKey = [section isEqualToString:CLDL(@"Разделы")] ? @"Разделы" : [self tileKeyFor:section];
-    CLDSectionArtView *chip = [[CLDSectionArtView alloc] initWithSection:artKey];
+    UIImageView *chip = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:CLDSectionSymbol(artKey)
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:size == 0 ? 22 : 28 weight:UIImageSymbolWeightSemibold]]];
+    chip.tintColor = t.accentBright;
+    chip.contentMode = UIViewContentModeCenter;
     chip.translatesAutoresizingMaskIntoConstraints = NO;
     UILabel *name = [UILabel new];
     name.text = [self tileNameFor:section];
@@ -1506,18 +1605,20 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void);
             [sub.topAnchor constraintEqualToAnchor:c.centerYAnchor constant:3],
         ]];
     } else {
+        // the reference's tile: the symbol in the top right corner, the name at the bottom left
+        sub.numberOfLines = 1;
         [cs addObjectsFromArray:@[
-            [chip.topAnchor constraintEqualToAnchor:c.topAnchor constant:16],
-            [chip.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:16],
-            [chip.widthAnchor constraintEqualToConstant:46],
-            [chip.heightAnchor constraintEqualToConstant:46],
-            [name.topAnchor constraintEqualToAnchor:chip.bottomAnchor constant:12],
+            [chip.topAnchor constraintEqualToAnchor:c.topAnchor constant:14],
+            [chip.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-14],
+            [chip.widthAnchor constraintEqualToConstant:40],
+            [chip.heightAnchor constraintEqualToConstant:40],
+            [name.topAnchor constraintGreaterThanOrEqualToAnchor:chip.bottomAnchor constant:18],
             [name.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:16],
             [name.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-12],
-            [sub.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:3],
+            [sub.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:2],
             [sub.leadingAnchor constraintEqualToAnchor:name.leadingAnchor],
             [sub.trailingAnchor constraintEqualToAnchor:name.trailingAnchor],
-            [sub.bottomAnchor constraintLessThanOrEqualToAnchor:c.bottomAnchor constant:-14],
+            [sub.bottomAnchor constraintEqualToAnchor:c.bottomAnchor constant:-14],
         ]];
     }
     [NSLayoutConstraint activateConstraints:cs];
@@ -1526,6 +1627,13 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void);
     return tile;
 }
 
+static NSString *CLDSectionSymbol(NSString *key) {
+    NSDictionary *m = @{ @"Оформление": @"paintpalette.fill", @"Профиль": @"person.crop.circle.fill", @"Лента и видео": @"play.rectangle.fill",
+                         @"Чаты": @"bubble.left.and.bubble.right.fill", @"Огонёк": @"flame.fill", @"Приватность": @"lock.fill",
+                         @"Мои бейджи": @"seal.fill", @"Смифно": @"face.smiling.inverse", @"Пожертвования": @"heart.fill",
+                         @"Настройки мода": @"gearshape.fill", @"Админ-панель": @"shield.lefthalf.filled", @"Разделы": @"square.grid.2x2.fill" };
+    return m[key] ?: @"circle.grid.2x2.fill";
+}
 // The tiles' keys: the sections' Russian names (a language switch keeps the saved order / sizes).
 static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     // 2.1.5 (owner: «самое главное — сверху, менее востребованное — снизу»). The merged small sections (Мой ник, Анимация

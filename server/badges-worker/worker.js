@@ -16,6 +16,7 @@
 //   the nick shows; (2.1.49) "fr": the frame worn ("catears", "catears2" from badges.json "frames", "rays" from supporter).
 //   GET  /rec.json      public: recommended accounts {uid: {by, byName, reason, at}}
 //   PUT  /rec/<uid>     admins only (WRITE_TOKENS): {byName, reason}; DELETE removes it
+//   /config.json        2.1.49: light remote config for the mod (GET public, PUT admins)
 //   /promo…, /grantlog… 2.1.48: promo codes and where each grant came from (promo.js)
 //   /verify…            2.1.40: account verification by a comment (verify.js); with it turned on, PUT /me needs its token
 // The mod validates privileged grants itself (only `_owner` may grant owner/developer/custom), so this
@@ -26,6 +27,7 @@ const KEY = "badges";
 const MAX_BYTES = 512 * 1024;
 const ME_BODY_MAX = 400 * 1024;        // one PUT /me (a base64 PNG of ≤128 KB fits)
 const ME_DOC_MAX = 8 * 1024 * 1024;    // me.json as a whole: past this, new entries are refused (the disk stays safe)
+const CONFIG_MAX = 64 * 1024;          // /config.json
 const BACKUPS = 20;                    // previous badges.json versions kept (bak:<n>)
 
 // 2.1.8: every write goes through one queue, so two writers never read the same document and lose each other's change.
@@ -297,6 +299,27 @@ export default {
     if (pathname === "/verify.json" || pathname.startsWith("/verify/")) {
       const r = await handleVerify(request, env, pathname, (req) => tokenOK(req, env));
       if (r) return r;
+    }
+    // 2.1.49 (owner 03.12: «мелкие обновления приходят без обновления приложения»): a light config the mod reads at
+    // launch (strings, switches, numbers; never code). GET public, cached 5 min; PUT admins only.
+    //   {"v": N, "flags": {name: bool|number|string}, "strings": {key: string | {ru, en, uk, be, kk}}}
+    if (pathname === "/config.json") {
+      if (request.method === "GET")
+        return new Response((await env.BADGES.get("config")) || '{"v":0,"flags":{},"strings":{}}', { headers: { ...JSON_HEADERS, "cache-control": "public, max-age=300" } });
+      if (request.method !== "PUT") return new Response("method not allowed", { status: 405 });
+      if (!tokenOK(request, env)) return json({ error: "bad token" }, 401);
+      const text = await request.text();
+      if (text.length > CONFIG_MAX) return json({ error: "too large" }, 413);
+      let c;
+      try { c = JSON.parse(text); } catch { return json({ error: "bad json" }, 400); }
+      const obj = (x) => x && typeof x === "object" && !Array.isArray(x);
+      if (!obj(c) || !Number.isInteger(c.v) || c.v < 0 || !obj(c.flags ?? {}) || !obj(c.strings ?? {})) return json({ error: "bad config" }, 400);
+      const flagOK = (x) => typeof x === "boolean" || (typeof x === "number" && Number.isFinite(x)) || (typeof x === "string" && x.length <= 500);
+      const strOK = (x) => typeof x === "string" ? x.length <= 2000 : obj(x) && Object.values(x).every((t) => typeof t === "string" && t.length <= 2000);
+      if (!Object.values(c.flags ?? {}).every(flagOK) || !Object.values(c.strings ?? {}).every(strOK)) return json({ error: "bad config" }, 400);
+      const out = JSON.stringify({ v: c.v, flags: c.flags ?? {}, strings: c.strings ?? {} });
+      await serialized(() => env.BADGES.put("config", out));
+      return json({ ok: true, v: c.v });
     }
     if (isPromoPath(pathname)) return handlePromo(request, env, pathname, (req) => tokenOK(req, env), serialized);
     if (pathname === "/me.json" && request.method === "GET")

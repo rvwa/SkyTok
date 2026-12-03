@@ -14,7 +14,7 @@ PUBLISH=1; FROM_STAGE=0
 [ "${1:-}" = "--no-publish" ] && PUBLISH=0
 [ "${1:-}" = "--from-stage" ] && FROM_STAGE=1
 VER="$(grep -i '^Version:' src/control | awk '{print $2}')"
-IPA_IN="${SKYTOK_TIKTOK_IPA:-$HOME/work/TikTok_v47.9.0.ipa}"
+IPA_IN="${SKYTOK_TIKTOK_IPA:-$HOME/work/TikTok_v48.0.0.ipa}"
 L="$ROOT/build/release-logs/$VER"; mkdir -p "$L"
 SSHK=(-i "$HOME/.ssh/skytok_server" -o BatchMode=yes -o ConnectTimeout=20)
 fail() { echo "FAIL: $1"; [ -f "$2" ] && tail -25 "$2"; exit 1; }
