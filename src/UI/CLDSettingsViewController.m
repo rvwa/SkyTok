@@ -1193,6 +1193,137 @@ static NSString *CLDMyAvatarURL(void) {
     }] forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
+// 2.1.52 (the reference's home page, photo 19): four switches used most, two to a row, right under the header. A tile is
+// filled with the accent while its function is on; a tap switches it, the (i) says what it does.
+- (UIView *)quickToggle:(NSString *)symbol title:(NSString *)title key:(NSString *)key info:(NSString *)info {
+    CLDTheme *t = CLDTheme.shared;
+    BOOL on = [CLDSettings.shared storedBoolForKey:key];
+    UIColor *acc = t.accentBright;
+    CGFloat lum = 0; [acc getWhite:&lum alpha:NULL];
+    UIColor *onInk = lum > 0.62 ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.whiteColor;
+    UIButton *tile = [UIButton buttonWithType:UIButtonTypeCustom];
+    tile.backgroundColor = on ? acc : [t.textPrimary colorWithAlphaComponent:0.07];
+    tile.layer.cornerRadius = 18;
+    tile.layer.cornerCurve = kCACornerCurveContinuous;
+    tile.accessibilityLabel = title;
+    tile.accessibilityValue = on ? CLDL(@"включено") : CLDL(@"выключено");
+    [tile.heightAnchor constraintEqualToConstant:52].active = YES;
+    UIImageView *ic = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol withConfiguration:
+                        [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold]]];
+    ic.tintColor = on ? onInk : acc;
+    ic.contentMode = UIViewContentModeCenter;
+    UILabel *l = [UILabel new];
+    l.text = title;
+    l.font = [t bodyFontOfSize:14 weight:UIFontWeightSemibold];
+    l.textColor = on ? onInk : t.textPrimary;
+    l.adjustsFontSizeToFitWidth = YES;
+    l.minimumScaleFactor = 0.75;
+    UIButton *i = [UIButton buttonWithType:UIButtonTypeSystem];
+    [i setImage:[UIImage systemImageNamed:@"info.circle.fill"] forState:UIControlStateNormal];
+    i.tintColor = on ? [onInk colorWithAlphaComponent:0.7] : t.textMuted;
+    i.accessibilityLabel = [NSString stringWithFormat:@"%@: %@", title, CLDL(@"Что это")];
+    [i addAction:[UIAction actionWithHandler:^(__unused UIAction *a) { [CLDInfoCard showWithIcon:nil tint:nil title:title body:info details:@[]]; }]
+       forControlEvents:UIControlEventTouchUpInside];
+    for (UIView *v in @[ic, l, i]) { v.translatesAutoresizingMaskIntoConstraints = NO; v.userInteractionEnabled = v == i; [tile addSubview:v]; }
+    [NSLayoutConstraint activateConstraints:@[
+        [ic.leadingAnchor constraintEqualToAnchor:tile.leadingAnchor constant:12], [ic.centerYAnchor constraintEqualToAnchor:tile.centerYAnchor],
+        [ic.widthAnchor constraintEqualToConstant:22],
+        [l.leadingAnchor constraintEqualToAnchor:ic.trailingAnchor constant:8], [l.centerYAnchor constraintEqualToAnchor:tile.centerYAnchor],
+        [i.trailingAnchor constraintEqualToAnchor:tile.trailingAnchor constant:-6], [i.centerYAnchor constraintEqualToAnchor:tile.centerYAnchor],
+        [i.widthAnchor constraintEqualToConstant:36], [i.heightAnchor constraintEqualToConstant:44],
+        [l.trailingAnchor constraintLessThanOrEqualToAnchor:i.leadingAnchor constant:-2],
+    ]];
+    __weak typeof(self) ws = self;
+    [tile addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+        [[UIImpactFeedbackGenerator new] impactOccurred];
+        [CLDSettings.shared setBool:![CLDSettings.shared storedBoolForKey:key] forKey:key];
+        [ws rebuild];
+    }] forControlEvents:UIControlEventTouchUpInside];
+    return tile;
+}
+// 2.1.52 (the reference's «Оформление» card, photo 19): the look at a glance — «Aa» in the menu's font with the accent
+// colours under it, a gear into the section, and the design system right on the card.
+- (UIView *)lookCard {
+    CLDTheme *t = CLDTheme.shared;
+    UIView *card = [UIView new];
+    card.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.07];
+    card.layer.cornerRadius = 24;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    UILabel *title = [UILabel new];
+    title.text = CLDL(@"Оформление");
+    title.font = [t displayFontOfSize:20 weight:UIFontWeightSemibold];
+    title.textColor = t.textPrimary;
+    UILabel *aa = [UILabel new];
+    aa.text = @"Aa";
+    aa.font = [t displayFontOfSize:22 weight:UIFontWeightBold];
+    aa.textColor = t.textPrimary;
+    UIStackView *dots = [UIStackView new];
+    dots.spacing = 3;
+    NSArray<UIColor *> *sw = [self accentSwatches];
+    for (NSUInteger k = 0; k < MIN((NSUInteger)4, sw.count); k++) {
+        UIView *d = [UIView new];
+        d.backgroundColor = sw[k];
+        d.layer.cornerRadius = 4;
+        [d.widthAnchor constraintEqualToConstant:8].active = YES;
+        [d.heightAnchor constraintEqualToConstant:8].active = YES;
+        [dots addArrangedSubview:d];
+    }
+    UIStackView *mark = [[UIStackView alloc] initWithArrangedSubviews:@[aa, dots]];
+    mark.axis = UILayoutConstraintAxisVertical;
+    mark.alignment = UIStackViewAlignmentCenter;
+    mark.spacing = 2;
+    UIButton *gear = [UIButton buttonWithType:UIButtonTypeSystem];
+    [gear setImage:[UIImage systemImageNamed:@"gearshape.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+    gear.tintColor = t.textPrimary;
+    gear.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.1];
+    gear.layer.cornerRadius = 22;
+    gear.accessibilityLabel = CLDL(@"Оформление");
+    [gear.widthAnchor constraintEqualToConstant:44].active = YES;
+    [gear.heightAnchor constraintEqualToConstant:44].active = YES;
+    __weak typeof(self) ws = self;
+    [gear addAction:[UIAction actionWithHandler:^(__unused UIAction *a) { [ws openSection:CLDL(@"Оформление") from:nil]; }] forControlEvents:UIControlEventTouchUpInside];
+    UIView *spacer = [UIView new];
+    [spacer setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    UIStackView *top = [[UIStackView alloc] initWithArrangedSubviews:@[title, spacer, mark, gear]];
+    top.alignment = UIStackViewAlignmentCenter;
+    top.spacing = 12;
+    CLDSegments *seg = [[CLDSegments alloc] initWithLabels:[self designNames] chosen:CLDTheme.shared.design];
+    seg.onPick = ^(NSInteger i) { dispatch_async(dispatch_get_main_queue(), ^{ [ws applyDesign:i]; }); };
+    [seg.heightAnchor constraintEqualToConstant:44].active = YES;
+    UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[top, seg]];
+    all.axis = UILayoutConstraintAxisVertical;
+    all.spacing = 14;
+    all.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:all];
+    [NSLayoutConstraint activateConstraints:@[
+        [all.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
+        [all.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18],
+        [all.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
+        [all.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-14],
+    ]];
+    return card;
+}
+- (UIView *)quickToggles {
+    UIView *(^pair)(UIView *, UIView *) = ^UIView *(UIView *a, UIView *b) {
+        UIStackView *r = [[UIStackView alloc] initWithArrangedSubviews:@[a, b]];
+        r.distribution = UIStackViewDistributionFillEqually;
+        r.spacing = 8;
+        return r;
+    };
+    UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[
+        pair([self quickToggle:@"eye.slash" title:CLDL(@"Призрак") key:@"feature.ghost"
+                         info:CLDL(@"Собеседник не видит, что ты прочитал сообщение, смотрел историю, заходил в профиль, печатаешь или в сети.")],
+             [self quickToggle:@"speedometer" title:CLDL(@"Быстрый режим") key:@"perf.mode"
+                         info:CLDL(@"Все функции остаются включёнными, тяжёлые эффекты становятся легче: размытие в движении короче и реже, Ambient смотрит на видео раз в секунду, конаты и невесомость идут на 60 кадрах, частиц вдвое меньше, ники переливаются плавно, но реже, у стеклянного таббара нет изгиба по краю.")]),
+        pair([self quickToggle:@"forward.end.fill" title:CLDL(@"Пропуск спонсоров") key:@"sponsor.skip"
+                         info:CLDL(@"рекламные вставки в видео пропускаются сами, по звуку")],
+             [self quickToggle:@"car.fill" title:CLDL(@"Укачивание") key:@"fun.motionCues"
+                         info:CLDL(@"точки по краям двигаются вместе с машиной, как на iPhone")]),
+    ]];
+    all.axis = UILayoutConstraintAxisVertical;
+    all.spacing = 8;
+    return all;
+}
 - (UIView *)brandHeader {
     CLDTheme *t = CLDTheme.shared;
     UIColor *acc = t.accentBright;
@@ -2856,6 +2987,10 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
 
     UIView *brand = self.page ? [self pageHeader] : [self brandHeader];
     if (brand) [self.stack addArrangedSubview:brand];
+    if (!self.page && !CLDFold(self.search.text ?: @"").length) {
+        [self.stack addArrangedSubview:[self quickToggles]];
+        [self.stack addArrangedSubview:[self lookCard]];
+    }
     UIView *mainSwitch = [self.page hasPrefix:@"fn:"] ? [self mainSwitchFor:self.page] : nil;
     if (mainSwitch) [self.stack addArrangedSubview:mainSwitch];
 
