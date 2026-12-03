@@ -1,5 +1,6 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 #import "CLDGlassPlate.h"
+#import "CLDTheme.h"
 #import <objc/message.h>
 
 @interface CLDGlassBackdrop : UIView
@@ -45,12 +46,16 @@
         _rim = [CAGradientLayer layer];
         _rim.startPoint = CGPointMake(0, 0);
         _rim.endPoint = CGPointMake(1, 1);
-        _rim.colors = @[(id)[UIColor colorWithWhite:1 alpha:0x8C / 255.0].CGColor, (id)[UIColor colorWithWhite:1 alpha:0x14 / 255.0].CGColor,
-                        (id)[UIColor colorWithWhite:1 alpha:0x50 / 255.0].CGColor];
+        // 2.1.55 (owner: «стекло со странными острыми рамками»): the rim was a bright 55 % white hairline, half of it cut by the
+        // clip, which read as a sharp frame. It is a soft 1 pt light now (at most 20 %), and on iOS 26+ (the system draws its
+        // own edge light on glass) there is none.
+        _rim.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.20].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.03].CGColor,
+                        (id)[UIColor colorWithWhite:1 alpha:0.10].CGColor];
         _rimMask = [CAShapeLayer layer];
         _rimMask.fillColor = UIColor.clearColor.CGColor;
         _rimMask.strokeColor = UIColor.blackColor.CGColor;
-        _rimMask.lineWidth = 0.8;
+        _rimMask.lineWidth = 2;   // half of it inside the clip: 1 pt seen
+        if (CLDTheme.hasNativeGlass) { _rimOff = YES; _rim.hidden = YES; }
         _rim.mask = _rimMask;
         [self.layer addSublayer:_rim];
         [self paintTint];

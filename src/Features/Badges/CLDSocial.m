@@ -402,8 +402,9 @@ __attribute__((constructor)) static void CLDSocialStart(void) {
     if (CLDModDisabled()) return;   // 2.1.1 version gate
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CLDSocialRefresh();
-        // Everyone's frames, badge words, colours: every 1.5 minutes while the app is open.
-        NSTimer *tick = [NSTimer scheduledTimerWithTimeInterval:90 repeats:YES block:^(__unused NSTimer *t) {
+        // Everyone's frames, badge words, colours: every 45 s while the app is open (2.1.55, owner: «данные о градиенте и
+        // т. д. на сервере обновляются быстрее»; an unchanged list is a few hundred bytes and is not parsed again).
+        NSTimer *tick = [NSTimer scheduledTimerWithTimeInterval:45 repeats:YES block:^(__unused NSTimer *t) {
             if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) CLDSocialRefresh();
         }];
         tick.tolerance = 15;

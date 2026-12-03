@@ -320,9 +320,10 @@ static void CLDDeleteStep(UICollectionView *cv, NSMutableSet *done, int idle) {
 // 2.1.47 (owner: «удаления репостов должно работать даже без захода во вкладку»): the manager was never made, because
 // +[AWEUserModel currentUser] is not in TikTok 47.9, so every run fell back to the list on screen. The uid now comes
 // from the registry (the logged-in account), and a new manager is made after an account switch.
+static id gRepostMgr;   // 2.1.55: dropped before each first page, so a run starts from TikTok's first fetch again
 static id CLDRepostManager(void) {
-    static id mgr;
     static NSString *mgrUID;
+    id mgr = gRepostMgr;
     NSString *uid = [CLDRegistry.shared currentUID];
     if (mgr && (!uid.length || [uid isEqualToString:mgrUID])) return mgr;
     Class c = NSClassFromString(@"TTKUserProfileUpvoteItemListDataManager");
@@ -332,6 +333,7 @@ static id CLDRepostManager(void) {
         return nil;
     }
     mgr = ((id (*)(id, SEL, id))objc_msgSend)([c alloc], init, uid);
+    gRepostMgr = mgr;
     mgrUID = uid;
     @try {
         [mgr setValue:@YES forKey:@"isCurrentUser"];
@@ -353,17 +355,34 @@ static id CLDAwemeOfItem(id item) {
 
 // One page from the manager: refresh (the first, or again once a page is through: the deleted ones are gone from it),
 // or the next page. `done` gets the videos the manager now holds, or nil when it never answered.
+// 2.1.55 (owner: «не работает удаление репостов, возьми механизм из эталона»; a report: «Репостов нет — deleted 0»): the
+// list stayed empty — the repost tab starts with -initFetchWithCompletion:, and -refreshWithCompletion: on a manager that
+// never fetched gave nothing. Like the reference (TikTok's own list call, page by page, then one take-back at a time with
+// a pause and a stop after three refusals): a fresh manager, its first fetch, then -loadMoreWithCompletion:. The videos
+// are read from every place the manager keeps them (its data source, its data controllers).
 static void CLDRepostLoad(BOOL more, void (^done)(NSArray *awemes)) {
+    if (!more) gRepostMgr = nil;
     id mgr = CLDRepostManager();
-    SEL sel = NSSelectorFromString(more ? @"loadMoreWithCompletion:" : @"refreshWithCompletion:");
+    SEL sel = NSSelectorFromString(more ? @"loadMoreWithCompletion:" : @"initFetchWithCompletion:");
+    if (!more && ![mgr respondsToSelector:sel]) sel = NSSelectorFromString(@"refreshWithCompletion:");
     if (![mgr respondsToSelector:sel]) { done(nil); return; }
     __block BOOL answered = NO;
     void (^finish)(void) = ^{
         if (answered) return;
         answered = YES;
         NSMutableArray *out = [NSMutableArray array];
+        NSMutableSet *seen = [NSMutableSet set];
+        void (^add)(id) = ^(id it) {
+            id a = CLDAwemeOfItem(it);
+            NSString *aid = a ? ([CLDKV(a, @"awemeId") description] ?: [CLDKV(a, @"awemeID") description]) : nil;
+            if (a && aid.length && ![seen containsObject:aid]) { [seen addObject:aid]; [out addObject:a]; }
+        };
         id src = CLDKV(mgr, @"dataSource");
-        if ([src isKindOfClass:NSArray.class]) for (id it in (NSArray *)src) { id a = CLDAwemeOfItem(it); if (a) [out addObject:a]; }
+        if ([src isKindOfClass:NSArray.class]) for (id it in (NSArray *)src) add(it);
+        id dcs = CLDKV(mgr, @"dataControllers");
+        if ([dcs isKindOfClass:NSSet.class] || [dcs isKindOfClass:NSArray.class]) for (id dc in dcs) add(dc);
+        id map = CLDKV(mgr, @"dataControllerMap");
+        if ([map isKindOfClass:NSDictionary.class]) for (id dc in [(NSDictionary *)map allValues]) add(dc);
         CLDLog(@"reposts: %@ gave %lu videos (%lu items)", more ? @"next page" : @"refresh", (unsigned long)out.count,
                (unsigned long)([src isKindOfClass:NSArray.class] ? [(NSArray *)src count] : 0));
         done(out);

@@ -210,9 +210,14 @@ static NSArray<NSString *> *CLDCrashFiles(void) {
     NSString *dir = CLDCrashDir();
     NSArray *names = dir ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] : nil;
     NSMutableArray *out = [NSMutableArray array];
-    for (NSString *n in names) if ([n hasPrefix:@"crash-"] && [n hasSuffix:@".txt"]) [out addObject:[dir stringByAppendingPathComponent:n]];
-    // crash-<unix time>-…: newest first
-    [out sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) { return [b.lastPathComponent compare:a.lastPathComponent options:NSNumericSearch]; }];
+    // 2.1.55: the freezes the watchdog caught (hang-<unix time>.txt, the main thread's stack) go into the report too
+    for (NSString *n in names) if (([n hasPrefix:@"crash-"] || [n hasPrefix:@"hang-"]) && [n hasSuffix:@".txt"]) [out addObject:[dir stringByAppendingPathComponent:n]];
+    // <kind>-<unix time>…: newest first
+    [out sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        NSString *x = [a.lastPathComponent substringFromIndex:[a.lastPathComponent rangeOfString:@"-"].location + 1];
+        NSString *y = [b.lastPathComponent substringFromIndex:[b.lastPathComponent rangeOfString:@"-"].location + 1];
+        return [y compare:x options:NSNumericSearch];
+    }];
     return out;
 }
 

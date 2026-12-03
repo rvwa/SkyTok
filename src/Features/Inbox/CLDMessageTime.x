@@ -222,6 +222,24 @@ static BOOL CLDSentByMe(id msg, UIView *cell, CGRect bubble) {
         CGRect f = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
         if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
         if (me.subviews.lastObject != l) [me bringSubviewToFront:l];
+        // 2.1.55 (owner: «при зажатии на своё сообщение на четверть секунды «прочитано» налезает на время»): while the row's
+        // parts are animating (the long-press lift, «Прочитано» appearing) the time steps aside and comes back after it.
+        BOOL moving = NO;
+        NSMutableArray<UIView *> *lv = [NSMutableArray arrayWithArray:me.subviews];
+        for (int d = 0; d < 3 && lv.count && !moving; d++) {
+            NSMutableArray *next = [NSMutableArray array];
+            for (UIView *v in lv) {
+                if (v == l) continue;
+                if (v.layer.animationKeys.count) { moving = YES; break; }
+                [next addObjectsFromArray:v.subviews];
+            }
+            lv = next;
+        }
+        if (moving) {
+            l.alpha = 0;
+            __weak UIView *wm = me;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [wm setNeedsLayout]; });
+        }
     } @catch (__unused NSException *e) {}
 }
 %end

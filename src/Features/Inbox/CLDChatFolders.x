@@ -8,6 +8,7 @@
 // A tap on the open folder (or holding any folder) gives its sheet: «Переименовать», «Состав папки», «Удалить папку»
 // (the chats stay where they are). «Состав папки» lists the chats TikTok has loaded, a switch each. A tap on one of
 // TikTok's filters closes the folder. Folders live in the mod's settings (chat.folders).
+#import "CLDFront.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -70,7 +71,7 @@ static NSArray<NSString *> *CLDChatKeys(id model) {
     if ([p isKindOfClass:NSString.class] && [p length]) [out addObject:p];
     for (id conv in @[CLDSafeKV(model, @"conversation") ?: NSNull.null, model ?: NSNull.null]) {
         if (conv == NSNull.null) continue;
-        for (NSString *k in @[@"conversationID", @"conversationId", @"identifier"]) {
+        for (NSString *k in @[@"conversationID", @"conversationId", @"conversationIdentifier", @"identifier", @"conversationShortID"]) {
             id c = CLDSafeKV(conv, k);
             if ([c isKindOfClass:NSString.class] && [c length]) { NSString *ck = [@"c:" stringByAppendingString:c]; if (![out containsObject:ck]) [out addObject:ck]; break; }
         }
@@ -121,15 +122,49 @@ static void CLDRefreshInbox(void) {
     [bar setNeedsLayout];
 }
 
+// 2.1.55 (owner: «люди не добавляются в папки, рекомендуемые аккаунты в папках наезжают друг на друга — возьми систему
+// папок из эталона полностью»). The reference hands TikTok's list only the folder's chats (its differ gets the narrowed
+// list), so only those rows are made; squeezing the other rows to nothing left their spacing and content overlapping
+// the rows below. Here the chats section answers with the folder's part of its list: -numberOfItems counts the folder's
+// chats and -modelAtIndex: maps a shown row to TikTok's own index. Everything TikTok does by index (the cell, its
+// size, a tap, the swipe actions) goes through those two.
+static __thread BOOL gRawIndex;
+static const void *kFolderMapKey = &kFolderMapKey;
 %group Folders
 %hook AWEIMInboxDMSectionController
+- (NSInteger)numberOfItems {
+    NSInteger n = %orig;
+    gDMSection = self;
+    if (!gOpenFolder) { objc_setAssociatedObject(self, kFolderMapKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return n; }
+    NSMutableArray<NSNumber *> *map = [NSMutableArray array];
+    @try {
+        gRawIndex = YES;
+        for (NSInteger i = 0; i < n; i++) {
+            id m = ((id (*)(id, SEL, NSInteger))objc_msgSend)(self, NSSelectorFromString(@"modelAtIndex:"), i);
+            NSArray<NSString *> *keys = CLDChatKeys(m);
+            CLDNoteChat(m, keys.firstObject);
+            if (!keys.count || CLDFolderHolds(gOpenFolder, keys)) [map addObject:@(i)];   // a row with no chat in it stays
+        }
+    } @catch (__unused NSException *e) { gRawIndex = NO; return n; }
+    gRawIndex = NO;
+    objc_setAssociatedObject(self, kFolderMapKey, map, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return (NSInteger)map.count;
+}
+- (id)modelAtIndex:(NSInteger)i {
+    if (gRawIndex || !gOpenFolder) return %orig;
+    NSArray<NSNumber *> *map = objc_getAssociatedObject(self, kFolderMapKey);
+    if (!map) return %orig;
+    if (i < 0 || i >= (NSInteger)map.count) return %orig;
+    return %orig(map[(NSUInteger)i].integerValue);
+}
 - (CGSize)sizeForItemAtIndex:(NSInteger)i model:(id)model collectionViewSize:(CGSize)size {
     CGSize r = %orig;
     @try {
         gDMSection = self;
         NSArray<NSString *> *keys = CLDChatKeys(model);
         CLDNoteChat(model, keys.firstObject);
-        if (gOpenFolder && !CLDFolderHolds(gOpenFolder, keys)) r.height = 0.01;   // not in the open folder
+        // only when the section could not be narrowed (no map): the old way, a row squeezed to nothing
+        if (gOpenFolder && !objc_getAssociatedObject(self, kFolderMapKey) && !CLDFolderHolds(gOpenFolder, keys)) r.height = 0.01;
     } @catch (__unused NSException *e) {}
     return r;
 }
@@ -451,8 +486,10 @@ static void CLDLayoutChips(UIView *bar) {
         [c setTitle:folders[i][@"name"] forState:UIControlStateNormal];
         c.accessibilityLabel = folders[i][@"name"];
         c.titleLabel.font = font;
-        CLDChipPaint look = on ? chosenLook : plainLook;
-        UIColor *fg = look.fg ?: (on ? acc : UIColor.labelColor), *bg = look.bg ?: (on ? [acc colorWithAlphaComponent:0.2] : [UIColor colorWithWhite:0.5 alpha:0.12]);
+        // 2.1.55 (owner: «папка часто цвета, как будто ты в ней находишься»): the plain look read from TikTok's chips could
+        // come from its chosen one. A folder is plain (neutral) unless it is the open one (the accent's tone).
+        (void)chosenLook; (void)plainLook;
+        UIColor *fg = on ? acc : UIColor.labelColor, *bg = on ? [acc colorWithAlphaComponent:0.2] : [UIColor colorWithWhite:0.5 alpha:0.12];
         [c setTitleColor:fg forState:UIControlStateNormal];
         c.backgroundColor = bg;
         c.layer.cornerRadius = radius > 0 ? radius : h / 2;
@@ -467,8 +504,8 @@ static void CLDLayoutChips(UIView *bar) {
         if (c.superview != cv) [cv addSubview:c];
         c.frame = CGRectMake(x, y, widths[i].doubleValue, h);
         x += widths[i].doubleValue + gap;
-        [cv bringSubviewToFront:c];
     }
+    CLDFrontAll(cv, chips);
     CGFloat had = [objc_getAssociatedObject(cv, kInsetKey) doubleValue];
     if (fabs(had - room) > 0.5) {
         UIEdgeInsets in = cv.contentInset;

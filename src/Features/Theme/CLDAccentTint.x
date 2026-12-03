@@ -1065,18 +1065,20 @@ static NSAttributedString *CLDTextToneAttributed(NSAttributedString *s) {
     return m ?: s;
 }
 
+// 2.1.55 (owner: «выбираешь цвет ника голубой, ставишь в угол — выбирается розовый»): a pure cyan nickname fell into
+// TikTok's cyan band and was repainted. Text coloured by the mod's own code keeps its colour.
 %hook UILabel
 - (void)setTextColor:(UIColor *)color {
-    %orig(CLDTextToneAny(color));
+    %orig(CLDFromMod(__builtin_return_address(0)) ? color : CLDTextToneAny(color));
 }
 - (void)setAttributedText:(NSAttributedString *)text {
-    %orig(CLDTextToneAttributed(text));
+    %orig(CLDFromMod(__builtin_return_address(0)) ? text : CLDTextToneAttributed(text));
 }
 %end
 
 %hook UIButton
 - (void)setTitleColor:(UIColor *)color forState:(UIControlState)state {
-    %orig(CLDTextToneAny(color), state);
+    %orig(CLDFromMod(__builtin_return_address(0)) ? color : CLDTextToneAny(color), state);
 }
 %end
 

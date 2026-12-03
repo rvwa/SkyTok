@@ -56,8 +56,37 @@ static BOOL CLDRouteTo(NSString *route) {
     return YES;
 }
 
+// 2.1.55 (owner: «ссылки TikTok, которые открываются в SkyTok»: https://vm.tiktok.com/ZN8x8oqgC/ from Telegram): a short
+// link names no video; its redirect does. The address is followed (TikTok's own servers answer with the page of the video,
+// /@user/video/<id> or /v/<id>.html), and the video opens through TikTok's router; without an answer in 6 s the short
+// link goes on as before (TikTok's own handling of a universal link).
+static BOOL CLDIsShortLink(NSURL *web) {
+    NSString *h = web.host.lowercaseString ?: @"";
+    return [h isEqualToString:@"vm.tiktok.com"] || [h isEqualToString:@"vt.tiktok.com"] || [web.path hasPrefix:@"/t/"];
+}
+static void CLDOpenWebNow(NSURL *web);
 static void CLDOpenWeb(NSURL *web) {
     if (CLDRouteTo(CLDAwemeRoute(web))) return;
+    if (!CLDIsShortLink(web)) { CLDOpenWebNow(web); return; }
+    NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    cfg.timeoutIntervalForRequest = 6;
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:web];
+    req.HTTPMethod = @"HEAD";
+    __block BOOL done = NO;
+    void (^finish)(NSURL *) = ^(NSURL *final) {
+        if (done) return;
+        done = YES;
+        NSString *route = final ? CLDAwemeRoute(final) : nil;
+        CLDLog(@"safari link: short %@ → %@", web.absoluteString, final.absoluteString ?: @"(no answer)");
+        if (!CLDRouteTo(route)) CLDOpenWebNow(web);
+    };
+    [[[NSURLSession sessionWithConfiguration:cfg] dataTaskWithRequest:req completionHandler:^(__unused NSData *d, NSURLResponse *r, __unused NSError *e) {
+        NSURL *final = r.URL;
+        dispatch_async(dispatch_get_main_queue(), ^{ finish(final); });
+    }] resume];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ finish(nil); });
+}
+static void CLDOpenWebNow(NSURL *web) {
     UIApplication *app = UIApplication.sharedApplication;
     NSUserActivity *a = [[NSUserActivity alloc] initWithActivityType:NSUserActivityTypeBrowsingWeb];
     a.webpageURL = web;

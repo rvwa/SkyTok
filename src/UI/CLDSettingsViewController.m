@@ -3219,6 +3219,9 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         __weak CLDRowView *wa = admin;
         admin.onTap = ^{ [ws toggleDisclosure:wa key:@"admin" rows:adminRows]; };
         [self addSection:CLDL(@"Мои бейджи") rows:@[admin]];
+        // 2.1.55 (owner: «верни меню админ-панели, где по юзеру выдавать можно, и сделай отдельным разделом, как раньше»):
+        // the tile is back; it opens the people list (search, filters, a person's page with badges, frames and rights).
+        [self addSection:(isOwner ? CLDL(@"Админ-панель") : CLDL(@"Админ-панель · developer")) rows:adminRows.count ? adminRows : @[admin]];
     }
 
     // Ник (0.45, owner: «у всех людей по умолчанию обычные цвета ника, можно выбрать свой
@@ -4090,12 +4093,14 @@ static NSString *CLDFold(NSString *s) {
     [a configureWithDefaultBackground];
     BOOL light = t.nothingLight;
     a.backgroundEffect = [UIBlurEffect effectWithStyle:light ? UIBlurEffectStyleSystemChromeMaterialLight : UIBlurEffectStyleSystemChromeMaterialDark];
-    a.backgroundColor = [t.bg colorWithAlphaComponent:t.design == CLDDesignGlass ? 0.25 : 0.55];
+    a.backgroundColor = [t.bg colorWithAlphaComponent:t.design == CLDDesignGlass ? 0.45 : 0.85];
     bar.tintColor = t.design == CLDDesignNothing ? t.textPrimary : t.accentBright;
     self.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
     a.shadowColor = UIColor.clearColor;
     a.titleTextAttributes = titleAttrs;
-    bar.standardAppearance = self.page ? a : top;   // 2.1.48: no band behind the floating search on the home screen
+    // 2.1.55 (owner: «добавь подложку под надпись «Настройки мода», чтобы не перекрывали её настройки»): the home screen gets
+    // the same soft underlay as the pages once its content scrolls under the title (at the very top it stays see-through)
+    bar.standardAppearance = a;
     bar.scrollEdgeAppearance = top;
     bar.compactAppearance = a;
     bar.compactScrollEdgeAppearance = top;
@@ -4347,11 +4352,21 @@ static NSString *CLDFold(NSString *s) {
     NSString *nick = [CLDRegistry.shared currentUsername] ?: @"skytok";
     CLDNickGradEditor *ed = [[CLDNickGradEditor alloc] initWithNick:nick gradient:g ?: @{}];
     __weak typeof(self) ws = self;
+    __weak CLDRowView *whead = head;
     ed.onSave = ^(NSDictionary *gradient) {
+        // 2.1.55 (owner: «зависает после «сетевое подключение потеряно» при установке градиента»): a failed send no longer
+        // opens a window and rebuilds the page; the row says it, and the next sync sends it again (the server's copy is
+        // compared at every sync, CLDSocial).
         [CLDRegistry.shared setMyOwnGradient:gradient];
-        if (gradient) [CLDRegistry.shared setNickGradientOn:YES];
-        CLDSocialPublishMe(@{@"ng": gradient ?: (id)NSNull.null}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+        if (gradient && !CLDRegistry.shared.nickGradientOn) [CLDRegistry.shared setNickGradientOn:YES];
         [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
+        whead.subtitleOverride = CLDL(@"отправляю…");
+        CLDSocialPublishMe(@{@"ng": gradient ?: (id)NSNull.null}, ^(BOOL ok, NSString *msg) {
+            if (!ok && CLDSocialNeedsVerify()) { [ws socialDone:ok msg:msg]; return; }
+            [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeWarning];
+            whead.subtitleOverride = ok ? CLDL(@"сохранено, видят все") : CLDL(@"нет сети: отправлю, когда появится");
+            if (!ok) CLDSocialSyncSoon();
+        });
     };
     if (open) head.below = [[CLDFnBody alloc] initWithRows:@[(CLDRowView *)ed]];
     __weak CLDRowView *wh = head;

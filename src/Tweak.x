@@ -91,7 +91,7 @@ BOOL CLDModDisabled(void);
             @"pip.keep"           : @YES,
             @"emoji.font"         : @"",
             @"feature.feedTopTabs" : @NO,
-            @"comments.repost"    : @NO,
+            @"comments.repost"    : @YES,   // 2.1.55 (owner): on for everyone, like the reference
             @"links.clipboard"    : @YES,
             @"offline.count"      : @0,
             @"comments.expandAll" : @NO,

@@ -215,14 +215,7 @@ async function putMe(request, env, uid) {
       const sp = Number(g?.s ?? 0);
       if (!c || c.length < 2 || c.length > 3 || !c.every((x) => /^#[0-9A-Fa-f]{6}$/.test(String(x))) || !Number.isFinite(sp) || sp < 0 || sp > 20)
         return json({ error: "bad ng" }, 400);
-      const doc = await readDoc(env, KEY);
-      const held = doc[uid] || {};
-      const badges = Array.isArray(held.badges) ? held.badges : [];
-      const owner = String(doc._owner || "");
-      const may = badges.some((b) => ["supporter", "developer", "owner", "nickgrad"].includes(b)) ||
-        (Array.isArray(held.perms) && held.perms.includes("nickgrad")) ||
-        badges.some((b) => /^c\d+$/.test(b) && held.grants?.[b]?.by === owner) || (owner && uid === owner);
-      if (!may) return json({ error: "no right" }, 403);
+      if (!mayNickGrad(await readDoc(env, KEY), uid)) return json({ error: "no right" }, 403);
       entry.ng = { c: c.map((x) => String(x).toUpperCase()), s: Math.round(sp * 10) / 10 };
     }
   }
@@ -284,7 +277,38 @@ async function putMe(request, env, uid) {
   }
   me[uid] = entry;
   await env.BADGES.put("me", JSON.stringify(me));
+  meOut.at = 0;
   return json({ ok: true, entry });
+}
+
+// Who may wear an own nick gradient ("ng"): supporter / developer / owner, the hidden right "nickgrad" (a badge or perms),
+// a custom badge the owner gave, or the owner's own account.
+function mayNickGrad(doc, uid) {
+  const held = doc[uid] || {};
+  const badges = Array.isArray(held.badges) ? held.badges : [];
+  const owner = String(doc._owner || "");
+  return badges.some((b) => ["supporter", "developer", "owner", "nickgrad"].includes(b)) ||
+    (Array.isArray(held.perms) && held.perms.includes("nickgrad")) ||
+    badges.some((b) => /^c\d+$/.test(b) && held.grants?.[b]?.by === owner) || (!!owner && uid === owner);
+}
+// 2.1.55 (owner 03.12: «градиент проверялся на достоверность»): me.json goes out without the "ng" of anyone who lost the
+// right since (a badge taken away), so it stops showing at once, not only at their next write. Rebuilt at most every 10 s.
+let meOut = { at: 0, text: "" };
+async function meForReaders(env) {
+  if (Date.now() - meOut.at < 10_000) return meOut.text;
+  const raw = (await env.BADGES.get("me")) || "{}";
+  let text = raw;
+  if (raw.includes('"ng"')) {
+    try {
+      const me = JSON.parse(raw);
+      const doc = await readDoc(env, KEY);
+      let cut = false;
+      for (const [uid, e] of Object.entries(me)) if (e && e.ng && !mayNickGrad(doc, uid)) { me[uid] = { ...e }; delete me[uid].ng; cut = true; }
+      if (cut) text = JSON.stringify(me);
+    } catch { text = raw; }
+  }
+  meOut = { at: Date.now(), text };
+  return text;
 }
 
 async function rec(request, env, uid) {
@@ -344,7 +368,7 @@ export default {
     }
     if (isPromoPath(pathname)) return handlePromo(request, env, pathname, (req) => tokenOK(req, env), serialized);
     if (pathname === "/me.json" && request.method === "GET")
-      return new Response((await env.BADGES.get("me")) || "{}", { headers: JSON_HEADERS });
+      return new Response(await meForReaders(env), { headers: JSON_HEADERS });
     if (pathname === "/rec.json" && request.method === "GET")
       return new Response((await env.BADGES.get("rec")) || "{}", { headers: JSON_HEADERS });
     const meM = pathname.match(/^\/me\/(\d{1,30})$/);
@@ -408,6 +432,7 @@ export default {
         await env.BADGES.put("bak:next", String(n + 1));
         const next = JSON.stringify(doc);
         await env.BADGES.put(KEY, next);
+        meOut.at = 0;   // a badge taken away hides its gradient at once
         return json({ ok: true, etag: await sha256(next) });
       });
     }

@@ -321,11 +321,12 @@ static void CLDStyleTopTabs(UIView *host) {
         glass.frame = cap;
         glass.layer.cornerRadius = h / 2;
         capsule.backgroundColor = UIColor.clearColor.CGColor;
-        capsule.borderWidth = 0.8;
-        capsule.borderColor = [UIColor colorWithWhite:1 alpha:0.28].CGColor;
-        pill.backgroundColor = [UIColor colorWithWhite:1 alpha:0.2].CGColor;
-        pill.borderWidth = 0.8;
-        pill.borderColor = [UIColor colorWithWhite:1 alpha:0.55].CGColor;
+        // 2.1.55 (owner: «стекло со странными острыми рамками»): no hard outline on the glass, only a faint light edge
+        capsule.borderWidth = 0.5;
+        capsule.borderColor = [UIColor colorWithWhite:1 alpha:0.12].CGColor;
+        pill.backgroundColor = [UIColor colorWithWhite:1 alpha:0.18].CGColor;
+        pill.borderWidth = 0;
+        pill.borderColor = UIColor.clearColor.CGColor;
         [draw.layer insertSublayer:capsule above:glass.layer];
         [draw.layer insertSublayer:pill above:capsule];
     } else {

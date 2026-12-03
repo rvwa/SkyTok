@@ -158,6 +158,11 @@ static NSString *CLDHangDir(void) {
     NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
     return [caches stringByAppendingPathComponent:@"skytok-crashes"];
 }
+static void CLDTrimHangFiles(void) {   // the newest 5 stay
+    NSArray *names = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:CLDHangDir() error:nil] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH 'hang-'"]];
+    names = [names sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) { return [b compare:a options:NSNumericSearch]; }];
+    for (NSUInteger i = 5; i < names.count; i++) [NSFileManager.defaultManager removeItemAtPath:[CLDHangDir() stringByAppendingPathComponent:names[i]] error:nil];
+}
 static NSString *CLDSampleMain(void) {
 #if defined(__arm64__)
     if (!gMainThread) return nil;
@@ -232,6 +237,8 @@ static void CLDWatchdog(void) {
                     double took = CACurrentMediaTime() - since;
                     __block NSString *file = nil, *text = nil;
                     dispatch_sync(q, ^{ file = hangFile; text = [stacks copy]; hangFile = nil; stacks = nil; samples = 0; });
+                    CLDLog(@"reports: main thread blocked %.1f s on %@%@", took, CLDTopScreen(), file ? @" (stack kept)" : @"");
+                    if (!CLDAutoReportsOn()) { CLDTrimHangFiles(); return; }   // kept on the phone for the report
                     if (file) [NSFileManager.defaultManager removeItemAtPath:file error:nil];
                     if (took > 2.5 || CACurrentMediaTime() - lastReport > 300) {
                         lastReport = CACurrentMediaTime();
@@ -264,9 +271,11 @@ __attribute__((constructor)) static void CLDAutoReportInit(void) {
     if (CLDModDisabled()) return;
     if (NSThread.isMainThread) gMainThread = mach_thread_self();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        // 2.1.55 (owner: «найди точную причину зависаний»): the watchdog runs always and keeps the frozen stacks on the
+        // phone (they go into «Отчёт для разработчика»); only sending waits for the user's yes.
+        CLDWatchdog();
         if (!CLDAutoReportsOn()) return;
         CLDSendOldCrashes();
-        CLDWatchdog();
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil
                                                          queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
             static double last;

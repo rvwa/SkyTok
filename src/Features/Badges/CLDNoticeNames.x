@@ -371,18 +371,24 @@ static id CLDFlagOverride(NSString *key) {
                 return @1;
             }
         }
-        if (![key isKindOfClass:NSString.class] || ![CLDSettings.shared boolForKey:@"comments.repost"]) return v;
-        static int logged;
-        if ([key isEqualToString:@"tt_comment_repost"]) {
-            if ([v respondsToSelector:@selector(integerValue)] && [v integerValue] == 1) return v;
-            if (logged++ < 6) CLDLog(@"repost ab: tt_comment_repost asked (TikTok: %@) → 1", v);
-            return @1;
+        // 2.1.55 (owner: «через A/B-флаги принудительно вруби цветную вспышку»; the reference's value): TikTok's selfie fill
+        // light with its colour and brightness choice.
+        if ([key isEqualToString:@"studio_selfie_fill_light_config"]) {
+            id on = [CLDSettings.shared objectForKey:@"camera.colorFlash"];
+            if (!on || [on boolValue])
+                return @"{\"support_selfie_light_adjust\":true,\"selfie_fill_light_persist_memory\":true,\"selfie_fill_light_tab_memory\":true,"
+                       @"\"selfie_fill_light_shutter_ring_shadow_order_fix\":true,\"lazy_load_flash_front_scene\":true,\"auto_adjust_full_brightness\":true}";
         }
-        if ([key isEqualToString:@"repost_support_reply"] && [v respondsToSelector:@selector(integerValue)] && [v integerValue] == 1) {
-            id inter = [self getExperimentValueForKey:@"tt_comment_repost_interaction" withExposure:NO];
-            if ([inter respondsToSelector:@selector(integerValue)] && [inter integerValue] == 1) return v;   // TikTok's own path is on
-            if (logged++ < 6) CLDLog(@"repost ab: repost_support_reply asked (TikTok: 1, interaction %@) → 0", inter);
-            return @0;
+        // 2.1.55 (owner: «принудительно вруби функции репостов комментов, отправку комментов, как в эталоне»): the three
+        // keys the reference answers — the repost entry under the older and the newer flag, and a voice comment's repost.
+        // On unless switched off (comments.repost).
+        id cr = [CLDSettings.shared objectForKey:@"comments.repost"];
+        if (![key isKindOfClass:NSString.class] || (cr && ![cr boolValue])) return v;
+        static int logged;
+        if ([key isEqualToString:@"tt_comment_repost"] || [key isEqualToString:@"tt_comment_repost_interaction"] || [key isEqualToString:@"tt_audio_comment_repost"]) {
+            if ([v respondsToSelector:@selector(integerValue)] && [v integerValue] == 1) return v;
+            if (logged++ < 6) CLDLog(@"repost ab: %@ asked (TikTok: %@) → 1", key, v);
+            return @1;
         }
     } @catch (__unused NSException *e) {}
     return v;

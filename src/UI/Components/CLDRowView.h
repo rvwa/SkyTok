@@ -22,6 +22,7 @@ typedef NS_ENUM(NSInteger, CLDRowTrailing) {
 @property (nonatomic, copy)   void (^onTap)(void);
 @property (nonatomic, copy)   NSString *detail;       // long-press description (else the subtitle)
 @property (nonatomic, readonly) NSString *titleText, *subtitleText;
+@property (nonatomic, copy) NSString *subtitleOverride;   // 2.1.55: a status line in place of the subtitle (fades in)
 @property (nonatomic, readonly) NSString *symbolName;   // 2.1.4: for pinned tiles
 @property (nonatomic, readonly) CLDRowTrailing trailingKind;
 // 0.70 (owner: «вместо описания — i: когда выключено, обычное описание, когда включено, оно плавно

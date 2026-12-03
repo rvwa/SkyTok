@@ -416,6 +416,14 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     _expanded = e;
     _disc.transform = e ? CGAffineTransformMakeRotation(M_PI) : CGAffineTransformIdentity;
 }
+- (void)setSubtitleOverride:(NSString *)text {
+    _subtitleOverride = [text copy];
+    if (!_subtitle) return;
+    if (!_subtitle.superview && text.length) [self addSubview:_subtitle];
+    [UIView transitionWithView:_subtitle duration:0.2 options:UIViewAnimationOptionTransitionCrossDissolve
+                    animations:^{ self->_subtitle.text = text; } completion:nil];
+    [self setNeedsLayout];
+}
 - (void)setBelow:(UIView *)below {
     [_below removeFromSuperview];
     _below = below;

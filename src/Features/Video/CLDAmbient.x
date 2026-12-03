@@ -409,6 +409,25 @@ static BOOL CLDDrawnFilled(UIView *pv) {
     }
     return pv.contentMode == UIViewContentModeScaleAspectFill;
 }
+// 2.1.55 (owner: «всё так же меняет масштаб, перекрывает видео», dump: TTKFeedPlayerContainerView 357×699 while its
+// TTMetalView draws 393 wide): the picture is drawn by a view that may be bigger than the player container (TikTok's zoom,
+// the comments' shrink coming back). The band is measured on the view that actually draws the frames.
+static CGRect CLDDrawingRect(UIView *pv) {
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:pv];
+    for (int n = 0; q.count && n < 60; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        NSString *cn = NSStringFromClass(v.class);
+        if (v != pv && !v.hidden && ([cn containsString:@"MetalView"] || [cn isEqualToString:@"MTKView"] || [v.layer isKindOfClass:AVPlayerLayer.class] || [cn containsString:@"RenderView"]))
+            return [v convertRect:v.bounds toView:pv];
+        [q addObjectsFromArray:v.subviews];
+    }
+    return pv.bounds;
+}
+// Something on the way from the player to the page is animating (the comments closing, a page sliding): no glow now.
+static BOOL CLDPlayerAnimating(UIView *pv, UIView *host) {
+    for (UIView *v = pv; v && v != host.superview; v = v.superview) if (v.layer.animationKeys.count) return YES;
+    return NO;
+}
 static BOOL gSampling;
 static void CLDAmbientTick(void) {
     BOOL active = CLDAmbientOn() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
@@ -416,7 +435,7 @@ static void CLDAmbientTick(void) {
     id e = active ? CLDRestingEngine(&pv, &host) : nil;
     for (UIView *h in gHosts.allObjects) if (h != host) CLDAmbientOff(h);
     if (!e || CLDInMotion(host) || gSampling) return;
-    if (CLDCommentsOpen(host.window)) { CLDAmbientOff(host); return; }
+    if (CLDCommentsOpen(host.window) || CLDPlayerAnimating(pv, host)) { CLDAmbientOff(host); return; }
     BOOL zoomed = CLDZoomed(pv, host);
     // 2.1.8: a FILLED video (-[TTVideoEngine scaleMode] 2, cropped by TikTok) has no bars and gets no glow — except while it
     // is zoomed by hand, when the glow stays round what is shown
@@ -430,9 +449,9 @@ static void CLDAmbientTick(void) {
         if (w > 8 && h > 8) vs = CGSizeMake(w, h);
     }
     if (vs.width < 8 || vs.height < 8) { if (pbuf) CVPixelBufferRelease(pbuf); CLDAmbientOff(host); return; }
-    CGRect pbnd = pv.bounds;
+    CGRect pbnd = CLDDrawingRect(pv);
     CGFloat k = MIN(pbnd.size.width / vs.width, pbnd.size.height / vs.height);
-    CGRect fit = CGRectMake((pbnd.size.width - vs.width * k) / 2, (pbnd.size.height - vs.height * k) / 2, vs.width * k, vs.height * k);
+    CGRect fit = CGRectMake(pbnd.origin.x + (pbnd.size.width - vs.width * k) / 2, pbnd.origin.y + (pbnd.size.height - vs.height * k) / 2, vs.width * k, vs.height * k);
     __weak UIView *wpv = pv, *whost = host;
     __weak id we = e;
     void (^apply)(UIImage *) = ^(UIImage *img) {

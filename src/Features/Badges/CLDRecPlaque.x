@@ -357,6 +357,19 @@ static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
 @end
 
 static const void *kCapsulesKey = &kCapsulesKey;
+// 2.1.55 (owner: «в профиле всё так же выходит за капсулу «Рекомендовано» и т. д., а должно обрезаться, как когда листаешь
+// иконки приложения»): the rounded card that holds the row clips what it holds, so a chip that does not fit is cut at the
+// card's edge (and the row scrolls under it) instead of lying over the page.
+static void CLDClipToCapsule(UIView *v) {
+    CGFloat sw = v.window ? v.window.bounds.size.width : UIScreen.mainScreen.bounds.size.width;
+    int d = 0;
+    for (UIView *u = v; u && d < 7; u = u.superview, d++) {
+        if (u.layer.cornerRadius >= 12 && u.bounds.size.width < sw - 4 && u.bounds.size.width > sw * 0.6) {
+            if (!u.clipsToBounds) u.clipsToBounds = YES;
+            return;
+        }
+    }
+}
 
 static UIView *CLDFindLabel(UIView *root, BOOL (^match)(NSString *), int depth) {
     NSMutableArray<UIView *> *level = [NSMutableArray arrayWithObject:root];
@@ -996,6 +1009,7 @@ static void CLDLayoutCapsules(UIView *header) {
             CGFloat cx = 16 - room;
             for (CLDProfileCapsule *c in placed) { c.frame = CGRectMake(cx, y, c.bounds.size.width, h); cx += c.bounds.size.width + gap; }
             CLDFrontAll(adv, placed);
+            CLDClipToCapsule(adv);
             return;
         }
     }
@@ -1012,6 +1026,7 @@ static void CLDLayoutCapsules(UIView *header) {
             bx += w + 8;
         }
         CLDFrontAll(bioRow, caps);
+        CLDClipToCapsule(bioRow);
         return;
     }
     // a) the own profile's pill row («TikTok Studio» …)

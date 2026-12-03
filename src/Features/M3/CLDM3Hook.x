@@ -464,7 +464,9 @@ static id CLDBarMesh(CGSize s);
         _meshSize = b.size;
     }
     // 2.1.40 «Режим производительности»: no bent rim (a live mirror of the page bent on a mesh, every frame)
-    _band.hidden = CLDPerfMode();
+    // 2.1.55 (owner: «стекло просто со странными острыми рамками»): on iOS 26+ the system glass bends its own edge; our
+    // ring of the bent page on top of it read as a second, hard frame. It is drawn only where the system glass is not.
+    _band.hidden = CLDPerfMode() || CLDTheme.hasNativeGlass;
     if (_band.hidden) { [_portal removeFromSuperview]; _portal = nil; _src = nil; [CATransaction commit]; return; }
     if (page && page.window && ![self isDescendantOfView:page]) {
         if (_src != page) {
@@ -539,6 +541,8 @@ static id CLDBarMesh(CGSize s);
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
+    // 2.1.55: the system glass (iOS 26+) lights its own edge; the extra bright hairline made the frame look sharp
+    _rim.hidden = CLDTheme.hasNativeGlass;
     CGRect b = self.bounds;
     if (CGSizeEqualToSize(b.size, _size)) return;
     _size = b.size;
