@@ -46,7 +46,8 @@ static void CLDApplyTo(UIView *v) {
     gApplying = YES;
     CGAffineTransform t = CLDTheirT(v);
     v.transform = gOn ? CGAffineTransformTranslate(t, gOffset.x, gOffset.y) : t;
-    v.alpha = CLDTheirA(v) * (gOn ? gDim : 1);
+    // 2.1.54: the alpha is TikTok's own again (no dimming); written back only where it was changed before
+    if (objc_getAssociatedObject(v, kWantAKey) && fabs(v.alpha - CLDTheirA(v)) > 0.001) v.alpha = CLDTheirA(v);
     gApplying = NO;
 }
 static void CLDApplyAll(NSTimeInterval duration) {
@@ -104,7 +105,10 @@ void CLDBurnInTouched(void) {
     gOffset = CGPointMake(round(kStep * u.x * px) / px, round(kStep * u.y * px) / px);
     CLDApplyAll(2.5);
 }
+// 2.1.54 (owner: «при листании интерфейс иногда становится прозрачным, как будто не долистнул видео»): the dimming after
+// 4 s without a touch missed the feed's own swipes, so the feed's buttons and words stayed at 72 %. No dimming any more.
 - (void)idleCheck {
+    if (YES) return;
     if (gDim < 1 || CACurrentMediaTime() - gLastTouch < kIdle) return;
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     gDim = kDim;
@@ -123,7 +127,7 @@ void CLDBurnInTouched(void) {
 - (void)setAlpha:(CGFloat)a {
     if (gApplying) { %orig; return; }
     objc_setAssociatedObject(self, kWantAKey, @(a), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    %orig(a * (gOn ? gDim : 1));
+    %orig(a);
 }
 %end
 %hook TTKTabBar
@@ -136,7 +140,7 @@ void CLDBurnInTouched(void) {
 - (void)setAlpha:(CGFloat)a {
     if (gApplying) { %orig; return; }
     objc_setAssociatedObject(self, kWantAKey, @(a), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    %orig(a * (gOn ? gDim : 1));
+    %orig(a);
 }
 %end
 

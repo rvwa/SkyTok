@@ -327,7 +327,11 @@ const server = http.createServer(async (req, res) => {
       const authed = !!(req.headers.authorization || req.headers["x-skytok-device"]);
       if (authed && peek("authfail", ip) < 1) { audit({ ip, m: req.method, p, s: 429, why: "authfail" }); return tooMany(res, 600); }
     }
-    if (p === "/logs" && req.method === "POST") { await takeLog(req, res); return; }
+    if (p === "/logs" && req.method === "POST") {   // 2.1.54: each report in the audit log too (does it arrive?)
+      await takeLog(req, res);
+      audit({ ip, m: "POST", p, s: res.statusCode, ua: String(req.headers["user-agent"] || "").slice(0, 80) });
+      return;
+    }
     if ((req.method === "GET" || req.method === "HEAD") && (PATCHER_LINKS.has(p) || p === "/patcher.json")) {
       await sendPatcherLink(req, res, p);
       return;

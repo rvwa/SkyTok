@@ -266,6 +266,8 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
                selected:(NSInteger)selected onPick:(void (^)(NSInteger))onPick;
 @end
 
+BOOL (^CLDSheetInlineOptions)(UIViewController *, NSString *, NSArray<NSString *> *, NSArray<UIColor *> *, NSArray<UIImage *> *, NSInteger, void (^)(NSInteger));
+
 @implementation CLDSheet {
     NSString *_titleText, *_subtitleText;
     UIView *_dim;
@@ -667,6 +669,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
 + (void)showOptionsFrom:(UIViewController *)host title:(NSString *)title options:(NSArray<NSString *> *)options
                swatches:(NSArray<UIColor *> *)swatches images:(NSArray<UIImage *> *)images
                selected:(NSInteger)selected onPick:(void (^)(NSInteger))onPick {
+    if (CLDSheetInlineOptions && CLDSheetInlineOptions(host, title, options, swatches, images, selected, onPick)) return;
     void (^pick)(NSInteger) = [onPick copy];
     CLDSheet *sheet = [self sheetWithTitle:title subtitle:nil fill:^(CLDSheet *s, UIStackView *body) {
         CLDTheme *t = CLDTheme.shared;

@@ -53,6 +53,11 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
 + (NSArray<NSString *> *)orderedKeys:(NSArray<NSString *> *)keys {
     NSArray *saved = [CLDSettings.shared objectForKey:kOrderKey];
     if (![saved isKindOfClass:NSArray.class]) return keys;
+    if ([saved containsObject:@"Смифно"]) {   // 2.1.54: the section was renamed «Смифняфки»
+        NSMutableArray *m = [saved mutableCopy];
+        m[[m indexOfObject:@"Смифно"]] = @"Смифняфки";
+        saved = m;
+    }
     return [keys sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSString *a, NSString *b) {
         NSUInteger ia = [saved indexOfObject:a], ib = [saved indexOfObject:b];
         if (ia == NSNotFound && ib == NSNotFound) return [@([keys indexOfObject:a]) compare:@([keys indexOfObject:b])];

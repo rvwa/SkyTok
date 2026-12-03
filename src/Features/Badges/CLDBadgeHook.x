@@ -25,6 +25,7 @@
 // not fit collapses into a "+N" chip. Gated by feature.badges. Styles come from CLDRegistry.
 //
 // VERIFY ON DEVICE: the feed date shift assumes the date label sits on the name's line.
+#import "CLDFront.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -306,6 +307,7 @@ static void CLDNickGlow(UIView *label, CLDUserStyle *style) {
 }
 
 void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops);
+void CLDNickSheenSpeed(UIView *label, BOOL want, NSArray<NSNumber *> *stops, double secs);
 void CLDNickParticles(UIView *label, BOOL want, NSArray<NSNumber *> *stops);   // CLDNickFX.m (2.1.25)
 static void CLDApplyNickTo(UIView *label, CLDUserStyle *style) {
     if (![label isKindOfClass:UIView.class] || ![label respondsToSelector:@selector(setTextColor:)]) return;
@@ -313,7 +315,7 @@ static void CLDApplyNickTo(UIView *label, CLDUserStyle *style) {
     // 2.1.19: the nickname's own colours flow (no white band); a two-colour nick flows between its two colours.
     NSArray<NSNumber *> *flow = CLDRichStops(style.nickStops.count > 2 ? style.nickStops
                               : @[@(style.nickHex), @(style.nickHex2 ?: style.nickHex)]);
-    @try { CLDNickSheen(label, style.hasNickColor && style.nickGradient, flow); } @catch (__unused NSException *e) {}
+    @try { CLDNickSheenSpeed(label, style.hasNickColor && style.nickGradient, flow, style.nickFlow); } @catch (__unused NSException *e) {}
     @try { CLDNickParticles(label, style.hasNickColor && style.nickGradient, flow); } @catch (__unused NSException *e) {}
     UIColor *orig = objc_getAssociatedObject(label, kOrigColorKey);
     objc_setAssociatedObject(label, kNickStyleKey, style.hasNickColor ? style : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -404,7 +406,7 @@ static CGFloat CLDPlaceBadgesIn(id owner, UIView *host, CGFloat x, CGFloat midY,
     CGFloat w = [row widthForHeight:h maxWidth:room];
     if (w <= 0) { row.hidden = YES; return x; }
     row.frame = CGRectMake(x + kBadgeGap, round(midY - h / 2.0), w, h);
-    [host bringSubviewToFront:row];
+    CLDFront(host, row);
     row.hidden = NO;
     return CGRectGetMaxX(row.frame);
 }
@@ -1599,7 +1601,11 @@ static void CLDStoryViewerRow(UIView *cell) {
     objc_setAssociatedObject(l, kHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CLDApplyNickTo(l, style);
     UIView *host = ((UICollectionViewCell *)cell).contentView;
-    if (!style || !l.window || l.bounds.size.width < 1) { CLDHideBadges(cell); return; }
+    if (!style || !l.window) { CLDHideBadges(cell); return; }
+    // 2.1.54 (owner: «в просмотрах истории неправильно отображаются бейджики, съезжают»): the name sits in a stack that
+    // lays out AFTER the cell; the badges were placed by its old frame. The stack is laid out first now.
+    for (UIView *v = l.superview; v && v != host; v = v.superview) [v layoutIfNeeded];
+    if (l.bounds.size.width < 1) { CLDHideBadges(cell); return; }
     CGRect nf = [l convertRect:l.bounds toView:host];
     CGFloat midY = CLDLineMidY(l, host), half = MAX(MIN(nf.size.height / 2.0, 12.0), 6.0);
     CGFloat x = CLDTextMaxX(l, host);
@@ -1611,6 +1617,8 @@ static void CLDStoryViewerRow(UIView *cell) {
 - (void)layoutSubviews {
     %orig;
     @try { CLDStoryViewerRow((UIView *)self); } @catch (__unused NSException *e) {}
+    __weak UIView *wc = (UIView *)self;   // the name's text often arrives a moment later
+    dispatch_async(dispatch_get_main_queue(), ^{ UIView *c = wc; if (c.window) @try { CLDStoryViewerRow(c); } @catch (__unused NSException *e) {} });
 }
 %end
 

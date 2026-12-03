@@ -22,6 +22,7 @@
 // VERIFY ON DEVICE: the URL fallback assumes TikTok's ".../<hash>~tplv-…" avatar
 // URLs; a story ring or border drawn on the image layer itself gets clipped
 // to the shape too.
+#import "CLDFront.h"
 #import "CLDRate.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -1142,7 +1143,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFileUIDStore;
 static BOOL gFileUIDDirty;
 static NSString *CLDFileUIDPath(void) {
     NSString *dir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-    return [dir stringByAppendingPathComponent:@"skytok-avatar-uids-2.plist"];   // 2.1.48: a fresh store (the old one lent frames)
+    return [dir stringByAppendingPathComponent:@"skytok-avatar-uids-3.plist"];   // 2.1.54: fresh again, without pairs taken from reused rows
 }
 static void CLDFileUIDLoad(void) {
     if (gFileUIDStore) return;
@@ -1482,40 +1483,41 @@ static const NSInteger kEarsKind = 201, kEars2Kind = 202, kTilkayoKind = 203;
 // 2.1.52 (owner: «рамка «тилькайо-коната»: зверёк сверху аватарки, прыгает как мультяшная ходьба, при кручении формы аватара
 // крутится вместе с ней», photo 11 / IMG_7067): the creature sits on the avatar's top edge and walks there and back in little
 // hops, turning round at each end; its holder layer turns with the avatar's spinning shape.
+// 2.1.54 (owner: «у рамки тилькайо убери переход с зада на перед, просто прыгает по кругу»): no walk back and forth and no
+// turning round any more. The whole frame layer turns slowly (one round in 9 s), so the walker, standing on the avatar's
+// top edge with its feet towards the middle, hops all the way round; it squashes on each landing.
 static void CLDTilkayoAnimate(CALayer *walker, CGFloat D) {
     if (!walker || D <= 0) return;
     [walker removeAllAnimations];
     CGFloat y = walker.position.y;
-    CAKeyframeAnimation *walk = [CAKeyframeAnimation animationWithKeyPath:@"position.x"];
-    walk.values = @[@(D * 0.30), @(D * 0.70), @(D * 0.70), @(D * 0.30), @(D * 0.30)];
-    walk.keyTimes = @[@0, @0.42, @0.5, @0.92, @1];
-    walk.duration = 6.0;
-    walk.repeatCount = HUGE_VALF;
-    walk.removedOnCompletion = NO;
     CAKeyframeAnimation *hop = [CAKeyframeAnimation animationWithKeyPath:@"position.y"];
-    hop.values = @[@(y), @(y - D * 0.07), @(y)];
+    hop.values = @[@(y), @(y - D * 0.08), @(y)];
     hop.keyTimes = @[@0, @0.45, @1];
     hop.timingFunctions = @[[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut], [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn]];
-    hop.duration = 0.42;
+    hop.duration = 0.5;
     hop.repeatCount = HUGE_VALF;
     hop.removedOnCompletion = NO;
-    CAKeyframeAnimation *face = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale.x"];
-    face.values = @[@1, @1, @(-1), @(-1), @1];
-    face.keyTimes = @[@0, @0.44, @0.48, @0.94, @0.98];
-    face.duration = 6.0;
-    face.repeatCount = HUGE_VALF;
-    face.removedOnCompletion = NO;
     CAKeyframeAnimation *squash = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale.y"];
     squash.values = @[@0.9, @1.06, @0.9];
     squash.keyTimes = @[@0, @0.45, @1];
-    squash.duration = 0.42;
+    squash.duration = 0.5;
     squash.repeatCount = HUGE_VALF;
     squash.removedOnCompletion = NO;
-    for (CAAnimation *a in @[walk, hop, face, squash]) CLDCapRate(a, 60);
-    [walker addAnimation:walk forKey:@"cld.walk"];
+    for (CAAnimation *a in @[hop, squash]) CLDCapRate(a, 60);
     [walker addAnimation:hop forKey:@"cld.hop"];
-    [walker addAnimation:face forKey:@"cld.face"];
     [walker addAnimation:squash forKey:@"cld.squash"];
+}
+static void CLDTilkayoOrbit(CALayer *e, BOOL on) {
+    if (!on) { [e removeAnimationForKey:@"cld.orbit"]; return; }
+    if ([e animationForKey:@"cld.orbit"]) return;
+    CABasicAnimation *r = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    r.fromValue = @0;
+    r.toValue = @(2 * M_PI);
+    r.duration = 9;
+    r.repeatCount = HUGE_VALF;
+    r.removedOnCompletion = NO;
+    CLDCapRate(r, 60);
+    [e addAnimation:r forKey:@"cld.orbit"];
 }
 static UIImage *CLDEarsImage(NSInteger kind) {
     static NSMutableDictionary<NSNumber *, UIImage *> *cache;
@@ -1579,21 +1581,41 @@ static void CLDEarsFollow(UIView *pic) {
     CGRect onScreen = [pic convertRect:pic.bounds toView:nil];
     BOOL viewer = objc_getAssociatedObject(pic, kEnlargeKey) != nil;
     CGFloat alpha = onScreen.size.width > 200 && !viewer ? 0 : (viewer ? 1 : CLDAngelAlpha(pic, host));
-    if (e.superlayer != host.layer || host.layer.sublayers.lastObject != e) { [e removeFromSuperlayer]; [host.layer addSublayer:e]; gAngelMoved = YES; }
+    // 2.1.54 (owner: «мод в рандом момент зависает»): the picture used to be moved to the END of the host's sublayers on
+    // every pass; each move marks the host for layout again, and two framed avatars in one list (or TikTok bringing its
+    // own view up) moved each other forever — the list relaid out without end. A high zPosition keeps it on top instead.
+    if (e.superlayer != host.layer) { [e removeFromSuperlayer]; [host.layer addSublayer:e]; gAngelMoved = YES; }
+    if (e.zPosition != 900) e.zPosition = 900;
     if ([[e valueForKey:@"cldKind"] integerValue] == kTilkayoKind) {
-        if (fabs([[e valueForKey:@"cldD"] doubleValue] - D) > 0.3) {
+        // 2.1.54 (owner: «рамки в списке чатов обрезаются чуть-чуть и накладываются на рандом людей»): in a list row the
+        // walker stays inside the row (it went up to half the avatar past its edge, over the row above, and the row cut it)
+        CGFloat lim = D * 0.6;
+        for (UIView *v = pic.superview; v; v = v.superview) {
+            if (![v isKindOfClass:UITableViewCell.class] && ![v isKindOfClass:UICollectionViewCell.class]) continue;
+            CGRect r = [pic convertRect:pic.bounds toView:v];
+            CGFloat room = MIN(MIN(CGRectGetMinY(r), v.bounds.size.height - CGRectGetMaxY(r)), MIN(CGRectGetMinX(r), v.bounds.size.width - CGRectGetMaxX(r)));
+            if (r.size.width < v.bounds.size.width * 0.6) lim = MAX(D * 0.3, MIN(lim, room + D * 0.16 - 1));
+            break;
+        }
+        if (fabs([[e valueForKey:@"cldD"] doubleValue] - D) > 0.3 || fabs([[e valueForKey:@"cldLim"] doubleValue] - lim) > 0.5) {
             [e setValue:@(D) forKey:@"cldD"];
+            [e setValue:@(lim) forKey:@"cldLim"];
             e.bounds = CGRectMake(0, 0, D, D);
             CALayer *walker = e.sublayers.firstObject;
-            CGFloat w = D * 0.62, h = w * 0.97;
+            CGFloat h = MIN(D * 0.62 * 0.97, lim), w = h / 0.97;
             walker.anchorPoint = CGPointMake(0.5, 1.0);   // squash from the feet
             walker.bounds = CGRectMake(0, 0, w, h);
             walker.position = CGPointMake(D * 0.5, D * 0.16);   // its feet a little inside the avatar's top edge
             CLDTilkayoAnimate(walker, D);
         }
-        BOOL spin = CLDPicShaped(pic) && gSpin && gEnabled;
-        if ([[e valueForKey:@"cldSpin"] boolValue] != spin) { [e setValue:@(spin) forKey:@"cldSpin"]; [CLDShapes spinLayer:e seconds:gSpinSecs on:spin]; }
-    } else if (fabs(e.bounds.size.width - D * 1.2) > 0.3) e.bounds = CGRectMake(0, 0, D * 1.2, D * 1.2);
+        CLDTilkayoOrbit(e, YES);
+    } else {
+        CLDTilkayoOrbit(e, NO);
+        if (fabs(e.bounds.size.width - D * 1.2) > 0.3) e.bounds = CGRectMake(0, 0, D * 1.2, D * 1.2);
+    }
+    // 2.1.54 (owner: «иногда и рамка кошачьих ушей крутится с формой»): a layer that had turned with a spinning shape
+    // (the walker's old spin, or a reused picture) stops; no frame of this kind turns with the shape.
+    if ([[e valueForKey:@"cldSpin"] boolValue]) { [e setValue:@NO forKey:@"cldSpin"]; [CLDShapes spinLayer:e seconds:gSpinSecs on:NO]; }
     if (fabs(e.position.x - c.x) > 0.1 || fabs(e.position.y - c.y) > 0.1) { e.position = c; gAngelMoved = YES; }
     if (fabs(e.opacity - alpha) > 0.01) { e.opacity = alpha; gAngelMoved = YES; }
     [CATransaction commit];
@@ -1625,8 +1647,10 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
         // Frames: their own switch, same avatar test (banners never get one).
         {
             NSString *uid = CLDUIDString(gShapeUID), *file = CLDAvatarFile(iv);
-            if (uid && file) CLDFileUIDSet(file, uid);
-            else if (!uid && file) uid = CLDFileUIDGet(file);
+            // 2.1.54 (owner: «рамки накладываются на рандом людей»): a reused row could pair its new picture with the
+            // previous user's id, and that pair was kept for good. Pairs now come only from the user models themselves
+            // (CLDAvatarLearnUser); a view only reads them.
+            if (!uid && file) uid = CLDFileUIDGet(file);
             // Your own avatar, wherever it is shown (0.99). 2.1.6: no longer behind the old self-picked frame switch
             // (always off since 2.1.4), which kept your own glow from ever being found.
             if (!uid && file && [CLDMyAvatarFiles() containsObject:file]) uid = CLDRegistry.shared.currentUID;
@@ -2021,7 +2045,18 @@ static BOOL CLDShareSheetAvatar(UIImageView *iv) {
         if (sz.width >= 1 && (sz.width < 16 || fabs(sz.width - sz.height) > 2)) return;   // avatars are square
         int avatar = CLDURLIsAvatar(iv);
         BOOL was = objc_getAssociatedObject(iv, kMineImgKey) != nil;
-        if (avatar == 1 || was) {
+        // 2.1.54 (owner: «стикеры в комментах обрезаются под округлые маски иногда»): a reused picture that showed an avatar
+        // and now shows something else (a sticker, whose address is not known yet or never is) kept the avatar's shape
+        // until its address said otherwise. Any picture that is not an avatar's loses the shape at once.
+        if (was && avatar != 1) {
+            objc_setAssociatedObject(iv, kMineImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            UIView *v = iv;
+            for (int up = 0; v && up < 3; up++, v = v.superview)
+                if (objc_getAssociatedObject(v, kMaskKey) && fabs(v.bounds.size.width - iv.bounds.size.width) < 3) CLDSetMask(v, NO);
+            CLDSetBorder(iv, NO);
+            return;
+        }
+        if (avatar == 1) {
             objc_setAssociatedObject(iv, kMineImgKey, avatar == 1 ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             CLDShapeAvatarEx(iv, nil, YES);
         }
@@ -2911,7 +2946,7 @@ static const void *kSaveBtnKey = &kSaveBtnKey;
         [b sizeToFit];
         CGFloat w = MAX(160, b.bounds.size.width + 12);
         b.frame = CGRectMake((vc.view.bounds.size.width - w) / 2, CGRectGetMaxY(a) + 28, w, 40);
-        [vc.view bringSubviewToFront:b];
+        CLDFront(vc.view, b);
     } @catch (__unused NSException *e) {}
 }
 %end

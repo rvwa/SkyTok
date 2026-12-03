@@ -74,7 +74,6 @@ BOOL CLDModDisabled(void);
             @"feature.roundCovers" : @YES,
             @"covers.radius"      : @12,
             @"feature.readAll"    : @YES,
-            @"feed.dislike"       : @YES,   // 2.1.52
             @"chat.exactTime"     : @YES,
             @"badges.peer"      : @YES,   // 0.98: the reference's badges shown too
             @"mood.feed"          : @YES,   // 0.98: the vibe also picks the feed's videos by hashtag

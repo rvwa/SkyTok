@@ -152,7 +152,7 @@ static NSString * const kDeleted   = @"_deleted";            // local tombstone:
     return [bid isEqualToString:@"owner"] || [bid isEqualToString:@"developer"] || [bid isEqualToString:@"friend"] ||
            [bid isEqualToString:@"sweet"] || [bid isEqualToString:@"zhyrny"] || [bid isEqualToString:@"dolbaeb"] ||
            [bid isEqualToString:@"burgerking"] || [bid isEqualToString:@"artist"] || [bid isEqualToString:@"promocoder"] ||
-           [bid isEqualToString:@"promocoder_secret"] || [self isCustomID:bid];
+           [bid isEqualToString:@"promocoder_secret"] || [bid isEqualToString:@"nickgrad"] || [self isCustomID:bid];
 }
 
 // Ids renamed in 0.3.
@@ -519,6 +519,22 @@ static void CLDGrantLog(NSString *uid, NSString *bid, BOOL on, NSString *token) 
     [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(__unused NSData *d, NSURLResponse *resp, __unused NSError *e) {
         CLDLog(@"registry: grantlog %@ %@ → %ld", uid, bid, (long)([resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0));
     }] resume];
+}
+
+// 2.1.54 (owner: «рамки через админ-панель»): a frame given or taken like a badge, in the entry's "frames"; the owner only.
+- (BOOL)setFrame:(NSString *)fid granted:(BOOL)on forUID:(NSString *)uid name:(NSString *)name {
+    uid = [CLDRegistry normalizeUID:uid];
+    if (!uid || !fid.length || ![self isOwnerCurrent]) { CLDLog(@"registry: frame %@ refused", fid); return NO; }
+    NSMutableDictionary *m = [self.mergedMap mutableCopy];
+    NSMutableDictionary *e = [self editableEntry:uid in:m name:name nick:nil];
+    NSMutableArray *fr = [e[@"frames"] isKindOfClass:NSArray.class] ? [e[@"frames"] mutableCopy] : [NSMutableArray array];
+    if (on && ![fr containsObject:fid]) [fr addObject:fid];
+    if (!on) [fr removeObject:fid];
+    e[@"frames"] = fr;
+    m[uid] = e;
+    [self saveMap:m];
+    CLDLog(@"registry: uid %@ frame %@ %@ by @%@", uid, on ? @"+" : @"-", fid, [self currentUsername]);
+    return YES;
 }
 
 - (BOOL)setBadge:(NSString *)bid granted:(BOOL)on forUID:(NSString *)uid name:(NSString *)name nick:(NSString *)nick note:(NSString *)note {
@@ -962,6 +978,42 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
 }
 
 - (BOOL)nickGradientOn { return [_db objectForKey:kGradOn] ? [_db boolForKey:kGradOn] : YES; }
+- (BOOL)mayGradientUID:(NSString *)uid {
+    uid = [CLDRegistry normalizeUID:uid];
+    if (!uid) return NO;
+    if ([self isOwnerUID:uid]) return YES;
+    NSDictionary *e = [self entryForUID:uid handle:nil];
+    id raw = e[@"badges"], perms = e[@"perms"];
+    if ([raw isKindOfClass:NSArray.class] && [raw containsObject:@"nickgrad"]) return YES;
+    if ([perms isKindOfClass:NSArray.class] && [perms containsObject:@"nickgrad"]) return YES;
+    for (NSString *b in [self validIDsIn:e uid:uid])
+        if ([b isEqualToString:@"supporter"] || [b isEqualToString:@"developer"] || [b isEqualToString:@"owner"] || [self isCustomID:b]) return YES;
+    return NO;
+}
+- (NSDictionary *)myOwnGradient {
+    id g = [CLDSettings.shared objectForKey:@"nick.ownGrad"];
+    return [g isKindOfClass:NSDictionary.class] ? g : nil;
+}
+- (void)setMyOwnGradient:(NSDictionary *)g {
+    [CLDSettings.shared setObject:g forKey:@"nick.ownGrad"];   // a settings change repaints the nicknames
+}
+// {"c": ["#RRGGBB" ×2–3], "s": 0…20} → the stops, nil when it is not one
+static NSArray<NSNumber *> *CLDOwnGradStops(id g, double *flow) {
+    if (![g isKindOfClass:NSDictionary.class]) return nil;
+    id c = g[@"c"];
+    if (![c isKindOfClass:NSArray.class] || [c count] < 2 || [c count] > 3) return nil;
+    NSMutableArray *out = [NSMutableArray array];
+    for (id h in c) {
+        if (![h isKindOfClass:NSString.class] || [h length] != 7 || ![h hasPrefix:@"#"]) return nil;
+        unsigned v = 0;
+        if (![[NSScanner scannerWithString:[h substringFromIndex:1]] scanHexInt:&v]) return nil;
+        [out addObject:@(v)];
+    }
+    id sp = g[@"s"];
+    double secs = [sp respondsToSelector:@selector(doubleValue)] ? [sp doubleValue] : 2.6;
+    if (flow) *flow = secs < 0 ? 0 : MIN(secs, 20);
+    return out;
+}
 - (void)setNickGradientOn:(BOOL)on { [CLDSettings.shared setBool:on forKey:kGradOn]; }
 
 #pragma mark - styles
@@ -1039,17 +1091,25 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
 
     // Gradient: the badge granted most recently, unless this user picked another one
     // after that grant (a new badge's gradient takes over by default).
+    // 2.1.54 (owner: «градиента нету ни у какого бейджа, кроме саппорта, девелопера, овнера, кастом»): only those badges
+    // colour the nickname, and their holders (or a «nickgrad» grant) may set colours of their own instead.
+    BOOL may = [self mayGradientUID:uid];
+    BOOL (^gives)(CLDBadgeDef *) = ^BOOL(CLDBadgeDef *d) {
+        return !d.external && ([d.bid isEqualToString:@"supporter"] || [d.bid isEqualToString:@"developer"] || [d.bid isEqualToString:@"owner"] || d.custom);
+    };
     CLDBadgeDef *newest = nil;
     for (CLDBadgeDef *d in all)
-        if (!d.external && (!newest || [d.grantedAt ?: NSDate.distantPast compare:newest.grantedAt ?: NSDate.distantPast] != NSOrderedAscending)) newest = d;
-    CLDBadgeDef *grad = newest;
+        if (gives(d) && (!newest || [d.grantedAt ?: NSDate.distantPast compare:newest.grantedAt ?: NSDate.distantPast] != NSOrderedAscending)) newest = d;
+    CLDBadgeDef *grad = may ? newest : nil;
+    double ownFlow = 2.6;
+    NSArray<NSNumber *> *ownStops = may ? CLDOwnGradStops(mine ? [self myOwnGradient] : me[@"ng"], &ownFlow) : nil;
     if (mine) {
         if (![self nickGradientOn]) grad = nil;
         else {
             NSString *pick = [self pickedGradient];
             double pickAt = [_db doubleForKey:kGradPickAt];
             for (CLDBadgeDef *d in all)
-                if ([d.bid isEqualToString:pick] && pickAt >= d.grantedAt.timeIntervalSince1970 &&
+                if (gives(d) && [d.bid isEqualToString:pick] && pickAt >= d.grantedAt.timeIntervalSince1970 &&
                     pickAt >= newest.grantedAt.timeIntervalSince1970) grad = d;
         }
     } else {
@@ -1057,9 +1117,19 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
         // pick the holder published (me.json "gp", 2.1.42) was read by the patcher only; every other phone showed the newest
         // badge's gradient. Now it is the holder's pick everywhere.
         NSString *gp = [me[@"gp"] isKindOfClass:NSString.class] ? me[@"gp"] : nil;
-        for (CLDBadgeDef *d in all) if (gp.length && [d.bid isEqualToString:gp]) { grad = d; break; }
+        for (CLDBadgeDef *d in all) if (may && gives(d) && gp.length && [d.bid isEqualToString:gp]) { grad = d; break; }
     }
+    s.nickFlow = -1;
     if (grad) { s.hasNickColor = YES; s.nickHex = grad.c1; s.nickHex2 = grad.c2; s.nickGradient = grad.c1 != grad.c2; }
+    if (ownStops.count >= 2 && !(mine && ![self nickGradientOn])) {
+        s.hasNickColor = YES;
+        s.nickHex = ownStops.firstObject.unsignedIntValue;
+        s.nickHex2 = ownStops.lastObject.unsignedIntValue;
+        s.nickGradient = YES;
+        s.nickStops = ownStops.count > 2 ? ownStops : nil;
+        s.nickFlow = ownFlow;
+        grad = grad ?: newest;   // «there is a gradient» for the plain-colour rule below
+    }
     // A plain colour anyone may set for themselves (0.45); a badge gradient wins unless its owner
     // turned the gradient off ("grad": false).
     BOOL gradOff = mine ? ![self nickGradientOn] : [me[@"grad"] isKindOfClass:NSNumber.class] && ![me[@"grad"] boolValue];

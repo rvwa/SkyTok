@@ -62,9 +62,17 @@ void CLDSocialResetBinding(NSString *uid, void (^done)(BOOL ok, NSString *msg));
 BOOL CLDSocialRecIsBad(NSDictionary *rec);
 void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, void (^done)(BOOL ok, NSString *msg));
 @implementation CLDAdminUserViewController {
-    NSArray<NSString *> *_grantable;   // catalog badges this account may toggle
+    NSArray<NSString *> *_grantable;   // catalog badges this account may toggle (2.1.54: the held ones first, filtered)
     NSArray<CLDBadgeDef *> *_customs;
+    NSString *_filter;
 }
+// 2.1.54 (owner: «админ-панель сделай удобнее, рассчитанную на большое количество бейджей»): the held badges come first, a
+// search over the badges at the top, and the frames and the own-gradient right as switches (section 4).
+static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
+    return @[@[@"frame:catears", CLDL(@"Рамка «Кошачьи ушки»")], @[@"frame:catears2", CLDL(@"Рамка «Кошачьи ушки · тёмные»")],
+             @[@"frame:tilkayo", CLDL(@"Рамка «Тилькайо-коната»")], @[@"nickgrad", CLDL(@"Свой градиент ника без значка")]];
+}
+- (void)searchBar:(UISearchBar *)sb textDidChange:(NSString *)text { _filter = text; [self reload]; }
 
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
 
@@ -74,13 +82,27 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     self.tableView.backgroundColor = t.bg;
     self.tableView.separatorColor = t.hairline;
     self.title = self.name ? [@"@" stringByAppendingString:self.name] : self.uid;
+    UISearchBar *sb = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, 320, 52)];
+    sb.placeholder = CLDL(@"Найти бейдж");
+    sb.searchBarStyle = UISearchBarStyleMinimal;
+    sb.delegate = (id<UISearchBarDelegate>)self;
+    self.tableView.tableHeaderView = sb;
+    self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     [self reload];
 }
 
 - (void)reload {
-    NSMutableArray *ids = [NSMutableArray array];
-    for (NSString *bid in CLDRegistry.shared.catalogIDs) if ([CLDRegistry.shared canGrant:bid]) [ids addObject:bid];
-    _grantable = ids;
+    NSMutableArray *held = [NSMutableArray array], *rest = [NSMutableArray array];
+    NSMutableSet *has = [NSMutableSet set];
+    for (CLDBadgeDef *d in [CLDRegistry.shared badgeDefsForUID:self.uid]) [has addObject:d.bid];
+    NSString *q = [_filter stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].lowercaseString;
+    for (NSString *bid in CLDRegistry.shared.catalogIDs) {
+        if (![CLDRegistry.shared canGrant:bid]) continue;
+        CLDBadgeDef *d = [CLDRegistry.shared badgeForID:bid];
+        if (q.length && ![bid.lowercaseString containsString:q] && ![d.title.lowercaseString containsString:q]) continue;
+        [([has containsObject:bid] ? held : rest) addObject:bid];
+    }
+    _grantable = [held arrayByAddingObjectsFromArray:rest];
     NSMutableArray *cs = [NSMutableArray array];
     for (CLDBadgeDef *d in [CLDRegistry.shared badgeDefsForUID:self.uid]) if (d.custom) [cs addObject:d];
     _customs = cs;
@@ -92,10 +114,10 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     [self reload];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return CLDRegistry.shared.canCreateCustom ? 5 : 4; }
 
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
-    return @[CLDL(@"Аккаунт"), CLDL(@"Бейджи"), CLDL(@"Кастомные бейджи"), CLDL(@"Действия")][(NSUInteger)s];
+    return @[CLDL(@"Аккаунт"), CLDL(@"Бейджи"), CLDL(@"Кастомные бейджи"), CLDL(@"Действия"), CLDL(@"Рамки и права")][(NSUInteger)s];
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
@@ -110,6 +132,7 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
         case 0: return 3;
         case 1: return (NSInteger)_grantable.count;
         case 2: return owner ? (NSInteger)_customs.count + 1 : (NSInteger)_customs.count;
+        case 4: return (NSInteger)CLDAdminExtras().count;
         default: return owner ? 5 : 2;   // 2.1.17: row 4 «не рекомендовано» (the frame comes with the Supporter badge now)
     }
 }
@@ -183,6 +206,25 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
         }
         return c;
     }
+    if (ip.section == 4) {
+        UITableViewCell *c = [self cell:tv style:UITableViewCellStyleDefault];
+        NSArray *x = CLDAdminExtras()[(NSUInteger)ip.row];
+        NSString *key = x[0];
+        BOOL on;
+        NSDictionary *e = [CLDRegistry.shared entryForUID:self.uid handle:nil];
+        if ([key hasPrefix:@"frame:"]) on = [[CLDRegistry.shared framesForUID:self.uid] containsObject:[key substringFromIndex:6]];
+        else on = [e[@"badges"] isKindOfClass:NSArray.class] && [e[@"badges"] containsObject:key];
+        c.textLabel.text = x[1];
+        c.imageView.image = [UIImage systemImageNamed:[key hasPrefix:@"frame:"] ? @"person.crop.circle.badge" : @"paintpalette"];
+        UISwitch *sw = [UISwitch new];
+        sw.onTintColor = t.accentBright;
+        sw.on = on;
+        sw.tag = 1000 + ip.row;
+        [sw addTarget:self action:@selector(extraSwitched:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = sw;
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        return c;
+    }
     UITableViewCell *c = [self cell:tv style:UITableViewCellStyleDefault];
     if (ip.row == 4) {
         BOOL bad = CLDSocialRecIsBad(CLDSocialRec(self.uid));
@@ -207,6 +249,14 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     [self notify];
 }
 
+- (void)extraSwitched:(UISwitch *)sw {
+    NSString *key = CLDAdminExtras()[(NSUInteger)(sw.tag - 1000)][0];
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    BOOL ok = [key hasPrefix:@"frame:"] ? [CLDRegistry.shared setFrame:[key substringFromIndex:6] granted:sw.on forUID:self.uid name:self.name]
+                                        : [CLDRegistry.shared setBadge:key granted:sw.on forUID:self.uid name:self.name nick:nil];
+    if (!ok) sw.on = !sw.on;
+    [self notify];
+}
 - (void)badgeSwitched:(UISwitch *)sw {
     NSString *bid = _grantable[(NSUInteger)sw.tag];
     [[UISelectionFeedbackGenerator new] selectionChanged];

@@ -13,6 +13,7 @@
 #import <UIKit/UIKit.h>
 #import <mach/mach.h>
 #import <sys/utsname.h>
+#import <dlfcn.h>
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 #import "CLDVersion.h"
@@ -22,6 +23,8 @@ NSString *CLDSocialServerBase(void);
 BOOL CLDModDisabled(void);
 
 static BOOL CLDAutoReportsOn(void) {
+    // 2.1.54: nothing leaves the phone before the user answered the question (CLDReportConsent.m)
+    if (![CLDSettings.shared boolForKey:@"reports.asked"]) return NO;
     id v = [CLDSettings.shared objectForKey:@"privacy.autoReports"];
     return !v || [v boolValue];
 }
@@ -134,14 +137,64 @@ static void CLDSendOldCrashes(void) {
     NSArray *sent = [CLDSettings.shared objectForKey:@"reports.sentCrashes"];
     NSMutableArray *done = [sent isKindOfClass:NSArray.class] ? [sent mutableCopy] : [NSMutableArray array];
     for (NSString *n in names) {
-        if (![n hasPrefix:@"crash-"] || [done containsObject:n]) continue;
+        BOOL hang = [n hasPrefix:@"hang-"];
+        if ((![n hasPrefix:@"crash-"] && !hang) || [done containsObject:n]) continue;
         NSString *t = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:n] encoding:NSUTF8StringEncoding error:nil];
+        if (hang) [NSFileManager.defaultManager removeItemAtPath:[dir stringByAppendingPathComponent:n] error:nil];   // the app was closed while frozen
         if (!t.length) continue;
         [done addObject:n];
-        CLDSendReport(@"crash", [NSString stringWithFormat:@"%@\n%@", n, t]);
+        CLDSendReport(hang ? @"hang" : @"crash", [NSString stringWithFormat:@"%@\n%@", n, t]);
     }
     while (done.count > 30) [done removeObjectAtIndex:0];
     [CLDSettings.shared setQuietObject:done forKey:@"reports.sentCrashes"];
+}
+
+// 2.1.54 (owner: «мод в рандом момент зависает»; the server got no hang at all): a hang the user ends by closing the app
+// never reached the «main thread is back» report. Now the watchdog samples the main thread's stack itself at 2.5 s and
+// 6 s of silence and writes it to a file at once; the file goes as a «hang» report when the thread comes back, or on the
+// next launch. While the thread is suspended only its registers and frames are copied (no allocation, no locks).
+static thread_t gMainThread;
+static NSString *CLDHangDir(void) {
+    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    return [caches stringByAppendingPathComponent:@"skytok-crashes"];
+}
+static NSString *CLDSampleMain(void) {
+#if defined(__arm64__)
+    if (!gMainThread) return nil;
+    uintptr_t pcs[48];
+    int n = 0;
+    if (thread_suspend(gMainThread) != KERN_SUCCESS) return nil;
+    arm_thread_state64_t st;
+    mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
+    if (thread_get_state(gMainThread, ARM_THREAD_STATE64, (thread_state_t)&st, &cnt) == KERN_SUCCESS) {
+        const uintptr_t mask = 0x0000000FFFFFFFFFULL;
+        pcs[n++] = (uintptr_t)arm_thread_state64_get_pc(st) & mask;
+        pcs[n++] = (uintptr_t)arm_thread_state64_get_lr(st) & mask;
+        uintptr_t fp = (uintptr_t)arm_thread_state64_get_fp(st) & mask;
+        while (fp && n < 48) {
+            uintptr_t frame[2];
+            vm_size_t got = 0;
+            if (vm_read_overwrite(mach_task_self(), fp, sizeof frame, (vm_address_t)frame, &got) != KERN_SUCCESS || got != sizeof frame) break;
+            uintptr_t next = frame[0] & mask, ret = frame[1] & mask;
+            if (!ret) break;
+            pcs[n++] = ret;
+            if (next <= fp) break;
+            fp = next;
+        }
+    }
+    thread_resume(gMainThread);
+    NSMutableString *out = [NSMutableString string];
+    for (int i = 0; i < n; i++) {
+        Dl_info d;
+        if (dladdr((void *)pcs[i], &d) && d.dli_fname) {
+            const char *img = strrchr(d.dli_fname, '/');
+            [out appendFormat:@"%2d %s +0x%lx %s\n", i, img ? img + 1 : d.dli_fname, (unsigned long)(pcs[i] - (uintptr_t)d.dli_fbase), d.dli_sname ?: ""];
+        } else [out appendFormat:@"%2d 0x%lx\n", i, (unsigned long)pcs[i]];
+    }
+    return out;
+#else
+    return nil;
+#endif
 }
 
 // The watchdog: a utility thread pings the main thread every 0.5 s.
@@ -157,14 +210,32 @@ static void CLDWatchdog(void) {
         double now = CACurrentMediaTime();
         if (gPingAt > gPongAt) {   // the last ping has no answer yet
             double wait = now - gPingAt;
+            static int samples;
+            static NSString *hangFile;
+            static NSMutableString *stacks;
+            if ((wait > 2.5 && samples == 0) || (wait > 6 && samples == 1)) {
+                samples++;
+                NSString *st = CLDSampleMain();
+                if (st.length) {
+                    if (!stacks) stacks = [NSMutableString string];
+                    [stacks appendFormat:@"-- main thread at %.1f s --\n%@", wait, st];
+                    if (!hangFile) hangFile = [CLDHangDir() stringByAppendingPathComponent:[NSString stringWithFormat:@"hang-%lld.txt", (long long)NSDate.date.timeIntervalSince1970]];
+                    [NSFileManager.defaultManager createDirectoryAtPath:CLDHangDir() withIntermediateDirectories:YES attributes:nil error:nil];
+                    [[NSString stringWithFormat:@"%@ (%d) main thread silent %.1f s\n%@", CLD_VERSION, CLD_BUILD, wait, stacks]
+                        writeToFile:hangFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                }
+            }
             if (wait > 1.5 && !hangSince) {
                 hangSince = gPingAt;
                 double since = hangSince;
                 dispatch_async(dispatch_get_main_queue(), ^{   // reported once the main thread is back
                     double took = CACurrentMediaTime() - since;
-                    if (CACurrentMediaTime() - lastReport > 300) {
+                    __block NSString *file = nil, *text = nil;
+                    dispatch_sync(q, ^{ file = hangFile; text = [stacks copy]; hangFile = nil; stacks = nil; samples = 0; });
+                    if (file) [NSFileManager.defaultManager removeItemAtPath:file error:nil];
+                    if (took > 2.5 || CACurrentMediaTime() - lastReport > 300) {
                         lastReport = CACurrentMediaTime();
-                        CLDSendReport(@"hang", [NSString stringWithFormat:@"main thread blocked %.1f s on %@", took, CLDTopScreen()]);
+                        CLDSendReport(@"hang", [NSString stringWithFormat:@"main thread blocked %.1f s on %@\n%@", took, CLDTopScreen(), text ?: @""]);
                     }
                 });
             }
@@ -191,6 +262,7 @@ static void CLDWatchdog(void) {
 
 __attribute__((constructor)) static void CLDAutoReportInit(void) {
     if (CLDModDisabled()) return;
+    if (NSThread.isMainThread) gMainThread = mach_thread_self();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (!CLDAutoReportsOn()) return;
         CLDSendOldCrashes();

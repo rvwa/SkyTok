@@ -15,6 +15,7 @@
 //
 // VERIFY ON DEVICE: TTKTabBarButton.onTouchUpInside: as the tap entry point; tab roles are
 // recognised from TikTok's (localised) titles.
+#import "CLDFront.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -2186,7 +2187,7 @@ static void CLDStepAside(UIView *bar) {
         }
         if (bar.window) gCapsule = cap;
         if (cap.superview != bar) [bar addSubview:cap];
-        [bar bringSubviewToFront:cap];
+        CLDFront(bar, cap);
         UIView *lens = [cap lensView];   // the glass drop stays over the capsule
         if (lens.superview == bar) [bar insertSubview:lens aboveSubview:cap];
         UIView *sep = CLDKV(bar, @"separatorLine");
@@ -2236,8 +2237,7 @@ static void CLDStepAside(UIView *bar) {
                 b.transform = CGAffineTransformIdentity;
                 CLDMoveGhost(b, [cap plusTargetInBar]);   // in the capsule, hidden, or up top (0.70 / 0.73)
                 gPlusButton = CGRectIsEmpty(gPlusTopRect) ? nil : b;
-                if (cap.topPlus.superview == bar && !cap.topPlus.hidden) [bar bringSubviewToFront:cap.topPlus];
-                [bar bringSubviewToFront:b];
+                CLDFrontAll(bar, cap.topPlus && cap.topPlus.superview == bar && !cap.topPlus.hidden ? @[cap.topPlus, b] : @[b]);
             } else {
                 b.alpha = 0;
             }
@@ -2833,8 +2833,8 @@ static void CLDBannerFade(UIView *banner, UIImageView *pic) {
     g.colors = @[(id)[ground colorWithAlphaComponent:0].CGColor, (id)[ground colorWithAlphaComponent:0.62].CGColor, (id)ground.CGColor, (id)ground.CGColor];
     g.locations = @[@0, @(0.55 * k), @(k), @1];
     g.frame = CGRectMake(b.origin.x, top, b.size.width, H);
-    if (g.superlayer != banner.layer) [banner.layer addSublayer:g];
-    else if (banner.layer.sublayers.lastObject != g) { [g removeFromSuperlayer]; [banner.layer addSublayer:g]; }
+    if (g.superlayer != banner.layer) [banner.layer addSublayer:g];   // 2.1.54: kept on top by zPosition, no reordering loop
+    if (g.zPosition != 800) g.zPosition = 800;
     // 2.1.48: the band may be a dark plate of TikTok's lying OVER the banner (then a fill under it does not show): the
     // topmost opaque full-width view of the band's colour at the band takes the page's colour (its own is kept)
     static const void *kBandViewKey = &kBandViewKey, *kBandSigKey = &kBandSigKey, *kBandOrigKey = &kBandOrigKey;
@@ -3105,7 +3105,10 @@ BOOL CLDModDisabled(void);
     NSInteger fails = [CLDSettings.shared integerForKey:@"m3.tabbarFails"];
     if (gTabBar && [CLDSettings.shared boolForKey:@"m3.tabbarLaunching"]) fails++;
     else fails = 0;
-    if (gTabBar && fails >= 2) {
+    // 2.1.54 (owner: «с материал таббаром … он ликвид глас иногда становится»): the frozen launches the user closed counted
+    // as failed ones, and two of them put TikTok's own (Liquid Glass) bar back for a launch. A launch now counts as fine one
+    // second after it became active, and only three failed launches in a row skip the bar once.
+    if (gTabBar && fails >= 3) {
         CLDLog(@"m3 tabbar: %ld launches did not get through — skipped this launch only", (long)fails);
         gTabBar = NO;
         fails = 0;
@@ -3122,7 +3125,7 @@ BOOL CLDModDisabled(void);
         };
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
         [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), gotThrough);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), dispatch_get_main_queue(), gotThrough);
         }];
         [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
             gotThrough();

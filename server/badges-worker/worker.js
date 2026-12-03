@@ -13,7 +13,7 @@
 //   /rebind/…           2.1.9: a new device asks for the binding, an admin moves it (see rebind())
 //   me.json also carries "frame" (the avatar frame a user wears for everyone) and "name" (handle), (2.1.29)
 //   "ownerGrad": the creator badge's own two colours, set only by its holder, and (2.1.42) "gp": the badge whose gradient
-//   the nick shows; (2.1.49) "fr": the frame worn ("catears", "catears2", "tilkayo" from badges.json "frames", "rays" from supporter).
+//   the nick shows; (2.1.54) "ng": own nick gradient {c, s}; (2.1.49) "fr": the frame worn ("catears", "catears2", "tilkayo" from badges.json "frames", "rays" from supporter).
 //   GET  /rec.json      public: recommended accounts {uid: {by, byName, reason, at}}
 //   PUT  /rec/<uid>     admins only (WRITE_TOKENS): {byName, reason}; DELETE removes it
 //   /config.json        2.1.49: light remote config for the mod (GET public, PUT admins)
@@ -43,7 +43,7 @@ const JSON_HEADERS = {
   "access-control-allow-origin": "*",
 };
 const RESERVED = ["owner", "developer", "создатель", "разработчик", "supporter", "old", "олд", "bughunter", "skytok", "admin", "админ", "verified", "рекомендуемый", "manager", "менеджер", "фишка-дел", "помощь в разработке", "helper", "тестер", "tester", "друг", "friend", "сладость", "sweet",
-  "promocoder", "promocoder_secret", "промокодер", "dolbaeb", "artist", "рисовальщик", "burgerking", "бургер кинг"];
+  "promocoder", "promocoder_secret", "промокодер", "dolbaeb", "artist", "рисовальщик", "burgerking", "бургер кинг", "nickgrad"];
 
 // 2.1.8: names compared by their «skeleton»: compatibility form, no invisible / formatting characters, lower case,
 // Cyrillic and Greek look-alikes as their Latin twins, only letters and digits.
@@ -204,6 +204,27 @@ async function putMe(request, env, uid) {
       if (!ok) return json({ error: "not your frame" }, 403);
       entry.fr = fr;
     } else return json({ error: "bad fr" }, 400);
+  }
+  // 2.1.54 (owner 03.12): own nick gradient {"c": 2–3 × "#RRGGBB", "s": 0…20 s per cycle (0 = still)}; null / "" clears it.
+  // Only for supporter / developer / owner, a custom badge from the owner, or the hidden right "nickgrad".
+  if ("ng" in body) {
+    if (body.ng === null || body.ng === "") delete entry.ng;
+    else {
+      const g = body.ng;
+      const c = g && Array.isArray(g.c) ? g.c : null;
+      const sp = Number(g?.s ?? 0);
+      if (!c || c.length < 2 || c.length > 3 || !c.every((x) => /^#[0-9A-Fa-f]{6}$/.test(String(x))) || !Number.isFinite(sp) || sp < 0 || sp > 20)
+        return json({ error: "bad ng" }, 400);
+      const doc = await readDoc(env, KEY);
+      const held = doc[uid] || {};
+      const badges = Array.isArray(held.badges) ? held.badges : [];
+      const owner = String(doc._owner || "");
+      const may = badges.some((b) => ["supporter", "developer", "owner", "nickgrad"].includes(b)) ||
+        (Array.isArray(held.perms) && held.perms.includes("nickgrad")) ||
+        badges.some((b) => /^c\d+$/.test(b) && held.grants?.[b]?.by === owner) || (owner && uid === owner);
+      if (!may) return json({ error: "no right" }, 403);
+      entry.ng = { c: c.map((x) => String(x).toUpperCase()), s: Math.round(sp * 10) / 10 };
+    }
   }
   if ("order" in body) {
     if (!Array.isArray(body.order) || body.order.length > 30 || body.order.some((b) => typeof b !== "string" || b.length > 40))

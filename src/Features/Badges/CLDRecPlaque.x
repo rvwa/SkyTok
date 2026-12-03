@@ -4,6 +4,7 @@
 // The profile header measures itself through -[TTKProfileHeaderView viewHeight]; the plate's
 // height is added there, so TikTok makes the room itself (header, tabs, the grid below all
 // move), and the header's blocks after the counters are shifted down by the same amount.
+#import "CLDFront.h"
 #import "CLDInfoCard.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -214,7 +215,7 @@ __unused static void CLDPlaceChip(UIView *header, NSDictionary *rec) {
     chip.backgroundColor = CLDTheme.shared.bg;   // a solid ring, so the seal reads on any picture
     chip.layer.borderWidth = 2;
     chip.layer.borderColor = CLDTheme.shared.accentBright.CGColor;
-    [header bringSubviewToFront:chip];
+    CLDFront(header, chip);
 }
 
 // 2.1.4 (owner, ТЗ 7.2, photos 2 and 3): capsules in the profile — «✅ Рекомендовано» (not a badge any more) and the
@@ -252,6 +253,7 @@ __unused static void CLDPlaceChip(UIView *header, NSDictionary *rec) {
 @property (nonatomic, copy) NSString *kind;   // "rec" / "frame"
 @property (nonatomic, copy) NSString *uid;
 @end
+static NSString *CLDFrameName(NSString *fid);
 @implementation CLDProfileCapsule
 - (instancetype)init {
     if ((self = [super initWithFrame:CGRectZero])) {
@@ -277,15 +279,16 @@ static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat h = self.bounds.size.height;
-    self.layer.cornerRadius = MIN(4, h / 2);   // 2.1.52 (owner: «уменьши их, сделай более в стиле TikTok»): TikTok's chip corners
+    // 2.1.54 (owner: «вкладки рекомендовано и т. д. как раньше, просто более формы пилюли, и чтобы не выходили за капсулу»;
+    // photo 2): a full pill, the picture inside it (the frame's a little bigger than an icon, never past the edge)
+    self.layer.cornerRadius = h / 2;
     BOOL pic = _icon.image && !_icon.hidden;
     CGFloat s = CLDChipIcon(h);
-    // 2.1.48 (owner: «фото рамки в надписи, какая рамка надета в профиле, сделай побольше»): the frame's picture is bigger than
-    // the pill and spills over its edges a little
-    if ([self.kind isEqualToString:@"frame"]) { s = MIN(30, h + 8); self.clipsToBounds = NO; }
+    if ([self.kind isEqualToString:@"frame"]) s = MAX(s, h - 4);
+    self.clipsToBounds = YES;
     _icon.frame = CGRectMake(8, (h - s) / 2, s, s);
     _label.hidden = !_label.text.length;
-    _label.frame = pic ? CGRectMake(8 + s + 6, 0, MAX(0, self.bounds.size.width - (8 + s + 6) - 12), h) : CGRectInset(self.bounds, 12, 0);
+    _label.frame = pic ? CGRectMake(8 + s + 6, 0, MAX(0, self.bounds.size.width - (8 + s + 6) - 14), h) : CGRectInset(self.bounds, 14, 0);
 }
 - (void)setHighlighted:(BOOL)h {
     [super setHighlighted:h];
@@ -293,10 +296,11 @@ static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
 }
 - (CGFloat)fitWidth {
     BOOL pic = _icon.image && !_icon.hidden;
-    CGFloat s = CLDChipIcon(self.bounds.size.height > 0 ? self.bounds.size.height : 28);
+    CGFloat h = self.bounds.size.height > 0 ? self.bounds.size.height : 28, s = CLDChipIcon(h);
+    if ([self.kind isEqualToString:@"frame"]) s = MAX(s, h - 4);
     CGFloat tw = _label.text.length ? ceil([_label sizeThatFits:CGSizeMake(400, 40)].width) : 0;
     if (!tw) return pic ? 8 + s + 8 : 24;
-    return (pic ? 8 + s + 6 : 12) + tw + 12;
+    return (pic ? 8 + s + 6 : 14) + tw + 14;
 }
 - (void)tapped {
     // 2.1.21 (owner 24.11: «кнопка Telegram в TikTok-профиле»): the account's Telegram, linked through @SkyTok_Robot
@@ -322,9 +326,20 @@ static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
         if (by.length) [lines addObject:[CLDL(@"Кто выдал: @") stringByAppendingString:by]];
     } else {
         NSDictionary *fi = [CLDRegistry.shared frameInfoForUID:self.uid];
-        title = CLDL(@"Рамка «Ангельское свечение»");
-        [lines addObject:CLDL(@"Тёплое сияние и золотые лучи вокруг аватарки. Повторяют её форму и вращаются вместе с ней.")];
-        [lines addObject:CLDL(@"Идёт вместе с бейджем Саппортера.")];
+        // 2.1.54 (owner: «когда меняешь рамку и нажимаешь в профиле на название, там описание от прошлой рамки»): the words
+        // were always the glow's. Now they are the frame worn right now.
+        NSString *fid = [CLDRegistry.shared frameIDForUID:self.uid];
+        title = [NSString stringWithFormat:CLDL(@"Рамка «%@»"), CLDFrameName(fid)];
+        if ([fid isEqualToString:@"catears"] || [fid isEqualToString:@"catears2"]) {
+            [lines addObject:CLDL(@"Кошачьи ушки над аватаркой. Подстраиваются под её форму.")];
+            [lines addObject:CLDL(@"Выдаёт владелец SkyTok.")];
+        } else if ([fid isEqualToString:@"tilkayo"]) {
+            [lines addObject:CLDL(@"Толстый тилькайо прыгает по кругу аватарки.")];
+            [lines addObject:CLDL(@"Выдаёт владелец SkyTok.")];
+        } else {
+            [lines addObject:CLDL(@"Тёплое сияние и золотые лучи вокруг аватарки. Повторяют её форму и вращаются вместе с ней.")];
+            [lines addObject:CLDL(@"Идёт вместе с бейджем Саппортера.")];
+        }
         double at = [fi[@"at"] respondsToSelector:@selector(doubleValue)] ? [fi[@"at"] doubleValue] : 0;
         if (at > 1e9) [lines addObject:[CLDL(@"Выдана: ") stringByAppendingString:[f stringFromDate:[NSDate dateWithTimeIntervalSince1970:at]]]];
     }
@@ -718,8 +733,8 @@ static void CLDLayoutOwnButtons(UIView *header, UIView *bio) {
         UIColor *ink = b.primary ? (ab > 0.7 ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.whiteColor) : UIColor.labelColor;
         b.label.textColor = ink;
         b.icon.tintColor = ink;
-        [host bringSubviewToFront:b];
     }
+    CLDFrontAll(host, btns);
 }
 
 static UIView *CLDFindClassIn(UIView *root, NSString *name, int depth) {
@@ -884,9 +899,9 @@ static BOOL CLDLayoutPlates(UIView *bioRow, NSString *uid) {
         CGFloat h = CLDPlateHeight(kinds[i], uid, W);
         if (p.superview != bioRow) [bioRow addSubview:p];
         p.frame = CGRectMake(16, y, W, h);
-        [bioRow bringSubviewToFront:p];
         y += h + kPlateGap;
     }
+    CLDFrontAll(bioRow, views);
     return YES;
 }
 
@@ -947,7 +962,7 @@ static void CLDLayoutCapsules(UIView *header) {
         c.label.textColor = UIColor.labelColor;
         // Material 3 tonal chips: one surface, a breath of the accent (red for «не рекомендовано»); the icon tells them apart
         // 2.1.52: TikTok's own chips — a neutral surface; only the icon carries the colour
-        c.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:0.07];
+        c.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:0.1];
     }
     // 2.1.13 (owner: «новый вид профиля как у эталон, прям такой же»): the mod's plates are chips at the START of TikTok's
     // own row of chips (TTKProfileAdvancedSectionView: «TikTok Studio» …), inside the bio card. TikTok's chips move right
@@ -956,10 +971,11 @@ static void CLDLayoutCapsules(UIView *header) {
         UIScrollView *adv = (UIScrollView *)CLDFindClassIn(header, @"TTKProfileAdvancedSectionView", 8);
         static const void *kAdvInsetKey = &kAdvInsetKey;
         if ([adv isKindOfClass:UIScrollView.class] && !adv.hidden && adv.bounds.size.height >= 24) {
-            CGFloat h = MIN(24, adv.bounds.size.height - 4), y = (adv.bounds.size.height - h) / 2, x = 16, gap = 6;
+            CGFloat h = MIN(28, adv.bounds.size.height - 4), y = (adv.bounds.size.height - h) / 2, x = 16, gap = 8;
+            adv.clipsToBounds = YES;   // 2.1.54: never past the capsule
             NSMutableArray<CLDProfileCapsule *> *placed = [NSMutableArray array];
             for (CLDProfileCapsule *c in caps) {
-                c.label.font = [CLDTheme.shared bodyFontOfSize:12 weight:UIFontWeightMedium];
+                c.label.font = [CLDTheme.shared bodyFontOfSize:13 weight:UIFontWeightSemibold];
                 c.bounds = CGRectMake(0, 0, 100, h);
                 CGFloat w = MIN(220, [c fitWidth]);
                 if (c.superview != adv) [adv addSubview:c];
@@ -978,23 +994,24 @@ static void CLDLayoutCapsules(UIView *header) {
             }
             // in the list's content space: left of TikTok's first chip, which now starts after them
             CGFloat cx = 16 - room;
-            for (CLDProfileCapsule *c in placed) { c.frame = CGRectMake(cx, y, c.bounds.size.width, h); cx += c.bounds.size.width + gap; [adv bringSubviewToFront:c]; }
+            for (CLDProfileCapsule *c in placed) { c.frame = CGRectMake(cx, y, c.bounds.size.width, h); cx += c.bounds.size.width + gap; }
+            CLDFrontAll(adv, placed);
             return;
         }
     }
     CGFloat bioGap = [objc_getAssociatedObject(bioRow, kBioGapKey) doubleValue];
     if (newLook && bioRow && [objc_getAssociatedObject(bioRow, kBioRowKey) doubleValue] > bioGap + 1) {
-        CGFloat bh = 24, bx = 16, by = bioRow.bounds.size.height - bioGap - kCapRowH + (kCapRowH - bh) / 2, bend = bioRow.bounds.size.width - 16;
+        CGFloat bh = MIN(28, kCapRowH - 4), bx = 16, by = bioRow.bounds.size.height - bioGap - kCapRowH + (kCapRowH - bh) / 2, bend = bioRow.bounds.size.width - 16;
         for (CLDProfileCapsule *c in caps) {
-            c.label.font = [CLDTheme.shared bodyFontOfSize:12 weight:UIFontWeightMedium];
+            c.label.font = [CLDTheme.shared bodyFontOfSize:13 weight:UIFontWeightSemibold];
             c.bounds = CGRectMake(0, 0, 100, bh);
             CGFloat w = MIN([c fitWidth], bend - bx);
             if (w < 36) { [c removeFromSuperview]; continue; }
             if (c.superview != bioRow) [bioRow addSubview:c];
             c.frame = CGRectMake(bx, by, w, bh);
-            [bioRow bringSubviewToFront:c];
-            bx += w + 6;
+            bx += w + 8;
         }
+        CLDFrontAll(bioRow, caps);
         return;
     }
     // a) the own profile's pill row («TikTok Studio» …)
@@ -1076,9 +1093,9 @@ static void CLDLayoutCapsules(UIView *header) {
         if (x + w > endX) { [c removeFromSuperview]; continue; }   // no room on this line: never over TikTok's own
         if (c.superview != row) [row addSubview:c];
         c.frame = CGRectMake(x, round(midY - h / 2), w, h);
-        [row bringSubviewToFront:c];
         x += w + 6;
     }
+    CLDFrontAll(row, caps);
 }
 
 static void CLDLayoutPlate(UIView *header) {

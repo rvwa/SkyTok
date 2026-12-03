@@ -23,6 +23,7 @@
 // video at rest is watched for N seconds or to its end (TikTok's own progress bar says where it is),
 // a photo post's pictures are turned every few seconds, then the feed goes to the next one — by
 // scrolling TikTok's own feed list, as a swipe does.
+#import "CLDFront.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import "CLDSettings.h"
@@ -670,7 +671,7 @@ static void CLDRefreshSide(UIView *feed) {
     const CGFloat S = 34;
     CGFloat top = feed.window.safeAreaInsets.top + 112, x = feed.bounds.size.width - 15 - S;
     if (b.superview != feed) [feed addSubview:b];
-    [feed bringSubviewToFront:b];
+    CLDFront(feed, b);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     CGRect f = CGRectMake(x, top, S, S);

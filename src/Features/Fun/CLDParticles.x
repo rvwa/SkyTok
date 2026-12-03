@@ -11,7 +11,14 @@
 #import "CLDLogger.h"
 
 static NSInteger CLDParticleKind(void) { NSInteger k = [CLDSettings.shared integerForKey:@"particles.kind"]; return k >= 0 && k <= 4 ? k : 0; }
-static NSInteger CLDParticleWhere(void) { NSInteger w = [CLDSettings.shared integerForKey:@"particles.where"]; return w >= 0 && w <= 2 ? w : 0; }
+// 2.1.54 (owner: «сделай, чтобы частицы можно было прям везде врубить; настройка плотности, скорости»): 3 = everywhere (a
+// window of their own over the app that takes no touches); particles.density 0.25–3 and particles.speed 0.3–3 multiply.
+static NSInteger CLDParticleWhere(void) { NSInteger w = [CLDSettings.shared integerForKey:@"particles.where"]; return w >= 0 && w <= 3 ? w : 0; }
+static double CLDParticleMul(NSString *key, double lo, double hi) {
+    id v = [CLDSettings.shared objectForKey:key];
+    double d = [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 1;
+    return d >= lo && d <= hi ? d : 1;
+}
 NSURL *CLDParticleOwnURL(void) { return [CLDFilesDir(@"particles") URLByAppendingPathComponent:@"own.png"]; }
 // The settings' «Своя картинка»: kept at most 96 px on the long side (the particle is drawn about 16 pt).
 void CLDParticleSaveImage(UIImage *img) {
@@ -135,7 +142,14 @@ static NSArray<CAEmitterCell *> *CLDCells(NSInteger kind) {
 - (void)setKind:(NSInteger)kind {
     _kind = kind;
     ((CAEmitterLayer *)self.layer).emitterCells = CLDCells(kind);
-    ((CAEmitterLayer *)self.layer).birthRate = [CLDSettings.shared perfMode] ? 0.5 : 1;   // «Режим производительности»: half as many
+    [self applyTuning];
+}
+- (void)applyTuning {
+    CAEmitterLayer *e = (CAEmitterLayer *)self.layer;
+    double density = CLDParticleMul(@"particles.density", 0.25, 3), speed = CLDParticleMul(@"particles.speed", 0.3, 3);
+    e.birthRate = (float)(density * ([CLDSettings.shared perfMode] ? 0.5 : 1));   // «Режим производительности»: half as many
+    e.velocity = (float)speed;
+    e.lifetime = (float)(1.0 / speed);   // slower ones live longer, so they still cross the screen
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -151,7 +165,7 @@ static void CLDParticlesOn(UIViewController *vc, BOOL chat) {
     UIView *root = vc.view;
     CLDParticleView *p = objc_getAssociatedObject(vc, kParticlesKey);
     NSInteger kind = CLDParticleKind(), where = CLDParticleWhere();
-    BOOL want = kind > 0 && root.window && (where == 0 || (where == 1 && !chat) || (where == 2 && chat));
+    BOOL want = kind > 0 && root.window && (where == 0 || (where == 1 && !chat) || (where == 2 && chat));   // 3: the window does it
     if (!want) { [p removeFromSuperview]; objc_setAssociatedObject(vc, kParticlesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
     if (!p) {
         p = [[CLDParticleView alloc] initWithFrame:root.bounds];
@@ -159,8 +173,44 @@ static void CLDParticlesOn(UIViewController *vc, BOOL chat) {
         objc_setAssociatedObject(vc, kParticlesKey, p, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (p.kind != kind || kind == 4) p.kind = kind;
+    else [p applyTuning];
     if (p.superview != root) [root addSubview:p];
     else if (root.subviews.lastObject != p) [root bringSubviewToFront:p];
+}
+
+// «Везде»: one window over the app, below the system's alerts; it takes no touch (they reach the app's windows under it).
+@interface CLDParticleWindow : UIWindow
+@end
+@implementation CLDParticleWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event { return nil; }
+@end
+static CLDParticleWindow *gParticleWindow;
+static void CLDParticlesEverywhere(void) {
+    NSInteger kind = CLDParticleKind();
+    BOOL want = kind > 0 && CLDParticleWhere() == 3;
+    if (!want) { gParticleWindow.hidden = YES; gParticleWindow = nil; return; }
+    UIWindowScene *scene = nil;
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes)
+        if ([sc isKindOfClass:UIWindowScene.class] && sc.activationState == UISceneActivationStateForegroundActive) scene = (UIWindowScene *)sc;
+    if (!scene) return;
+    if (!gParticleWindow || gParticleWindow.windowScene != scene) {
+        gParticleWindow.hidden = YES;
+        gParticleWindow = [[CLDParticleWindow alloc] initWithWindowScene:scene];
+        gParticleWindow.windowLevel = UIWindowLevelNormal + 5;
+        gParticleWindow.userInteractionEnabled = NO;
+        gParticleWindow.backgroundColor = UIColor.clearColor;
+        UIViewController *vc = [UIViewController new];
+        vc.view.backgroundColor = UIColor.clearColor;
+        vc.view.userInteractionEnabled = NO;
+        gParticleWindow.rootViewController = vc;
+        CLDParticleView *p = [[CLDParticleView alloc] initWithFrame:vc.view.bounds];
+        p.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        p.tag = 0x5C1D;
+        [vc.view addSubview:p];
+        gParticleWindow.hidden = NO;
+    }
+    CLDParticleView *p = [gParticleWindow.rootViewController.view viewWithTag:0x5C1D];
+    if (p.kind != kind || kind == 4) p.kind = kind; else [p applyTuning];
 }
 static void CLDParticlesOff(UIViewController *vc) {
     CLDParticleView *p = objc_getAssociatedObject(vc, kParticlesKey);
@@ -192,4 +242,7 @@ BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;
     %init;
+    void (^refresh)(NSNotification *) = ^(__unused NSNotification *n) { @try { CLDParticlesEverywhere(); } @catch (__unused NSException *e) {} };
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:refresh];
+    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:refresh];
 }

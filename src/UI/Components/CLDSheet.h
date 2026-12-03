@@ -11,6 +11,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, readonly, getter=isClosing) BOOL closing;   // 0.84: on its way out
 
+// 2.1.54 (owner: «убери везде эти плавающие окна; где настроить — штука, которая разворачивается по нажатию»): a host may
+// show a choice in place (the mod's menu opens it under the row that asked); YES = handled, no sheet.
+extern BOOL (^CLDSheetInlineOptions)(UIViewController *host, NSString *title, NSArray<NSString *> *options, NSArray<UIColor *> *swatches,
+                                     NSArray<UIImage *> *images, NSInteger selected, void (^onPick)(NSInteger index));
+
 // Single choice. onPick fires right away (live apply), then the sheet closes.
 + (void)showOptionsFrom:(UIViewController *)host
                   title:(NSString *)title

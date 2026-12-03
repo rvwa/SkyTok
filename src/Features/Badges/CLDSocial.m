@@ -375,6 +375,12 @@ static void CLDSocialSyncSelf(void) {
     id onServer = CLDSocialMe(uid)[@"gp"];
     NSString *serverGP = [onServer isKindOfClass:NSString.class] ? onServer : @"";
     if (![gp isEqualToString:serverGP]) f[@"gp"] = gp.length ? gp : (id)NSNull.null;
+    // 2.1.54: the user's own nickname gradient ("ng": {"c": [...], "s": seconds}); compared with the server's copy
+    {
+        NSDictionary *ng = [CLDRegistry.shared mayGradientUID:uid] ? [CLDRegistry.shared myOwnGradient] : nil;
+        id ngServer = CLDSocialMe(uid)[@"ng"];
+        if (!(ng ? [ng isEqual:ngServer] : !ngServer)) f[@"ng"] = ng ?: (id)NSNull.null;
+    }
     // 2.1.48: the frame worn (avatar.frameID) for the others' phones
     id frPick = [CLDSettings.shared objectForKey:@"avatar.frameID"];
     NSString *fr = [frPick isKindOfClass:NSString.class] ? frPick : @"";

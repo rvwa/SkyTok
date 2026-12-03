@@ -446,12 +446,18 @@ static void CLDAmbientTick(void) {
         CGRect pic = CGRectMake(fit.origin.x, fit.origin.y + fit.size.height * top, fit.size.width, fit.size.height * (bottom - top));
         CGRect band = [pv2 convertRect:pic toView:host2];
         CGRect hb = host2.bounds;
-        BOOL bars = band.size.height < hb.size.height - 48 || band.size.width < hb.size.width - 48;
+        // 2.1.54 (owner: «всё так же чуток рамку по бокам видео эмбиент создаёт», «эмбиент вообще на масштаб видео не должен
+        // влиять»): the band measured from the engine's size could come out a little narrower than the picture TikTok
+        // draws, and the glow then covered its sides (as if the video were cropped or zoomed). The glow fills only the
+        // bars above and below: the band always spans the whole width.
+        band.origin.x = CGRectGetMinX(hb);
+        band.size.width = hb.size.width;
+        BOOL bars = band.size.height < hb.size.height - 48;
         if (!bars) { CLDAmbientOff(host2); return; }
         // 2.1.52 (owner: «иногда все видео в эмбиент-режиме на секунду падает и только квадратик остаётся»): while the player
         // is between sizes (a page coming, a rotation) the picture's band came out tiny, and the black glow covered all but
         // that square. A band that is not a believable picture (too small, or off the screen's middle) shows no glow.
-        BOOL believable = band.size.width >= hb.size.width * 0.5 && band.size.height >= hb.size.height * 0.18
+        BOOL believable = band.size.height >= hb.size.height * 0.18
                        && CGRectContainsPoint(CGRectInset(band, -hb.size.width * 0.1, -hb.size.height * 0.1), CGPointMake(CGRectGetMidX(hb), CGRectGetMidY(hb)));
         if (!believable) { CLDAmbientOff(host2); CLDAmbientWhy(@"picture band not believable"); return; }
         CLDAmbientGlow *g = objc_getAssociatedObject(host2, kGlowKey);

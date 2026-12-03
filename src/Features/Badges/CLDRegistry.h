@@ -58,6 +58,7 @@ NSArray<NSNumber *> *CLDPeerGradient(NSString *uid);   // 2.1.7: the reference's
 @property (nonatomic) uint32_t nickHex2;      // second gradient stop
 @property (nonatomic) BOOL nickGradient;      // YES → horizontal nickHex→nickHex2 gradient
 @property (nonatomic, copy) NSArray<NSNumber *> *nickStops;   // 2.1.7: 3+ stops (the reference), nickHex/nickHex2 = first/last
+@property (nonatomic) double nickFlow;        // 2.1.54: seconds of one colour pass; 0 = still, <0 = the default
 @property (nonatomic, copy) NSString *uid;
 @end
 
@@ -103,6 +104,7 @@ extern NSString * const CLDBadgesFeedURL;       // default badges server URL; em
 // Panel (owner / developer)
 - (NSArray<NSString *> *)allUIDs;               // every uid with an entry (local ∪ shared)
 - (BOOL)setBadge:(NSString *)bid granted:(BOOL)on forUID:(NSString *)uid name:(NSString *)name nick:(NSString *)nick;
+- (BOOL)setFrame:(NSString *)fid granted:(BOOL)on forUID:(NSString *)uid name:(NSString *)name;   // 2.1.54: badges.json entry "frames"
 - (NSString *)createCustomBadgeTitled:(NSString *)title desc:(NSString *)desc forUID:(NSString *)uid
                                  name:(NSString *)name nick:(NSString *)nick;   // nil if not allowed
 - (void)removeUID:(NSString *)uid;              // owner only
@@ -139,6 +141,12 @@ extern NSString * const CLDBadgesFeedURL;       // default badges server URL; em
 - (NSString *)pickedGradient;                   // bid whose gradient the nick uses; nil → default
 - (void)setPickedGradient:(NSString *)bid;
 - (BOOL)nickGradientOn;
+// 2.1.54 (owner): a gradient of one's own (2–3 colours and the flow speed) — supporter, developer, owner, a custom badge,
+// or the «nickgrad» grant. No other badge colours the nickname.
+- (BOOL)mayGradientUID:(NSString *)uid;
+- (NSDictionary *)entryForUID:(NSString *)uid handle:(NSString *)handle;   // the raw badges.json entry (local first)
+- (NSDictionary *)myOwnGradient;                // {"c": ["#RRGGBB"…], "s": seconds} or nil
+- (void)setMyOwnGradient:(NSDictionary *)g;     // nil clears it
 - (void)setNickGradientOn:(BOOL)on;
 
 + (NSString *)normalizeUsername:(NSString *)raw;  // trims, strips "@", lowercases; nil if empty

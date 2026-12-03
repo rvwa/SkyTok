@@ -55,6 +55,8 @@ const CATALOG = [
   // 2.1.48 (owner 02.12): промокодеры (also given by a promo code), joke and thanks badges
   ["promocoder", "Промокодер"], ["promocoder_secret", "Секретный промокодер"], ["dolbaeb", "dolbaeb"],
   ["artist", "Рисовальщик"], ["burgerking", "Бургер Кинг"],
+  // 2.1.54 (owner 03.12): not a badge, a right: own nick gradient without a badge (the mod never shows it as a badge)
+  ["nickgrad", "Свой градиент ника"],
 ];
 // 2.1.7 (owner): «Медийка» — for people who make adverts and videos about SkyTok; any admin gives it.
 // Only the owner gives these (the mod accepts them only as the owner's grants); an admin with a token gives the rest.
@@ -66,7 +68,7 @@ const GENITIVE = {
   manager: "менеджера", helper: "«Помощь в разработке»", idea: "«Фишка-дел»",
   friend: "«Друг»", sweet: "«Сладость»", zhyrny: "«Жырный СкайТокер»", media: "«Медийка»",
   promocoder: "промокодера", promocoder_secret: "секретного промокодера", dolbaeb: "«dolbaeb»", artist: "«Рисовальщик»",
-  burgerking: "«Бургер Кинг»",
+  burgerking: "«Бургер Кинг»", nickgrad: "права на свой градиент ника",
 };
 const EMOJI = { developer: "💻", supporter: "💖", old: "⏳", bughunter: "🐞", tester: "🧪", manager: "🛡", helper: "⚙️", idea: "💡", friend: "🤝", sweet: "🍬", zhyrny: "🍔", media: "🎬", promocoder: "🎟", promocoder_secret: "🗝", dolbaeb: "💩", artist: "🎨", burgerking: "🍔" };
 const OWNER_LABEL = "небесного";   // «… от небесного» — the owner; other admins set theirs with «подпись …»
@@ -736,7 +738,7 @@ const HELP_OWNER = () => HELP_ADMIN() + "\n\nВладельцу:" +
   "\n• <code>/unlink @юзернейм</code>: отвязать его Telegram от аккаунта Sky Patcher" +
   "\n• <code>баг-хантер 1 @ник</code> или <code>баг-хантер 2 @ник</code>: выдать Bug Hunter (1 → 2 только повышает)" +
   "\n• <code>промокод значки [кол-во|∞] [7д|12ч] [обычный|секретный|без] [заметка]</code>: новый код XXXX-XXXX-XXXX. " +
-  "Значки через запятую (<code>supporter,old</code>, «-»: только значок промокодера). По умолчанию: 1 активация, без срока, «обычный»." +
+  "Значки через запятую (<code>supporter,nickgrad</code>, «-»: без значков, тогда укажи «обычный» или «секретный»). По умолчанию: 1 активация, без срока, без значка промокодера." +
   "\n  Пример: <code>промокод supporter 10 7д секретный розыгрыш в тгк</code>" +
   "\n• <code>промокоды</code>: список; <code>промокод XXXX-XXXX-XXXX</code>: статистика, кто активировал, отзыв." +
   "\nБот отвечает только владельцу.";
@@ -776,7 +778,7 @@ async function promoCommand(msg, args) {
   const badges = words[0] === "-" ? [] : words[0].split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
   const unknown = badges.filter((b) => !TITLES[b] || b === "owner");
   if (unknown.length) return send(msg.chat.id, `Нет таких значков: ${esc(unknown.join(", "))}.\nЕсть: <code>${CATALOG.map(([b]) => b).join(", ")}</code>`);
-  let uses = 1, until = null, kind = "обычный", i = 1;
+  let uses = 1, until = null, kind = "без", i = 1;   // 2.1.54 (owner 03.12): no промокодер badge unless asked
   for (; i < words.length; i++) {
     const w = words[i].toLowerCase();
     if (/^\d+$/.test(w)) uses = Number(w);

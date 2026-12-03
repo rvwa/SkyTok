@@ -27,11 +27,14 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <os/lock.h>
+#import <dlfcn.h>
+#import <mach-o/getsect.h>
 #import "CLDSettings.h"
 #import "CLDTheme.h"
 #import "CLDAvatarHook.h"
 #import "CLDLogger.h"
 
+static void CLDFindModRange(void);
 static volatile BOOL gTint = NO;
 static volatile BOOL gSurf = NO;   // feature.accentSurfaces: neutral plates / chips in accent tones too
 static volatile BOOL gText = NO;   // feature.accentText: dark / grey text and glyph tints in accent tones
@@ -439,6 +442,7 @@ BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;   // 2.1.1 version gate: a revoked version installs nothing
     gCGCache = [NSMutableDictionary dictionary];
+    CLDFindModRange();
     CLDAccentTintRefresh();
     CLDInstallColorFactories();
     [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:nil
@@ -485,6 +489,20 @@ BOOL CLDModDisabled(void);
 
 // 0.69: the mod's own named layers («cld.…»: the konata wave, colour swatches, avatar outline)
 // carry colours the user picked — a red wave or swatch must stay red.
+// 2.1.54 (owner: «почему-то девелопер стал фиолетовым»): the badge gradients (green → sky blue) were not named and fell
+// into the cyan band. Any colour set by the mod's own code (the caller's address lies in this library) stays as it is.
+static uintptr_t gModLo, gModHi;
+static void CLDFindModRange(void) {
+    Dl_info d;
+    if (!dladdr((const void *)&CLDFindModRange, &d) || !d.dli_fbase) return;
+    unsigned long size = 0;
+    uint8_t *text = getsegmentdata((const struct mach_header_64 *)d.dli_fbase, "__TEXT", &size);
+    if (text && size) { gModLo = (uintptr_t)text; gModHi = (uintptr_t)text + size; }
+}
+static inline BOOL CLDFromMod(void *ra) {
+    uintptr_t a = (uintptr_t)ra & 0x0000000FFFFFFFFFULL;
+    return gModHi && a >= gModLo && a < gModHi;
+}
 static inline BOOL CLDOwnLayer(CALayer *l) { return [l.name hasPrefix:@"cld."]; }
 
 // 0.84 (owner's photo 5: a heart in a chat painted in the accent): shapes drawn inside chats, emoji
@@ -497,10 +515,10 @@ static BOOL CLDShapeIsArtwork(CALayer *l) {
 }
 %hook CAShapeLayer
 - (void)setFillColor:(CGColorRef)color {
-    %orig(CLDOwnLayer((CALayer *)self) || CLDShapeIsArtwork((CALayer *)self) ? color : CLDTintCG(color));
+    %orig(CLDFromMod(__builtin_return_address(0)) || CLDOwnLayer((CALayer *)self) || CLDShapeIsArtwork((CALayer *)self) ? color : CLDTintCG(color));
 }
 - (void)setStrokeColor:(CGColorRef)color {
-    %orig(CLDOwnLayer((CALayer *)self) || CLDShapeIsArtwork((CALayer *)self) ? color : CLDTintCG(color));
+    %orig(CLDFromMod(__builtin_return_address(0)) || CLDOwnLayer((CALayer *)self) || CLDShapeIsArtwork((CALayer *)self) ? color : CLDTintCG(color));
 }
 %end
 
@@ -615,6 +633,7 @@ static NSArray *CLDTintGradientColors(NSArray *colors) {
 
 %hook CAGradientLayer
 - (void)setColors:(NSArray *)colors {
+    if (CLDFromMod(__builtin_return_address(0)) || CLDOwnLayer((CALayer *)self)) { %orig(colors); return; }
     NSArray *dark = nil;
     @try { dark = CLDDarkGradientColors(colors, (CALayer *)self); } @catch (__unused NSException *e) {}
     %orig(dark ?: CLDTintGradientColors(colors));
@@ -683,7 +702,7 @@ static UIColor *CLDDarkChrome(CGColorRef color, id delegate) {
 
 %hook CALayer
 - (void)setBackgroundColor:(CGColorRef)color {
-    if (CLDOwnLayer((CALayer *)self)) {
+    if (CLDFromMod(__builtin_return_address(0)) || CLDOwnLayer((CALayer *)self)) {
         %orig(color);
         return;
     }

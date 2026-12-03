@@ -46,6 +46,9 @@ static BOOL CLDGhostOn(void) {
 static BOOL CLDGhostFor(NSString *kind) {
     if (!CLDGhostOn()) return NO;
     id v = [CLDSettings.shared objectForKey:[@"ghost." stringByAppendingString:kind]];
+    // 2.1.54 (owner: «не сохраняются просмотренные видео в недавно просмотренных»): hiding video views drops the play's
+    // stats request, and TikTok's watch history is written from that very request. It is off unless switched on itself.
+    if (!v && [kind isEqualToString:@"views"]) return NO;
     return !v || [v boolValue];
 }
 

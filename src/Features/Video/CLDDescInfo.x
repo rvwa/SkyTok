@@ -3,6 +3,7 @@
 // and a small ⓘ sits where it starts; a tap shows the caption (and hides the button). The
 // next video — another caption text in the reused label — starts hidden again.
 // TikTok's label keeps its place in the layout (alpha only), so nothing else moves.
+#import "CLDFront.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import "CLDSettings.h"
@@ -63,7 +64,7 @@ static void CLDDescInfoApply(UIView *l) {
         objc_setAssociatedObject(l, kInfoBtnKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (b.superview != l.superview) [l.superview addSubview:b];
-    [l.superview bringSubviewToFront:b];
+    CLDFront(l.superview, b);
     b.hidden = NO;
     b.alpha = 1;
     b.frame = CGRectMake(CGRectGetMinX(l.frame) - 4, CGRectGetMinY(l.frame) - 3, 26, 26);

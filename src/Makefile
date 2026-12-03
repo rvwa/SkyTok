@@ -9,7 +9,7 @@ TWEAK_NAME = SkyTok
 SkyTok_FILES = Tweak.x \
                   UI/Components/CLDStickerPicker.m UI/Components/CLDScrollAnimPicker.m \
                   Core/CLDLogger.m \
-                  Features/Debug/CLDCrashCatch.m Features/Debug/CLDAutoReport.m \
+                  Features/Debug/CLDCrashCatch.m Features/Debug/CLDAutoReport.m Features/Debug/CLDReportConsent.m Features/Camera/CLDColorFlash.x \
                   Features/Debug/CLDFollowLog.x \
                   Features/Fun/CLDParticles.x \
                   Core/CLDFiles.m \
@@ -50,7 +50,7 @@ SkyTok_FILES = Tweak.x \
                   Features/Video/CLDSeekWave.x \
                   Features/Theme/CLDAccentTint.x \
                   Features/Comments/CLDCommentTools.x \
-                  Features/Like/CLDLikeMorph.x Features/Like/CLDDislike.x \
+                  Features/Like/CLDLikeMorph.x \
                   Features/M3/CLDM3Hook.x \
                   Features/Loader/CLDMorphLoader.m \
                   Features/Loader/CLDLoaderHook.x \
@@ -95,7 +95,7 @@ SkyTok_FILES = Tweak.x \
                   Features/Fun/CLDMotionBlur.x Features/Fun/CLDPranks.x \
                   Features/Inbox/CLDMessageTime.x \
                   UI/Components/CLDInfoCard.m \
-                  UI/Components/CLDColorPicker.m \
+                  UI/Components/CLDColorPicker.m UI/Components/CLDNickGradEditor.m \
                   UI/Components/CLDPanel.m \
                   Features/Video/CLDVideoMeta.x \
                   Features/Video/CLDRoundCovers.x \

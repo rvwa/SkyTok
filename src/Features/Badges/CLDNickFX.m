@@ -34,6 +34,7 @@ static BOOL CLDFXKey(NSString *k) {
 static const void *kSheenBoxKey = &kSheenBoxKey;
 static const void *kSheenTextKey = &kSheenTextKey;
 static const void *kSheenTriesKey = &kSheenTriesKey;
+static const void *kSheenSecsKey = &kSheenSecsKey;
 static NSHashTable<UIView *> *gSheenLabels;
 static NSTimer *gSheenTimer;
 
@@ -169,7 +170,8 @@ static void CLDSheenPass(UIView *label) {
     CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"position.x"];
     a.fromValue = @(-period);
     a.toValue = @0;
-    a.duration = 2.6;
+    double secs = [objc_getAssociatedObject(label, kSheenSecsKey) doubleValue];
+    a.duration = secs > 0.3 ? secs : 2.6;   // 2.1.54: the holder's own speed
     a.beginTime = CACurrentMediaTime() + fmod(MAX(0, CGRectGetMinX(onScreen)), 320) / 320.0 * 0.35;   // a slow wave down a list
     a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
     a.removedOnCompletion = YES;
@@ -179,9 +181,21 @@ static void CLDSheenPass(UIView *label) {
 
 static void CLDSheenTick(void) {
     if (!CLDFXAllowed() || !CLDFXKey(@"nick.shimmer")) return;
-    for (UIView *l in gSheenLabels.allObjects) CLDSheenPass(l);
+    for (UIView *l in gSheenLabels.allObjects) {
+        CALayer *box = objc_getAssociatedObject(l, kSheenBoxKey);
+        if ([box.sublayers.firstObject animationForKey:@"cld.sheen"]) continue;   // a slow pass is still going
+        CLDSheenPass(l);
+    }
 }
 
+void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops);
+void CLDNickSheenSpeed(UIView *label, BOOL want, NSArray<NSNumber *> *stops, double secs) {
+    if (![label isKindOfClass:UIView.class]) return;
+    // 0 = a still gradient; otherwise one pass takes this long, and the passes follow one another without the long pause
+    if (secs == 0) want = NO;
+    objc_setAssociatedObject(label, kSheenSecsKey, secs > 0 ? @(secs) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CLDNickSheen(label, want, stops);
+}
 void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops) {
     if (![label isKindOfClass:UIView.class]) return;
     CALayer *box = objc_getAssociatedObject(label, kSheenBoxKey);

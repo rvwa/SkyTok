@@ -77,7 +77,8 @@ static CGFloat CLDKonataWaveY(CGFloat x, CGFloat lambda, CGFloat A) {
     // pattern and still gains exactly 4 turns over it, so the endless slide stays seamless.
     // 0.76 (owner: «верни, чтобы волны были просто волны, всегда на одном уровне, только волна на
     // несколько пикселей больше/меньше»): one plain sine at a fixed level; each crest only ±1.5 pt.
-    CGFloat amp = A + 1.5 * sin(2 * M_PI * x / L) * (A > 0 ? 1 : 0);
+    // 2.1.54 (owner: «волны для конат — менее частые взлёты, всё плавно, как на фото»): the crests barely differ (±0.4 pt)
+    CGFloat amp = A + 0.4 * sin(2 * M_PI * x / L) * (A > 0 ? 1 : 0);
     return amp * sin(x / lambda * 2 * M_PI);
 }
 
@@ -497,7 +498,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     // slowly breathing taller and flatter — livelier, same cost (one path, two animations).
     // 2.1.52 (owner: «волна для конат должна быть прям 1 в 1 как на фото 2, такая толстая»): the photo's line, measured on
     // it: a crest every ~36 pt, ~3.5 pt high, ~3 pt thick, round ends
-    const CGFloat lambda = 36, A = 3.5, L = lambda * 4, H = A * 1.6;
+    const CGFloat lambda = 64, A = 4, L = lambda * 4, H = A * 1.6;   // 2.1.54: a crest every 64 pt, smooth
     UIBezierPath *p = [UIBezierPath bezierPath];
     [p moveToPoint:CGPointMake(0, H)];
     for (CGFloat x = 0; x <= width + L; x += 2) [p addLineToPoint:CGPointMake(x, H + CLDKonataWaveY(x, lambda, A))];
@@ -512,7 +513,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     CABasicAnimation *flow = [CABasicAnimation animationWithKeyPath:@"position.x"];
     flow.fromValue = @0;
     flow.toValue = @(-L);
-    flow.duration = 2.2 * 4;
+    flow.duration = 3.2 * 4;   // 2.1.54: slower, the longer waves glide
     flow.repeatCount = HUGE_VALF;
     flow.removedOnCompletion = NO;
     CLDCapRate(flow, 60);
@@ -1463,7 +1464,7 @@ static const CGFloat kRealH = 300;   // the preview shows the bottom 300 pt of t
     _bar.layer.cornerRadius = 27 * s;
     CGFloat ground = (barTop + 20 + _offset) * s;
     UIBezierPath *p = [UIBezierPath bezierPath];
-    CGFloat A = 4.2, lambda = 48;   // the menu preview, scaled like the real wave
+    CGFloat A = 4, lambda = 64;   // the menu preview, as the real wave
     [p moveToPoint:CGPointMake(0, ground)];
     for (CGFloat x = 0; x <= w; x += 2) [p addLineToPoint:CGPointMake(x, ground + CLDKonataWaveY(x, lambda, A))];
     CLDKonataPaintWave(_wave, 0.6);

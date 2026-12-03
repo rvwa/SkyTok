@@ -397,7 +397,9 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
 
 // 2.1.48 (owner: «как должны отображаться бейджики в профиле: если их больше двух, первый и второй отображаются, а
 // остальные сворачиваются в такие точки, и при нажатии — окно», photo 25): two chips and a dots chip, everywhere.
-- (BOOL)folds { return _defs.count > 2; }
+// 2.1.54 (owner: «убери эти точки вместо бейджей, сделай как раньше» / «сделай, что точки вместо значков можно
+// вырубить»): the folding is a switch now (badges.fold, off by default) and its dots show every badge's colours.
+- (BOOL)folds { return _defs.count > 2 && [CLDSettings.shared boolForKey:@"badges.fold"]; }
 - (NSUInteger)fitCount:(CGFloat)h maxWidth:(CGFloat)maxW {
     if ([self folds]) return MIN((NSUInteger)2, maxW >= 3 * (h + CLDGap(h)) - CLDGap(h) ? 2 : maxW >= 2 * (h + CLDGap(h)) - CLDGap(h) ? 1 : 0);
     NSUInteger n = _defs.count;
@@ -481,15 +483,19 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
         _more.hidden = YES;
         _dots.hidden = NO;
         _dots.frame = CGRectMake(x, 0, h, h);
-        while (_dots.subviews.count < 4) [_dots addSubview:[UIView new]];
-        CGFloat d = floor(h * 0.42), gap = h - 2 * d;
-        for (NSUInteger i = 0; i < 4; i++) {
+        // every badge the user has, one dot each: 2×2 up to four, 3×3 up to nine
+        NSUInteger n = MIN((NSUInteger)9, _defs.count), side = n > 4 ? 3 : 2;
+        while (_dots.subviews.count < 9) [_dots addSubview:[UIView new]];
+        CGFloat gap = floor(h * (side == 3 ? 0.08 : 0.12)), d = floor((h - gap * (side - 1)) / side);
+        CGFloat off = floor((h - (d * side + gap * (side - 1))) / 2);
+        for (NSUInteger i = 0; i < 9; i++) {
             UIView *dot = _dots.subviews[i];
-            CLDBadgeDef *def = _visible + i < _defs.count ? _defs[_visible + i] : nil;
+            CLDBadgeDef *def = i < n ? _defs[i] : nil;
             dot.hidden = def == nil;
-            dot.frame = CGRectMake((i % 2) * (d + gap), (i / 2) * (d + gap), d, d);
+            if (!def) continue;
+            dot.frame = CGRectMake(off + (i % side) * (d + gap), off + (i / side) * (d + gap), d, d);
             dot.layer.cornerRadius = d / 2;
-            dot.backgroundColor = def ? [CLDTheme colorFromHex:def.c1] : nil;
+            dot.backgroundColor = [CLDTheme colorFromHex:def.hasTint ? def.tintHex : def.c1];
         }
         return;
     }
