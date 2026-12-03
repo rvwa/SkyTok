@@ -94,8 +94,12 @@ static void CLDScrollApply(UIScrollView *tv) {
     // feed to the page with an animation of its own, which never calls -setContentOffset: on the way — the pages stood
     // still there and jumped flat at the end, and the stack (most of it happens in that glide) was not seen at all. The
     // offset is read from what is on screen now (the layer's presentation), every frame while the feed moves.
+    // 2.1.52 (owner: «стопка очень лаганная, всё дёргается»): under a finger (and in the free deceleration) the offset is
+    // set every frame through -setContentOffset:, and the presentation layer is still the previous frame's: the held page
+    // lagged one frame and shook. The presentation is read only for TikTok's own animated glide.
     CALayer *shown = tv.layer.presentationLayer;
-    CGFloat y = shown ? shown.bounds.origin.y : tv.contentOffset.y;
+    BOOL glide = !tv.isTracking && !tv.isDecelerating && tv.layer.animationKeys.count > 0;
+    CGFloat y = glide && shown ? shown.bounds.origin.y : tv.contentOffset.y;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     for (UIView *cell in CLDPages(tv)) {
@@ -124,6 +128,10 @@ static void CLDScrollApply(UIScrollView *tv) {
             t = CATransform3DTranslate(t, 0, pivot, 0);
             t = CATransform3DRotate(t, -p * M_PI_2, 1, 0, 0);
             t = CATransform3DTranslate(t, 0, -pivot, 0);
+            // 2.1.52 (owner: «куб дёргается, какие-то полосы появляются»): the two faces met edge to edge and the seam showed
+            // as a line; each face is a hair bigger (they overlap at the edge) and its edges are smoothed.
+            t = CATransform3DScale(t, 1.004, 1.004, 1);
+            cell.layer.allowsEdgeAntialiasing = YES;
             cell.layer.transform = t;
             cell.layer.zPosition = 0;
             CLDShade(cell).opacity = 0.6 * fabs(p);

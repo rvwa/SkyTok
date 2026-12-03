@@ -71,7 +71,7 @@ const GENITIVE = {
 const EMOJI = { developer: "💻", supporter: "💖", old: "⏳", bughunter: "🐞", tester: "🧪", manager: "🛡", helper: "⚙️", idea: "💡", friend: "🤝", sweet: "🍬", zhyrny: "🍔", media: "🎬", promocoder: "🎟", promocoder_secret: "🗝", dolbaeb: "💩", artist: "🎨", burgerking: "🍔" };
 const OWNER_LABEL = "небесного";   // «… от небесного» — the owner; other admins set theirs with «подпись …»
 const isCustom = (bid) => /^c\d+$/.test(bid);
-const FRAMES = [["catears", "Кошачьи ушки"], ["catears2", "Ушки · глитч"]];
+const FRAMES = [["catears", "Кошачьи ушки"], ["catears2", "Ушки · тёмные"], ["tilkayo", "Тилькайо-коната"]];
 
 fs.mkdirSync(DATA, { recursive: true, mode: 0o700 });
 

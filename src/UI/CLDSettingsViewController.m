@@ -59,7 +59,8 @@ void CLDSocialSyncSoon(void);   // CLDSocial.m (2.1.48)
 static NSString *CLDFrameTitle(NSString *fid) {
     if (!fid.length) return CLDL(@"нет");
     if ([fid isEqualToString:@"catears"]) return CLDL(@"Кошачьи ушки");
-    if ([fid isEqualToString:@"catears2"]) return CLDL(@"Кошачьи ушки · глитч");
+    if ([fid isEqualToString:@"catears2"]) return CLDL(@"Кошачьи ушки · тёмные");
+    if ([fid isEqualToString:@"tilkayo"]) return CLDL(@"Тилькайо-коната");
     return CLDL(@"Ангельское свечение");
 }
 BOOL CLDSocialLastWasOtherDevice(void);
@@ -477,6 +478,43 @@ static CGFloat CLDScreenCornerRadius(void) {
 }
 - (BOOL)accessibilityPerformEscape { [self close]; return YES; }
 @end
+
+
+// 2.1.52 (owner: «не всё в одной куче, а всё разворачивается (настройки для функции)», the reference's disclosure): a function's
+// own settings opened under its row, as one more stretch of the same list.
+@interface CLDFnBody : UIView
+- (instancetype)initWithRows:(NSArray<CLDRowView *> *)rows;
+@end
+@implementation CLDFnBody {
+    NSArray<CLDRowView *> *_rows;
+}
+- (instancetype)initWithRows:(NSArray<CLDRowView *> *)rows {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        _rows = rows;
+        CGFloat h = 0;
+        for (NSUInteger i = 0; i < rows.count; i++) {
+            CLDRowView *row = rows[i];
+            row.tileTop = i == 0 ? 14 : 4;
+            row.tileBottom = i + 1 == rows.count ? 14 : 4;
+            row.tileFill = [CLDTheme.shared.textPrimary colorWithAlphaComponent:0.05];
+            [self addSubview:row];
+            h += [row preferredHeight] + (i ? 2 : 0);
+        }
+        self.bounds = CGRectMake(0, 0, 320, h);
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat y = 0, W = self.bounds.size.width;
+    for (CLDRowView *row in _rows) {
+        CGFloat h = [row preferredHeight];
+        row.frame = CGRectMake(0, y, W, h);
+        y += h + 2;
+    }
+}
+@end
+static NSMutableSet<NSString *> *gFnOpen;   // functions whose settings are open under their row (kept across rebuilds)
 
 @implementation CLDSettingsViewController {
     BOOL _didAnimateEntrance;   // entrance stagger runs once per presentation
@@ -2579,14 +2617,39 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     __weak typeof(self) ws = self;
     // 2.1.8 (owner: «убери переключатели у функций с доп. настройками, их ты включаешь при заходе в раздел»): in the list
     // such a function is a plain row with its state in the subtitle; the switch is the big one on its own page.
-    NSString *state = key ? ([CLDSettings.shared boolForKey:key] ? CLDL(@"включено") : CLDL(@"выключено")) : nil;
-    NSString *sub = state ? (row.subtitleText.length ? [NSString stringWithFormat:@"%@ · %@", state, row.subtitleText] : state) : row.subtitleText;
-    CLDRowView *link = [[CLDRowView alloc] initWithSymbol:row.symbolName ?: @"circle" title:row.titleText subtitle:sub trailing:CLDTrailingChevron];
-    link.preview = row.preview;
-    link.detail = row.detail;
-    link.onInfo = row.onInfo;
-    link.onTap = ^{ [ws openFunctionPage:page]; };
-    return link;
+    // 2.1.52: the switch is back in the row and the settings open under it (the reference's disclosure arrow); a search
+    // still lists the function as a row that opens its page.
+    if (CLDFold(self.search.text ?: @"").length) {
+        NSString *state = key ? ([CLDSettings.shared boolForKey:key] ? CLDL(@"включено") : CLDL(@"выключено")) : nil;
+        NSString *sub = state ? (row.subtitleText.length ? [NSString stringWithFormat:@"%@ · %@", state, row.subtitleText] : state) : row.subtitleText;
+        CLDRowView *link = [[CLDRowView alloc] initWithSymbol:row.symbolName ?: @"circle" title:row.titleText subtitle:sub trailing:CLDTrailingChevron];
+        link.preview = row.preview;
+        link.detail = row.detail;
+        link.onInfo = row.onInfo;
+        link.onTap = ^{ [ws openFunctionPage:page]; };
+        return link;
+    }
+    if (!gFnOpen) gFnOpen = [NSMutableSet set];
+    BOOL open = [gFnOpen containsObject:page];
+    CLDRowView *head = [[CLDRowView alloc] initWithSymbol:row.symbolName ?: @"circle" title:row.titleText subtitle:row.subtitleText
+                                                 trailing:key ? CLDTrailingToggle : CLDTrailingNone];
+    if (key) {
+        head.on = [CLDSettings.shared storedBoolForKey:key];
+        head.onToggle = ^(BOOL on) { [CLDSettings.shared setBool:on forKey:key]; };
+    }
+    head.preview = row.preview;
+    head.detail = row.detail;
+    head.onInfo = row.onInfo;
+    head.disclosure = YES;
+    head.expanded = open;
+    NSArray<CLDRowView *> *inner = [self withoutGroups:opts];
+    if (open && inner.count) head.below = [[CLDFnBody alloc] initWithRows:inner];
+    head.onTap = ^{
+        [[UISelectionFeedbackGenerator new] selectionChanged];
+        if ([gFnOpen containsObject:page]) [gFnOpen removeObject:page]; else [gFnOpen addObject:page];
+        [ws rebuild];
+    };
+    return head;
 }
 - (void)openFunctionPage:(NSString *)page {
     [[UISelectionFeedbackGenerator new] selectionChanged];
@@ -2862,7 +2925,22 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                                   tap:^{ [ws ownerAskToken]; }]];
         [rows addObject:[self linkRow:@"square.and.arrow.up" title:CLDL(@"Экспорт для всех") subtitle:CLDL(@"JSON общего списка в буфер")
                                   tap:^{ [ws ownerExport]; }]];
-        [self addSection:(isOwner ? CLDL(@"Админ-панель") : CLDL(@"Админ-панель · developer")) rows:rows];
+        // 2.1.52 (owner: «скопируй у эталона … «развернуть» админ-меню»): no tile of its own any more; one row in «Мои
+        // бейджи» that unfolds the admin rows under it (the same disclosure as a function's settings).
+        if (!gFnOpen) gFnOpen = [NSMutableSet set];
+        BOOL adminOpen = [gFnOpen containsObject:@"admin"];
+        CLDRowView *admin = [[CLDRowView alloc] initWithSymbol:@"shield.lefthalf.filled" title:(isOwner ? CLDL(@"Админ-панель") : CLDL(@"Админ-панель · developer"))
+                                                      subtitle:CLDL(@"значки, рамки, рекомендации, сервер") trailing:CLDTrailingNone];
+        admin.disclosure = YES;
+        admin.expanded = adminOpen;
+        NSArray *adminRows = [self withoutGroups:rows];
+        if (adminOpen && adminRows.count) admin.below = [[CLDFnBody alloc] initWithRows:adminRows];
+        admin.onTap = ^{
+            [[UISelectionFeedbackGenerator new] selectionChanged];
+            if ([gFnOpen containsObject:@"admin"]) [gFnOpen removeObject:@"admin"]; else [gFnOpen addObject:@"admin"];
+            [ws rebuild];
+        };
+        [self addSection:CLDL(@"Мои бейджи") rows:@[admin]];
     }
 
     // Ник (0.45, owner: «у всех людей по умолчанию обычные цвета ника, можно выбрать свой
@@ -3126,7 +3204,9 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             });
         }],
         [self toggleRow:@"dot.radiowaves.left.and.right" title:CLDL(@"Без LIVE") subtitle:CLDL(@"прямые эфиры не попадают в ленту") key:@"feature.hideLive"],
-        [self toggleRow:@"sparkles" title:CLDL(@"Без ИИ-видео") subtitle:CLDL(@"созданные ИИ — по метке TikTok") key:@"feature.hideAI"],
+        [self toggleRow:@"cpu" title:CLDL(@"Без ИИ-видео") subtitle:CLDL(@"созданные ИИ — по метке TikTok") key:@"feature.hideAI"],
+        // 2.1.52 (owner): a dislike under the like, TikTok's «Не интересно» without leaving the video
+        [self toggleRow:@"heart.slash" title:CLDL(@"Дизлайк") subtitle:CLDL(@"разбитое сердце под лайком: TikTok покажет меньше такого, видео остаётся") key:@"feed.dislike"],
         [self fn:[self toggleRow:@"number" title:CLDL(@"Фильтр хэштегов") subtitle:CLDL(@"видео с этими хэштегами не попадают в ленту") key:@"feature.hashtagFilter"]
              key:@"feature.hashtagFilter" options:@[
             [self groupRow:CLDL(@"Хэштеги")],

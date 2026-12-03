@@ -1066,7 +1066,7 @@ static NSInteger CLDFrameKindForUID(NSString *uid) {
     // 2.1.4: only a frame given through the bot / admin panel (badges.json «frame»).
     if (!uid.length) return 0;
     NSString *fid = [CLDRegistry.shared frameIDForUID:uid];
-    return [fid isEqualToString:@"rays"] ? kRaysKind : [fid isEqualToString:@"catears"] ? 201 : [fid isEqualToString:@"catears2"] ? 202 : 0;
+    return [fid isEqualToString:@"rays"] ? kRaysKind : [fid isEqualToString:@"catears"] ? 201 : [fid isEqualToString:@"catears2"] ? 202 : [fid isEqualToString:@"tilkayo"] ? 203 : 0;
 }
 __attribute__((unused)) static NSInteger CLDFrameKindForUIDOld(NSString *uid) {
     NSString *me = CLDRegistry.shared.currentUID;
@@ -1478,13 +1478,51 @@ static void CLDAngelEnsureClock(void) {
 // 2.1.48: «Кошачьи ушки» (photos 13/14): a picture over the avatar, 1.2 × its size, centred, above the picture and its
 // ring. It does not turn with a spinning shape (owner: «под форму аватара она не крутится, но подстраивается»).
 static const void *kEarsKey = &kEarsKey;
-static const NSInteger kEarsKind = 201, kEars2Kind = 202;
+static const NSInteger kEarsKind = 201, kEars2Kind = 202, kTilkayoKind = 203;
+// 2.1.52 (owner: «рамка «тилькайо-коната»: зверёк сверху аватарки, прыгает как мультяшная ходьба, при кручении формы аватара
+// крутится вместе с ней», photo 11 / IMG_7067): the creature sits on the avatar's top edge and walks there and back in little
+// hops, turning round at each end; its holder layer turns with the avatar's spinning shape.
+static void CLDTilkayoAnimate(CALayer *walker, CGFloat D) {
+    if (!walker || D <= 0) return;
+    [walker removeAllAnimations];
+    CGFloat y = walker.position.y;
+    CAKeyframeAnimation *walk = [CAKeyframeAnimation animationWithKeyPath:@"position.x"];
+    walk.values = @[@(D * 0.30), @(D * 0.70), @(D * 0.70), @(D * 0.30), @(D * 0.30)];
+    walk.keyTimes = @[@0, @0.42, @0.5, @0.92, @1];
+    walk.duration = 6.0;
+    walk.repeatCount = HUGE_VALF;
+    walk.removedOnCompletion = NO;
+    CAKeyframeAnimation *hop = [CAKeyframeAnimation animationWithKeyPath:@"position.y"];
+    hop.values = @[@(y), @(y - D * 0.07), @(y)];
+    hop.keyTimes = @[@0, @0.45, @1];
+    hop.timingFunctions = @[[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut], [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn]];
+    hop.duration = 0.42;
+    hop.repeatCount = HUGE_VALF;
+    hop.removedOnCompletion = NO;
+    CAKeyframeAnimation *face = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale.x"];
+    face.values = @[@1, @1, @(-1), @(-1), @1];
+    face.keyTimes = @[@0, @0.44, @0.48, @0.94, @0.98];
+    face.duration = 6.0;
+    face.repeatCount = HUGE_VALF;
+    face.removedOnCompletion = NO;
+    CAKeyframeAnimation *squash = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale.y"];
+    squash.values = @[@0.9, @1.06, @0.9];
+    squash.keyTimes = @[@0, @0.45, @1];
+    squash.duration = 0.42;
+    squash.repeatCount = HUGE_VALF;
+    squash.removedOnCompletion = NO;
+    for (CAAnimation *a in @[walk, hop, face, squash]) CLDCapRate(a, 60);
+    [walker addAnimation:walk forKey:@"cld.walk"];
+    [walker addAnimation:hop forKey:@"cld.hop"];
+    [walker addAnimation:face forKey:@"cld.face"];
+    [walker addAnimation:squash forKey:@"cld.squash"];
+}
 static UIImage *CLDEarsImage(NSInteger kind) {
     static NSMutableDictionary<NSNumber *, UIImage *> *cache;
     if (!cache) cache = [NSMutableDictionary dictionary];
     UIImage *hit = cache[@(kind)];
     if (hit) return hit;
-    NSString *path = [NSBundle.mainBundle pathForResource:kind == kEars2Kind ? @"cld_frame_catears2" : @"cld_frame_catears" ofType:@"png"];
+    NSString *path = [NSBundle.mainBundle pathForResource:kind == kTilkayoKind ? @"cld_frame_tilkayo" : kind == kEars2Kind ? @"cld_frame_catears2" : @"cld_frame_catears" ofType:@"png"];
     UIImage *img = path ? [UIImage imageWithContentsOfFile:path] : nil;
     if (img) cache[@(kind)] = img;
     return img;
@@ -1492,6 +1530,7 @@ static UIImage *CLDEarsImage(NSInteger kind) {
 UIImage *CLDFramePictureFor(NSString *fid) {   // menu / profile capsule previews
     if ([fid isEqualToString:@"catears"]) return CLDEarsImage(kEarsKind);
     if ([fid isEqualToString:@"catears2"]) return CLDEarsImage(kEars2Kind);
+    if ([fid isEqualToString:@"tilkayo"]) return CLDEarsImage(kTilkayoKind);
     return nil;
 }
 static void CLDEarsOff(UIView *pic) {
@@ -1502,7 +1541,7 @@ static void CLDEarsOff(UIView *pic) {
     if (!objc_getAssociatedObject(pic, kAngelKey)) [gAngelPics removeObject:pic];
 }
 static void CLDEarsSet(UIView *pic, NSInteger kind) {
-    BOOL on = (kind == kEarsKind || kind == kEars2Kind) && pic.bounds.size.width >= 18 && fabs(pic.bounds.size.width - pic.bounds.size.height) <= 3;
+    BOOL on = (kind == kEarsKind || kind == kEars2Kind || kind == kTilkayoKind) && pic.bounds.size.width >= 18 && fabs(pic.bounds.size.width - pic.bounds.size.height) <= 3;
     UIImage *img = on ? CLDEarsImage(kind) : nil;
     if (!img) { CLDEarsOff(pic); return; }
     CALayer *e = objc_getAssociatedObject(pic, kEarsKey);
@@ -1514,7 +1553,16 @@ static void CLDEarsSet(UIView *pic, NSInteger kind) {
         if (!gAngelPics) gAngelPics = [NSHashTable weakObjectsHashTable];
         [gAngelPics addObject:pic];
     }
-    if (e.contents != (__bridge id)img.CGImage) { e.contents = (__bridge id)img.CGImage; e.contentsScale = img.scale; }
+    if (kind == kTilkayoKind) {
+        e.contents = nil;
+        CALayer *walker = e.sublayers.firstObject;
+        if (!walker) { walker = [CALayer layer]; walker.contentsGravity = kCAGravityResizeAspect; [e addSublayer:walker]; }
+        if (walker.contents != (__bridge id)img.CGImage) { walker.contents = (__bridge id)img.CGImage; walker.contentsScale = img.scale; [e setValue:@0 forKey:@"cldD"]; }
+    } else {
+        [e.sublayers.firstObject removeFromSuperlayer];
+        if (e.contents != (__bridge id)img.CGImage) { e.contents = (__bridge id)img.CGImage; e.contentsScale = img.scale; }
+    }
+    [e setValue:@(kind) forKey:@"cldKind"];
     CLDAngelFollow(pic);
     CLDAngelEnsureClock();
 }
@@ -1532,7 +1580,20 @@ static void CLDEarsFollow(UIView *pic) {
     BOOL viewer = objc_getAssociatedObject(pic, kEnlargeKey) != nil;
     CGFloat alpha = onScreen.size.width > 200 && !viewer ? 0 : (viewer ? 1 : CLDAngelAlpha(pic, host));
     if (e.superlayer != host.layer || host.layer.sublayers.lastObject != e) { [e removeFromSuperlayer]; [host.layer addSublayer:e]; gAngelMoved = YES; }
-    if (fabs(e.bounds.size.width - D * 1.2) > 0.3) e.bounds = CGRectMake(0, 0, D * 1.2, D * 1.2);
+    if ([[e valueForKey:@"cldKind"] integerValue] == kTilkayoKind) {
+        if (fabs([[e valueForKey:@"cldD"] doubleValue] - D) > 0.3) {
+            [e setValue:@(D) forKey:@"cldD"];
+            e.bounds = CGRectMake(0, 0, D, D);
+            CALayer *walker = e.sublayers.firstObject;
+            CGFloat w = D * 0.62, h = w * 0.97;
+            walker.anchorPoint = CGPointMake(0.5, 1.0);   // squash from the feet
+            walker.bounds = CGRectMake(0, 0, w, h);
+            walker.position = CGPointMake(D * 0.5, D * 0.16);   // its feet a little inside the avatar's top edge
+            CLDTilkayoAnimate(walker, D);
+        }
+        BOOL spin = CLDPicShaped(pic) && gSpin && gEnabled;
+        if ([[e valueForKey:@"cldSpin"] boolValue] != spin) { [e setValue:@(spin) forKey:@"cldSpin"]; [CLDShapes spinLayer:e seconds:gSpinSecs on:spin]; }
+    } else if (fabs(e.bounds.size.width - D * 1.2) > 0.3) e.bounds = CGRectMake(0, 0, D * 1.2, D * 1.2);
     if (fabs(e.position.x - c.x) > 0.1 || fabs(e.position.y - c.y) > 0.1) { e.position = c; gAngelMoved = YES; }
     if (fabs(e.opacity - alpha) > 0.01) { e.opacity = alpha; gAngelMoved = YES; }
     [CATransaction commit];
@@ -1589,7 +1650,7 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             if (uid) {
                 BOOL had = objc_getAssociatedObject(target, kAngelKey) != nil;
                 CLDAngelSet(target, ok);
-                BOOL ears = (kind == kEarsKind || kind == kEars2Kind) && !CLDInBanner(target) && (!byURL || CLDURLIsAvatar(iv) == 1);
+                BOOL ears = (kind == kEarsKind || kind == kEars2Kind || kind == kTilkayoKind) && !CLDInBanner(target) && (!byURL || CLDURLIsAvatar(iv) == 1);
                 CLDEarsSet(target, ears ? kind : 0);
                 BOOL any = ok || ears;
                 objc_setAssociatedObject(target, kAngelFileKey, any ? file : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -2746,6 +2807,22 @@ static BOOL CLDIsStoryRing(UIView *v) {
 %end
 
 // 2.1.1 version gate: a revoked version installs none of these hooks (explicit %ctor instead of Logos auto-init).
+
+// 2.1.52 (owner's video 2: «после выхода из истории аватарка становится квадратной»): the story viewer's closing transition
+// puts the profile's avatar back without its mask. When a profile comes back on screen its avatars are shaped again
+// (right away and once the transition has settled).
+static void CLDReshapeSoon(UIView *root) {
+    if (!gEnabled || !root) return;
+    __weak UIView *wr = root;
+    for (NSNumber *d in @[@0.05, @0.45])
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (wr.window) CLDRelayout(wr); });
+}
+%hook TTKProfileHomeViewController
+- (void)viewDidAppear:(BOOL)a { %orig; @try { CLDReshapeSoon(((UIViewController *)self).view); } @catch (__unused NSException *e) {} }
+%end
+%hook TTKProfileOtherViewController
+- (void)viewDidAppear:(BOOL)a { %orig; @try { CLDReshapeSoon(((UIViewController *)self).view); } @catch (__unused NSException *e) {} }
+%end
 
 // 2.1.48 (owner: «в «Активность», если написано, что несколько человек лайкнуло, форма аватара не применяется на них»): the
 // notices' stacked avatars (TikTokNoticeImpl.MultipleAvatarView) are plain image views; each gets the shape.

@@ -293,6 +293,7 @@ static UIColor *CLDMixColor(UIColor *a, UIColor *b, CGFloat t) {
     UILabel *_title, *_subtitle, *_valueLabel;
     CLDSealToggle *_toggle;
     UIImageView *_chevron;
+    UIImageView *_disc;
     UIView *_separator;
     UIView *_highlight;
     UIButton *_info;
@@ -399,6 +400,22 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 // ON + a subtitle: the subtitle folds into ⓘ. Material 3 (2.1.24): a switch's words always live behind its (i).
 - (BOOL)folded { return _info && _toggle && (_toggle.isOn || CLDM3()); }   // only a switch's words fold into its (i)
 - (void)setTileFill:(UIColor *)f { _tileFill = f; [self setNeedsLayout]; }
+- (void)setDisclosure:(BOOL)d {
+    _disclosure = d;
+    if (d && !_disc) {
+        _disc = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.down"
+                    withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightBold]]];
+        _disc.contentMode = UIViewContentModeCenter;
+        _disc.tintColor = CLDTheme.shared.textMuted;
+        [self addSubview:_disc];
+    }
+    _disc.hidden = !d;
+    [self setNeedsLayout];
+}
+- (void)setExpanded:(BOOL)e {
+    _expanded = e;
+    _disc.transform = e ? CGAffineTransformMakeRotation(M_PI) : CGAffineTransformIdentity;
+}
 - (void)setBelow:(UIView *)below {
     [_below removeFromSuperview];
     _below = below;
@@ -557,6 +574,7 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 
     CGFloat rightX = W - pad;
     if (_toggle)   { _toggle.frame = CGRectMake(rightX - 34, (H - 34) / 2, 34, 34); rightX -= 46; }
+    if (_disc && !_disc.hidden) { _disc.bounds = CGRectMake(0, 0, 24, 24); _disc.center = CGPointMake(rightX - 12, H / 2); rightX -= 30; }
     if (_chevron)  { _chevron.frame = CGRectMake(rightX - 9, (H - 15) / 2, 9, 15); rightX -= 22; }
     if (_preview) {
         CGSize ps = _preview.bounds.size;
@@ -633,6 +651,7 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     if (!_chip.hidden) _chip.frame = CGRectMake(pad + 1, (top - 26) / 2, 26, 26);
     CGFloat textX = hasIcon || !_chip.hidden ? 56 : pad, rightX = W - pad;
     if (_toggle) { _toggle.frame = CGRectMake(rightX - 52, (top - 32) / 2, 52, 32); rightX -= 52 + 6; }
+    if (_disc && !_disc.hidden) { _disc.bounds = CGRectMake(0, 0, 24, 24); _disc.center = CGPointMake(rightX - 12, top / 2); rightX -= 30; }
     if (_chevron) { _chevron.frame = CGRectMake(rightX - 9, (top - 15) / 2, 9, 15); rightX -= 22; }   // 2.1.48: the (i) left of it
     if (_info) {
         _info.transform = CGAffineTransformIdentity;

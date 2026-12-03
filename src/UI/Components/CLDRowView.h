@@ -36,6 +36,8 @@ typedef NS_ENUM(NSInteger, CLDRowTrailing) {
 @property (nonatomic) CGFloat tileTop, tileBottom;
 // 2.1.24: a control under the row's name, the row's whole width (a choice made right in the list)
 @property (nonatomic, strong) UIView *below;
+// 2.1.52: a function whose settings open under it (the reference's disclosure arrow); `expanded` turns the arrow up
+@property (nonatomic) BOOL disclosure, expanded;
 // 2.1.32 (owner: «верни иконки для разделов, формы Material 3 должны быть именно на функциях»): a row that opens a
 // subsection keeps its picture; a function starts with a Material 3 shape.
 @property (nonatomic) BOOL keepsIcon;

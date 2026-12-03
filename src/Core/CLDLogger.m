@@ -63,6 +63,9 @@ void CLDLogTailWrite(int fd) {
         if (c) { CLDTailPut(c, strlen(c)); CLDTailPut("\n", 1); }
         if (ring.count > kRingCap) [ring removeObjectsInRange:NSMakeRange(0, ring.count - kRingCap)];
     }
+    // 2.1.52 (owner: «лог отправляется на сервер, если функция не сработала или сработала неправильно»)
+    extern void CLDAutoReportLogLine(NSString *msg);
+    CLDAutoReportLogLine(msg);
 }
 
 + (NSString *)dump {

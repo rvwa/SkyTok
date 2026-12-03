@@ -101,6 +101,30 @@ static void CLDSendReport(NSString *kind, NSString *text) {
     }] resume];
 }
 
+// 2.1.52: a log line that says a function failed goes as a «feature» report: the module (the words before the first
+// «:»), at most once in 12 hours each, within the 6 a day. Cheap: a few substring looks per line, the sending on the main
+// queue a moment later.
+void CLDAutoReportLogLine(NSString *msg) {
+    if (msg.length < 8 || msg.length > 600) return;
+    NSString *l = msg.lowercaseString;
+    if ([l hasPrefix:@"reports:"] || [l hasPrefix:@"ambient:"]) return;
+    BOOL bad = NO;
+    for (NSString *w in @[@"failed", @"error", @"не удалось", @"refused", @"not there", @"unexpected", @"exception"])
+        if ([l containsString:w]) { bad = YES; break; }
+    if (!bad) return;
+    NSRange colon = [msg rangeOfString:@":"];
+    NSString *module = colon.location != NSNotFound && colon.location < 40 ? [msg substringToIndex:colon.location] : @"?";
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!CLDAutoReportsOn()) return;
+        static NSMutableDictionary<NSString *, NSNumber *> *last;
+        if (!last) last = [NSMutableDictionary dictionary];
+        double now = NSDate.date.timeIntervalSince1970;
+        if (now - last[module].doubleValue < 12 * 3600) return;
+        last[module] = @(now);
+        CLDSendReport(@"feature", [NSString stringWithFormat:@"%@ did not work: %@ (screen %@)", module, msg, CLDTopScreen()]);
+    });
+}
+
 // Crash files of earlier runs, each sent once (their names are remembered).
 NSString *CLDCrashReportText(NSUInteger maxFiles);
 static void CLDSendOldCrashes(void) {

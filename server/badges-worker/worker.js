@@ -13,7 +13,7 @@
 //   /rebind/…           2.1.9: a new device asks for the binding, an admin moves it (see rebind())
 //   me.json also carries "frame" (the avatar frame a user wears for everyone) and "name" (handle), (2.1.29)
 //   "ownerGrad": the creator badge's own two colours, set only by its holder, and (2.1.42) "gp": the badge whose gradient
-//   the nick shows; (2.1.49) "fr": the frame worn ("catears", "catears2" from badges.json "frames", "rays" from supporter).
+//   the nick shows; (2.1.49) "fr": the frame worn ("catears", "catears2", "tilkayo" from badges.json "frames", "rays" from supporter).
 //   GET  /rec.json      public: recommended accounts {uid: {by, byName, reason, at}}
 //   PUT  /rec/<uid>     admins only (WRITE_TOKENS): {byName, reason}; DELETE removes it
 //   /config.json        2.1.49: light remote config for the mod (GET public, PUT admins)
@@ -192,12 +192,12 @@ async function putMe(request, env, uid) {
     else if (typeof body.gp === "string" && body.gp.length <= 40 && !INVISIBLE.test(body.gp) && body.gp.trim() === body.gp) entry.gp = body.gp;
     else return json({ error: "bad gp" }, 400);
   }
-  // 2.1.49 (owner 02.12, photos 13/14): the frame the user wears. "catears"/"catears2" only when badges.json lists it in
+  // 2.1.49 (owner 02.12, photos 13/14): the frame the user wears. "catears"/"catears2"/"tilkayo" (2.1.52) only when badges.json lists it in
   // the uid's "frames" (granted by the owner); "rays" comes with the supporter badge; "none" / null takes it off.
   if ("fr" in body) {
     const fr = body.fr;
     if (fr === null || fr === "" || fr === "none") delete entry.fr;
-    else if (fr === "catears" || fr === "catears2" || fr === "rays") {
+    else if (fr === "catears" || fr === "catears2" || fr === "tilkayo" || fr === "rays") {
       const held = (await readDoc(env, KEY))[uid] || {};
       const ok = fr === "rays" ? Array.isArray(held.badges) && held.badges.includes("supporter")
         : Array.isArray(held.frames) && held.frames.includes(fr);

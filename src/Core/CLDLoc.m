@@ -44,9 +44,12 @@ NSString *CLDLang(void) {
     return CLDTikTokLang();
 }
 
+NSString *CLDRemoteString(NSString *ru, NSString *lang);   // CLDRemoteConfig.m (2.1.52): the server's wording, if any
 NSString *CLDL(NSString *ru) {
     if (![ru isKindOfClass:NSString.class] || !ru.length) return ru;
     NSString *lang = CLDLang();
+    NSString *remote = CLDRemoteString(ru, lang);
+    if (remote) return remote;
     if ([lang isEqualToString:@"ru"]) return ru;
     static NSDictionary<NSString *, NSArray<NSString *> *> *table;
     static dispatch_once_t once;

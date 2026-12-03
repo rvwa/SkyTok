@@ -277,7 +277,7 @@ static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat h = self.bounds.size.height;
-    self.layer.cornerRadius = MIN(8, h / 2);
+    self.layer.cornerRadius = MIN(4, h / 2);   // 2.1.52 (owner: «уменьши их, сделай более в стиле TikTok»): TikTok's chip corners
     BOOL pic = _icon.image && !_icon.hidden;
     CGFloat s = CLDChipIcon(h);
     // 2.1.48 (owner: «фото рамки в надписи, какая рамка надета в профиле, сделай побольше»): the frame's picture is bigger than
@@ -771,7 +771,8 @@ static NSArray<NSString *> *CLDPlateKinds(NSString *uid) {
 }
 static NSString *CLDFrameName(NSString *fid) {
     if ([fid isEqualToString:@"catears"]) return CLDL(@"Кошачьи ушки");
-    if ([fid isEqualToString:@"catears2"]) return CLDL(@"Кошачьи ушки · глитч");
+    if ([fid isEqualToString:@"catears2"]) return CLDL(@"Кошачьи ушки · тёмные");
+    if ([fid isEqualToString:@"tilkayo"]) return CLDL(@"Тилькайо-коната");
     return [fid isEqualToString:@"rays"] || !fid.length ? CLDL(@"Ангельское свечение") : fid;
 }
 UIImage *CLDFramePictureFor(NSString *fid);   // CLDAvatarHook.x (2.1.48)
@@ -933,7 +934,7 @@ static void CLDLayoutCapsules(UIView *header) {
             c.icon.tintColor = tgBlue;
             c.label.text = @"Telegram";
             c.label.textColor = UIColor.labelColor;
-            c.backgroundColor = [tgBlue colorWithAlphaComponent:0.16];
+            c.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:0.07];
             continue;
         }
         UIImage *pic = frame ? CLDFramePic(fid) : [UIImage systemImageNamed:bad ? @"minus.circle.fill" : @"checkmark.seal.fill"];
@@ -945,7 +946,8 @@ static void CLDLayoutCapsules(UIView *header) {
                      : bad ? CLDL(@"Не рекомендовано") : (pic ? CLDL(@"Рекомендовано") : CLDL(@"✅ Рекомендовано"));
         c.label.textColor = UIColor.labelColor;
         // Material 3 tonal chips: one surface, a breath of the accent (red for «не рекомендовано»); the icon tells them apart
-        c.backgroundColor = bad ? [UIColor.systemRedColor colorWithAlphaComponent:0.16] : [acc colorWithAlphaComponent:0.16];
+        // 2.1.52: TikTok's own chips — a neutral surface; only the icon carries the colour
+        c.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:0.07];
     }
     // 2.1.13 (owner: «новый вид профиля как у эталон, прям такой же»): the mod's plates are chips at the START of TikTok's
     // own row of chips (TTKProfileAdvancedSectionView: «TikTok Studio» …), inside the bio card. TikTok's chips move right
@@ -954,10 +956,10 @@ static void CLDLayoutCapsules(UIView *header) {
         UIScrollView *adv = (UIScrollView *)CLDFindClassIn(header, @"TTKProfileAdvancedSectionView", 8);
         static const void *kAdvInsetKey = &kAdvInsetKey;
         if ([adv isKindOfClass:UIScrollView.class] && !adv.hidden && adv.bounds.size.height >= 24) {
-            CGFloat h = MIN(28, adv.bounds.size.height - 4), y = (adv.bounds.size.height - h) / 2, x = 16, gap = 8;
+            CGFloat h = MIN(24, adv.bounds.size.height - 4), y = (adv.bounds.size.height - h) / 2, x = 16, gap = 6;
             NSMutableArray<CLDProfileCapsule *> *placed = [NSMutableArray array];
             for (CLDProfileCapsule *c in caps) {
-                c.label.font = [CLDTheme.shared bodyFontOfSize:13 weight:UIFontWeightMedium];
+                c.label.font = [CLDTheme.shared bodyFontOfSize:12 weight:UIFontWeightMedium];
                 c.bounds = CGRectMake(0, 0, 100, h);
                 CGFloat w = MIN(220, [c fitWidth]);
                 if (c.superview != adv) [adv addSubview:c];
@@ -982,16 +984,16 @@ static void CLDLayoutCapsules(UIView *header) {
     }
     CGFloat bioGap = [objc_getAssociatedObject(bioRow, kBioGapKey) doubleValue];
     if (newLook && bioRow && [objc_getAssociatedObject(bioRow, kBioRowKey) doubleValue] > bioGap + 1) {
-        CGFloat bh = 28, bx = 16, by = bioRow.bounds.size.height - bioGap - kCapRowH + (kCapRowH - bh) / 2, bend = bioRow.bounds.size.width - 16;
+        CGFloat bh = 24, bx = 16, by = bioRow.bounds.size.height - bioGap - kCapRowH + (kCapRowH - bh) / 2, bend = bioRow.bounds.size.width - 16;
         for (CLDProfileCapsule *c in caps) {
-            c.label.font = [CLDTheme.shared bodyFontOfSize:13 weight:UIFontWeightMedium];
+            c.label.font = [CLDTheme.shared bodyFontOfSize:12 weight:UIFontWeightMedium];
             c.bounds = CGRectMake(0, 0, 100, bh);
             CGFloat w = MIN([c fitWidth], bend - bx);
             if (w < 36) { [c removeFromSuperview]; continue; }
             if (c.superview != bioRow) [bioRow addSubview:c];
             c.frame = CGRectMake(bx, by, w, bh);
             [bioRow bringSubviewToFront:c];
-            bx += w + 8;
+            bx += w + 6;
         }
         return;
     }

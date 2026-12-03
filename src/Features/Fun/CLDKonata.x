@@ -449,7 +449,9 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     CAShapeLayer *w = [CAShapeLayer layer];
     w.name = @"cld.wave";
     w.fillColor = UIColor.clearColor.CGColor;
-    w.lineWidth = 1.6;
+    w.lineWidth = 3.0;
+    w.lineCap = kCALineCapRound;
+    w.lineJoin = kCALineJoinRound;
     w.lineCap = kCALineCapRound;
     [st.layer addSublayer:w];
     st.wave = w;
@@ -493,8 +495,9 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     self.waveWidth = width;
     // 0.69: crests of different heights, slid by their whole 4-wave pattern, and the whole wave
     // slowly breathing taller and flatter — livelier, same cost (one path, two animations).
-    // 2.1.48 (owner: «сделай волну для конат как на фото 12»): a thin, tight ripple (the photo's line under the bar)
-    const CGFloat lambda = 30, A = 3.0, L = lambda * 4, H = A * 1.6;
+    // 2.1.52 (owner: «волна для конат должна быть прям 1 в 1 как на фото 2, такая толстая»): the photo's line, measured on
+    // it: a crest every ~36 pt, ~3.5 pt high, ~3 pt thick, round ends
+    const CGFloat lambda = 36, A = 3.5, L = lambda * 4, H = A * 1.6;
     UIBezierPath *p = [UIBezierPath bezierPath];
     [p moveToPoint:CGPointMake(0, H)];
     for (CGFloat x = 0; x <= width + L; x += 2) [p addLineToPoint:CGPointMake(x, H + CLDKonataWaveY(x, lambda, A))];

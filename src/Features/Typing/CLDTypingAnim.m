@@ -410,6 +410,12 @@ BOOL CLDInVideoEditor(UIView *v) {
 + (void)began:(NSNotification *)n {
     UIView *input = n.object;
     if (![input isKindOfClass:UIView.class]) return;
+    // 2.1.52 (owner's video 3): a text view on TextKit 2 draws its letters in fragment views the effect's mask cannot
+    // reach (the comment box: plain letters; the live chat's field: animated). Asking for its layout manager puts it on
+    // TextKit 1 (Apple's own switch), whose text container view the effect works with.
+    if ([self style] > 0 && [input isKindOfClass:UITextView.class] && !CLDInVideoEditor(input)) {
+        @try { (void)((UITextView *)input).layoutManager; } @catch (__unused NSException *e) {}
+    }
     objc_setAssociatedObject(input, kPrevTextKey, [self textOf:input], OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(input, kPrevAttrKey, [self attributedOf:input], OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
@@ -427,6 +433,12 @@ BOOL CLDInVideoEditor(UIView *v) {
         [c addObserver:self selector:@selector(changed:) name:UITextViewTextDidChangeNotification object:nil];
         [c addObserver:self selector:@selector(ended:) name:UITextFieldTextDidEndEditingNotification object:nil];
         [c addObserver:self selector:@selector(ended:) name:UITextViewTextDidEndEditingNotification object:nil];
+        // 2.1.52 (owner's video 3: «анимация печатной машинки в эфирах и в комментариях разная»): the comment box is
+        // TikTok's YYTextView (TTKCommentInputTextView), which tells its changes with YYText's own notices, not UIKit's —
+        // the letters there came in plain. Those notices are heard too, so every box animates alike.
+        [c addObserver:self selector:@selector(began:) name:@"YYTextViewTextDidBeginEditingNotification" object:nil];
+        [c addObserver:self selector:@selector(changed:) name:@"YYTextViewTextDidChangeNotification" object:nil];
+        [c addObserver:self selector:@selector(ended:) name:@"YYTextViewTextDidEndEditingNotification" object:nil];
     });
 }
 

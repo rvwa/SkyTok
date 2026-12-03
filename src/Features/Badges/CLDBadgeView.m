@@ -731,6 +731,13 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
 
 @end
 
+// A picture of `img` size inside a box of `box`, its proportions kept, centred.
+static CGRect CLDFitRect(CGSize img, CGSize box) {
+    if (img.width <= 0 || img.height <= 0) return CGRectMake(0, 0, box.width, box.height);
+    CGFloat k = MIN(box.width / img.width, box.height / img.height);
+    CGFloat w = img.width * k, h = img.height * k;
+    return CGRectMake((box.width - w) / 2, (box.height - h) / 2, w, h);
+}
 // The badge's picture as the card shows it: a glyph filled with its gradient, or its own picture.
 static UIImage *CLDBadgePicture(CLDBadgeDef *d, CGFloat side) {
     UIImageView *probe = [UIImageView new];
@@ -743,7 +750,7 @@ static UIImage *CLDBadgePicture(CLDBadgeDef *d, CGFloat side) {
     return [[[[UIGraphicsImageRenderer alloc] initWithSize:sz] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         CGContextRef c = ctx.CGContext;
         UIImage *m = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-        CGRect r = CGRectMake(0, 0, sz.width, sz.height);
+        CGRect r = CLDFitRect(m.size, sz);
         CGContextTranslateCTM(c, 0, sz.height); CGContextScaleCTM(c, 1, -1);
         CGContextClipToMask(c, r, m.CGImage);
         CGContextScaleCTM(c, 1, -1); CGContextTranslateCTM(c, 0, -sz.height);
@@ -937,7 +944,7 @@ static const NSUInteger kPerPage = 5;
         pic = [[[UIGraphicsImageRenderer alloc] initWithSize:sz] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
             CGContextRef c = ctx.CGContext;
             UIImage *m = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-            CGRect r = CGRectMake(0, 0, sz.width, sz.height);
+            CGRect r = CLDFitRect(m.size, sz);   // 2.1.52 (owner: «изображение бейджа растянуто»): the glyph's own proportions
             CGContextSaveGState(c);
             CGContextTranslateCTM(c, 0, sz.height); CGContextScaleCTM(c, 1, -1);
             CGContextClipToMask(c, r, m.CGImage);

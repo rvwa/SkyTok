@@ -16,6 +16,7 @@
 //   • 2.1.9: one deep colour per scene, flowing slowly into the next scene's (CLDAmbientGlow -offer:).
 // Nothing runs while the feed scrolls, while another screen / sheet covers it, in the background, or with the switch off.
 #import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <CoreImage/CoreImage.h>
 #import <CoreVideo/CoreVideo.h>
 #import <objc/runtime.h>
@@ -395,6 +396,19 @@ static BOOL CLDZoomed(UIView *pv, UIView *host) {
     }
     return NO;
 }
+// 2.1.52 (owner: «иногда видео обрезается по бокам, и врубается эмбиент»): a video shown filled (cropped at the sides —
+// TikTok's own fill or the mod's «на весь экран») may still report the fitting mode from its engine; the glow then lay over
+// the picture's edges. The player's own layers say how it is drawn: an aspect-fill picture has no bars.
+static BOOL CLDDrawnFilled(UIView *pv) {
+    NSMutableArray<CALayer *> *q = [NSMutableArray arrayWithObject:pv.layer];
+    for (int n = 0; q.count && n < 40; n++) {
+        CALayer *l = q.firstObject; [q removeObjectAtIndex:0];
+        if ([l isKindOfClass:AVPlayerLayer.class]) return [((AVPlayerLayer *)l).videoGravity isEqualToString:AVLayerVideoGravityResizeAspectFill];
+        if ([l.contentsGravity isEqualToString:kCAGravityResizeAspectFill] && l.contents) return YES;
+        [q addObjectsFromArray:l.sublayers ?: @[]];
+    }
+    return pv.contentMode == UIViewContentModeScaleAspectFill;
+}
 static BOOL gSampling;
 static void CLDAmbientTick(void) {
     BOOL active = CLDAmbientOn() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
@@ -407,7 +421,7 @@ static void CLDAmbientTick(void) {
     // 2.1.8: a FILLED video (-[TTVideoEngine scaleMode] 2, cropped by TikTok) has no bars and gets no glow — except while it
     // is zoomed by hand, when the glow stays round what is shown
     double mode = CLDNumberFrom(e, NSSelectorFromString(@"scaleMode"));
-    if (mode >= 2 && !zoomed) { CLDAmbientOff(host); return; }
+    if ((mode >= 2 || CLDDrawnFilled(pv)) && !zoomed) { CLDAmbientOff(host); return; }
     SEL cp = NSSelectorFromString(@"copyPixelBuffer");
     CVPixelBufferRef pbuf = [e respondsToSelector:cp] ? ((CVPixelBufferRef (*)(id, SEL))objc_msgSend)(e, cp) : NULL;
     CGSize vs = pbuf ? CGSizeMake(CVPixelBufferGetWidth(pbuf), CVPixelBufferGetHeight(pbuf)) : CGSizeZero;
@@ -434,6 +448,12 @@ static void CLDAmbientTick(void) {
         CGRect hb = host2.bounds;
         BOOL bars = band.size.height < hb.size.height - 48 || band.size.width < hb.size.width - 48;
         if (!bars) { CLDAmbientOff(host2); return; }
+        // 2.1.52 (owner: «иногда все видео в эмбиент-режиме на секунду падает и только квадратик остаётся»): while the player
+        // is between sizes (a page coming, a rotation) the picture's band came out tiny, and the black glow covered all but
+        // that square. A band that is not a believable picture (too small, or off the screen's middle) shows no glow.
+        BOOL believable = band.size.width >= hb.size.width * 0.5 && band.size.height >= hb.size.height * 0.18
+                       && CGRectContainsPoint(CGRectInset(band, -hb.size.width * 0.1, -hb.size.height * 0.1), CGPointMake(CGRectGetMidX(hb), CGRectGetMidY(hb)));
+        if (!believable) { CLDAmbientOff(host2); CLDAmbientWhy(@"picture band not believable"); return; }
         CLDAmbientGlow *g = objc_getAssociatedObject(host2, kGlowKey);
         if (!g) {
             g = [[CLDAmbientGlow alloc] initWithFrame:hb];

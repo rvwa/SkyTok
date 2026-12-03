@@ -19,7 +19,7 @@ SkyTok_FILES = Tweak.x \
                   Features/Video/CLDAdaptiveUI.x \
                   Core/CLDLoc.m \
                   Core/CLDSettings.m \
-                  Core/CLDUpdate.m \
+                  Core/CLDUpdate.m Core/CLDRemoteConfig.m \
                   Core/CLDRebind.c \
                   Features/Guard/CLDBrandLock.m \
                   Features/Guard/CLDMachHash.c \
@@ -50,7 +50,7 @@ SkyTok_FILES = Tweak.x \
                   Features/Video/CLDSeekWave.x \
                   Features/Theme/CLDAccentTint.x \
                   Features/Comments/CLDCommentTools.x \
-                  Features/Like/CLDLikeMorph.x \
+                  Features/Like/CLDLikeMorph.x Features/Like/CLDDislike.x \
                   Features/M3/CLDM3Hook.x \
                   Features/Loader/CLDMorphLoader.m \
                   Features/Loader/CLDLoaderHook.x \

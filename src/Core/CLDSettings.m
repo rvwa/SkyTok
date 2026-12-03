@@ -106,7 +106,26 @@ static BOOL CLDHeavyInt(__unused NSString *k) { return NO; }
 #pragma mark - Generic flags
 
 // The raw stored object (NSNull = unset), through the cache.
+// 2.1.52: the server's config (CLDRemoteConfig.m): «off:<key>» switches a feature off for everyone, «default:<key>» is
+// the value while the user has not chosen one. Looked at only when the config has flags at all.
+BOOL CLDRemoteHasFlags(void);
+id CLDRemoteFlag(NSString *name);
+static BOOL CLDRemoteOff(NSString *key) {
+    if (!CLDRemoteHasFlags() || !key) return NO;
+    id v = CLDRemoteFlag([@"off:" stringByAppendingString:key]);
+    return [v respondsToSelector:@selector(boolValue)] && [v boolValue];
+}
 - (id)cachedObjectForKey:(NSString *)key {
+    if (!key) return nil;
+    if (CLDRemoteHasFlags()) {
+        id v = [self cachedObjectForKeyRaw:key];
+        if (v) return v;
+        id d = CLDRemoteFlag([@"default:" stringByAppendingString:key]);
+        return [d isKindOfClass:NSNull.class] ? nil : d;
+    }
+    return [self cachedObjectForKeyRaw:key];
+}
+- (id)cachedObjectForKeyRaw:(NSString *)key {
     if (!key) return nil;
     os_unfair_lock_lock(&gCacheLock);
     id v = gCache[key];
@@ -142,6 +161,7 @@ static BOOL CLDAlwaysOn(NSString *key) {
 }
 - (BOOL)storedBoolForKey:(NSString *)key {
     if (CLDFeatureKey(key) && !CLDGuardOK()) return NO;
+    if (CLDRemoteOff(key)) return NO;
     if (CLDAlwaysOn(key)) return YES;
     id v = [self cachedObjectForKey:key];
     return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
@@ -151,6 +171,7 @@ static BOOL CLDAlwaysOn(NSString *key) {
     return [self storedBoolForKey:key];
 }
 - (NSInteger)integerForKey:(NSString *)key {
+    if (CLDRemoteOff(key)) return 0;
     if (gPerf != 0 && [self perfMode] && CLDHeavyInt(key)) return 0;
     id v = [self cachedObjectForKey:key];
     return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
@@ -172,6 +193,7 @@ static BOOL CLDAlwaysOn(NSString *key) {
 - (id)objectForKey:(NSString *)key {
     // «unset = on» features read the raw object; hand them an explicit off when locked.
     if (CLDFeatureKey(key) && !CLDGuardOK()) return @NO;
+    if (CLDRemoteOff(key)) return @NO;
     if (gPerf != 0 && [self perfMode] && (CLDHeavyBool(key) || CLDHeavyInt(key))) return @NO;
     return [self cachedObjectForKey:key];
 }

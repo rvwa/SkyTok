@@ -180,6 +180,22 @@ static BOOL CLDSentByMe(id msg, UIView *cell, CGRect bubble) {
             CGRect f = [u convertRect:u.bounds toView:me];
             if (CGRectGetMinY(f) >= foot - 4) foot = MAX(foot, CGRectGetMaxY(f));
         }
+        // 2.1.52 (owner: «если ставишь реакцию, она перекрывает время под сообщением»): a reaction hangs over the bubble's
+        // lower edge, so the test above (starting below the bubble) skipped it. Any reaction view of the row now pushes the
+        // time below itself.
+        {
+            NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:me.subviews];
+            for (int n = 0; q.count && n < 120; n++) {
+                UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+                if (v == l || v.hidden || v.alpha < 0.05) continue;
+                if ([NSStringFromClass(v.class) containsString:@"Reaction"] && v.bounds.size.height >= 6) {
+                    CGRect f = [v convertRect:v.bounds toView:me];
+                    if (CGRectGetMaxY(f) <= H - 1) foot = MAX(foot, CGRectGetMaxY(f));
+                    continue;
+                }
+                [q addObjectsFromArray:v.subviews];
+            }
+        }
         if (!CGRectIsNull(bubble)) {
             NSMutableArray<UIView *> *level = [NSMutableArray arrayWithArray:me.subviews];
             for (int d = 0; d < 3 && level.count; d++) {

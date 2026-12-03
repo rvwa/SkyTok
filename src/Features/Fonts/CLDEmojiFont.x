@@ -186,8 +186,14 @@ UIFont *CLDEmojiApply(UIFont *f) {
     gInEmoji = YES;
     UIFont *out = nil;
     @try {
-        if ([name hasPrefix:@".AppleColorEmoji"] || [name hasPrefix:@"AppleColorEmoji"])
+        if ([name hasPrefix:@".AppleColorEmoji"] || [name hasPrefix:@"AppleColorEmoji"]) {
             out = [UIFont fontWithDescriptor:gEmojiDesc size:f.pointSize];   // asked for Apple's emoji by name: ours
+            // 2.1.52 (owner: «в ЛС, если отправляешь один смайлик со шрифтом смайлов, он обрезается снизу и сверху»): the
+            // big lone emoji of a chat sits in a label as tall as Apple's line; a font with a taller line is made smaller
+            // until its line fits the same height.
+            if (out && f.lineHeight > 0 && out.lineHeight > f.lineHeight * 1.01)
+                out = [UIFont fontWithDescriptor:gEmojiDesc size:f.pointSize * f.lineHeight / out.lineHeight];
+        }
         else
             out = [UIFont fontWithDescriptor:[f.fontDescriptor fontDescriptorByAddingAttributes:@{
                        UIFontDescriptorCascadeListAttribute: [@[gEmojiDesc] arrayByAddingObjectsFromArray:cascade] }]
