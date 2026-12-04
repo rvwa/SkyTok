@@ -4,7 +4,7 @@
 # (dry run) or removed (--apply). Runs ON the server: python3 prune.py [--apply] [KEEP]
 import json, os, re, sys
 # Only release packages are ever removed; anything else in files/ (the mod's emoji fonts…) stays.
-RELEASE_FILE = re.compile(r"^(skytok-mod-[0-9.]+\.zip|SkytokPatcher-[0-9.]+\.ipa|TikTok-[0-9.]+\.ipa)$")
+RELEASE_FILE = re.compile(r"^(skytok-mod-[0-9.]+\.zip|(?:SkytokPatcher|SkyStore)-[0-9.]+\.ipa|TikTok-[0-9.]+\.ipa)$")
 D = "/var/lib/skytok"
 apply = "--apply" in sys.argv
 nums = [a for a in sys.argv[1:] if a.isdigit()]

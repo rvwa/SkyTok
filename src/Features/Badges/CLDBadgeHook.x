@@ -47,6 +47,11 @@ static const void *kScanKey = &kScanKey;
 static const void *kHandledKey = &kHandledKey;   // label decorated by a surface-specific hook
 static const void *kNickStyleKey = &kNickStyleKey; // style whose nick colour the label wears
 static const void *kNickSizeKey = &kNickSizeKey;   // label size the gradient was drawn for
+// 2.1.61 (owner: «градиент юзернейма не меняется до перезагрузки приложения»): a label kept the style it was given and
+// wore that copy on every later layout. Each change of names, colours or gradients makes a new generation; a label of an
+// older one asks the registry again.
+static const void *kNickGenKey = &kNickGenKey;
+static NSUInteger gStyleGen = 1;
 static const void *kNickTextKey = &kNickTextKey;   // the text it had then (a reused cell shows someone else)
 static const void *kNameUIDKey = &kNameUIDKey;     // generic path: the uid this label's text names
 static const void *kAuthorNickKey = &kAuthorNickKey; // feed author button: the nickname its style was made for
@@ -319,6 +324,7 @@ static void CLDApplyNickTo(UIView *label, CLDUserStyle *style) {
     @try { CLDNickParticles(label, style.hasNickColor && style.nickGradient, flow); } @catch (__unused NSException *e) {}
     UIColor *orig = objc_getAssociatedObject(label, kOrigColorKey);
     objc_setAssociatedObject(label, kNickStyleKey, style.hasNickColor ? style : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(label, kNickGenKey, @(gStyleGen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(label, kNickSizeKey, [NSValue valueWithCGSize:label.bounds.size], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(label, kNickTextKey, style.hasNickColor ? CLDTextOf(label) : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     UIColor *cur = [label respondsToSelector:@selector(textColor)] ? [(id)label textColor] : nil;
@@ -1300,6 +1306,10 @@ static void CLDKeepNick(UILabel *l, BOOL sizeOnly) {
     NSString *was = objc_getAssociatedObject(l, kNickTextKey), *now = CLDTextOf(l);
     if (!was || !CLDSameName(now, was)) { CLDApplyNickTo(l, nil); return; }
     if (![now isEqualToString:was]) objc_setAssociatedObject(l, kNickTextKey, now, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    if ([objc_getAssociatedObject(l, kNickGenKey) unsignedIntegerValue] != gStyleGen && st.uid.length) {
+        CLDApplyNickTo(l, [CLDRegistry.shared styleForUID:st.uid]);   // the colours changed since: today's style
+        return;
+    }
     if (sizeOnly) {
         NSValue *was = objc_getAssociatedObject(l, kNickSizeKey);
         if (was && CGSizeEqualToSize(was.CGSizeValue, l.bounds.size)) return;
@@ -1539,6 +1549,8 @@ static void CLDSweepVisibleNames(void) {
                 [v setNeedsLayout];
             if ([v isKindOfClass:UILabel.class]) {
                 UILabel *l = (UILabel *)v;
+                if (objc_getAssociatedObject(l, kNickStyleKey) && [objc_getAssociatedObject(l, kNickGenKey) unsignedIntegerValue] != gStyleGen)
+                    CLDKeepNick(l, NO);   // 2.1.61: a nick on screen takes a changed gradient at once
                 NSString *t = CLDTextOf(l);
                 if (objc_getAssociatedObject(l, kNameUIDKey)) { CLDGenericPlace(l); continue; }
                 if (t.length >= 3 && t.length <= 60 && !objc_getAssociatedObject(l, kHandledKey) &&
@@ -1557,6 +1569,7 @@ __attribute__((constructor)) static void CLDBadgeSweepInit(void) {
     if (CLDModDisabled()) return;   // 2.1.1 version gate
     static CFTimeInterval last;
     void (^sweep)(NSNotification *) = ^(__unused NSNotification *n) {
+        gStyleGen++;
         // 2.1.22: the profile on screen gets its badges as soon as the lists are known (not only on its next layout)
         UIViewController *pvc = gLastProfileVC;
         if (pvc.view.window) {
@@ -1572,6 +1585,18 @@ __attribute__((constructor)) static void CLDBadgeSweepInit(void) {
                                                      queue:NSOperationQueue.mainQueue usingBlock:sweep];
     // A screen just appeared (profile, repost list, comments): its names are looked at once it has settled.
     [NSNotificationCenter.defaultCenter addObserverForName:@"CLDSocialChanged" object:nil queue:NSOperationQueue.mainQueue usingBlock:sweep];
+    // 2.1.61: the user's own gradient, its speed, the picked badge are settings: a change re-colours what is on screen
+    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) {
+        static BOOL soon;
+        gStyleGen++;
+        if (soon) return;
+        soon = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            soon = NO;
+            @try { CLDSweepVisibleNames(); } @catch (__unused NSException *e) {}
+        });
+    }];
 }
 
 // A screen that just opened (the repost list from a video, a profile, a sheet): its names are looked at again once

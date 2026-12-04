@@ -13,6 +13,8 @@
 #import "CLDLogger.h"
 #import "CLDRegistry.h"
 #import "CLDBadgeView.h"
+#import "CLDSheet.h"
+#import "CLDSettings.h"
 
 NSString *CLDSocialServerBase(void);
 NSString *CLDVerifyToken(NSString *uid);
@@ -138,6 +140,7 @@ static void CLDPromoRedeem(NSString *code, void (^done)(NSArray<NSString *> *bad
     }] resume];
 }
 
+void CLDSocialSyncSoon(void);
 void CLDPromoPresent(UIViewController *host, void (^done)(void)) {
     if (!CLDVerifyIsVerified()) {
         CLDVerifyPresent(host, ^(BOOL verified) { if (verified) CLDPromoPresent(host, done); });
@@ -172,6 +175,17 @@ void CLDPromoPresent(UIViewController *host, void (^done)(void)) {
             NSMutableArray<CLDBadgeDef *> *defs = [NSMutableArray array];
             for (id b in badges) { CLDBadgeDef *d = [b isKindOfClass:NSString.class] ? [CLDRegistry.shared badgeForID:b] : nil; if (d) [defs addObject:d]; }
             if (defs.count) [CLDBadgeCard showBadges:defs startingAt:0];
+            // 2.1.61: a code that gives a frame puts it on at once and says so
+            for (id b in badges) {
+                if (![b isKindOfClass:NSString.class] || ![(NSString *)b hasPrefix:@"frame:"]) continue;
+                NSString *fid = [(NSString *)b substringFromIndex:6];
+                [CLDSettings.shared setObject:fid forKey:@"avatar.frameID"];
+                CLDSocialSyncSoon();
+                if (!defs.count && host)
+                    [CLDSheet showActionsFrom:host title:CLDL(@"Новая рамка аватара") subtitle:CLDL(@"Она уже надета. Сменить можно в «Мои бейджи».")
+                                      actions:@[CLDL(@"Класс")] symbols:@[@"sparkles"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+                break;
+            }
             if (done) done();
         });
     }];

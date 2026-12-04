@@ -306,7 +306,7 @@ final class AccountStore: ObservableObject {
 
     /// skytokpatcher://login?code=… (the mod sends the user back), skytokpatcher://account (back from Telegram).
     func handle(_ url: URL) -> Bool {
-        guard url.scheme == "skytokpatcher" else { return false }
+        guard url.scheme == "skytokpatcher" || url.scheme == "skystore" else { return false }
         switch url.host {
         case "login":
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []

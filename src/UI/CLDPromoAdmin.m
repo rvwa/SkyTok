@@ -72,7 +72,7 @@ void CLDSocialAdmin(NSString *method, NSString *path, NSDictionary *body, void (
     else {
         NSMutableArray *names = [NSMutableArray array];
         for (NSString *b in [p[@"badges"] isKindOfClass:NSArray.class] ? p[@"badges"] : @[])
-            [names addObject:[b isEqualToString:@"nickgrad"] ? CLDL(@"свой градиент") : ([CLDRegistry.shared badgeForID:b].title ?: b)];
+            [names addObject:[b isEqualToString:@"nickgrad"] ? CLDL(@"свой градиент") : [b hasPrefix:@"frame:"] ? [CLDL(@"рамка ") stringByAppendingString:[b substringFromIndex:6]] : ([CLDRegistry.shared badgeForID:b].title ?: b)];
         [parts addObject:names.count ? [names componentsJoinedByString:@", "] : CLDL(@"без значков")];
     }
     NSInteger uses = [p[@"uses"] integerValue], used = [p[@"used"] integerValue];
@@ -143,6 +143,12 @@ void CLDSocialAdmin(NSString *method, NSString *path, NSDictionary *body, void (
     }
     [ids addObject:@"nickgrad"];
     [names addObject:CLDL(@"Свой градиент ника (право)")];
+    // 2.1.61: a code can give a frame too (the server puts it in the entry's "frames")
+    for (NSArray *f in @[@[@"catears", CLDL(@"Кошачьи ушки")], @[@"catears2", CLDL(@"Кошачьи ушки · тёмные")],
+                         @[@"tilkayo", CLDL(@"Тилькайо-коната")], @[@"lace", CLDL(@"Кружево")]]) {
+        [ids addObject:[@"frame:" stringByAppendingString:f[0]]];
+        [names addObject:[NSString stringWithFormat:CLDL(@"Рамка «%@»"), f[1]]];
+    }
     NSMutableArray *states = [NSMutableArray array];
     for (NSUInteger i = 0; i < ids.count; i++) [states addObject:@NO];
     NSMutableSet *picked = [NSMutableSet set];

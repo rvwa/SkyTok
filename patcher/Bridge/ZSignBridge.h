@@ -61,6 +61,26 @@ typedef struct {
 int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, void *ctx,
                  CTPatchReport *report, char *errBuf, int errBufLen);
 
+// 1.4.0 (SkyStore, SkyClient): sign any app as it is and pack it. `folder` holds Payload/<Name>.app (unsigned tree,
+// assembled by the app store from a full IPA or a delta); it is signed in place and then moved aside. p12Path NULL/"" =
+// ad-hoc (the IPA goes to the user's own installer). bundleID NULL/"" = keep the app's own. Stage callbacks: Sign, Zip.
+typedef struct {
+    const char *folder;
+    const char *outputIPA;
+    const char *p12Path;
+    const char *password;
+    const char *provisionPath;
+    const char *bundleID;
+    int zipLevel;
+    CTProgressCallback onProgress;
+} CTSignConfig;
+
+int ct_sign_app(const CTSignConfig *cfg, CTStageCallback onStage, void *ctx, char *errBuf, int errBufLen);
+
+// 1.4.0: rebuilds one file of an app update: `patch` is `zstd --patch-from=<old>` output (any window up to 2 GB).
+// The old file is read whole into memory (the dictionary), the new one is streamed to `out`. 0 = ok.
+int ct_zstd_patch(const char *oldPath, const char *patchPath, const char *outPath, char *errBuf, int errBufLen);
+
 // Reads CFBundleIdentifier / CFBundleShortVersionString of Payload/*.app/Info.plist without unpacking the IPA.
 // Returns 0 ok, -1 not a zip, -2 no app Info.plist, -3 unreadable plist.
 int ct_ipa_info(const char *ipaPath, char *bundleID, int bundleLen, char *version, int versionLen);

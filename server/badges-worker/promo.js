@@ -18,6 +18,7 @@ import { verifiedRequest } from "./verify.js";
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";   // no 0/O, 1/I/L
 const CODE_RE = /^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/;
 const BID_RE = /^[a-z0-9_-]{1,40}$/;
+const FRAMES = ["catears", "catears2", "tilkayo", "lace"];   // the frames a code may give ("frame:<id>")
 const PROMO_BADGES = ["promocoder", "promocoder_secret"];
 const TRIES = 5, TRIES_WINDOW = 600;                  // redeem tries per uid
 const MAX_CODES = 5000;
@@ -76,7 +77,9 @@ async function create(request, env) {
     }
   }
   const promoBadge = b.promoBadge == null || b.promoBadge === "" ? null : String(b.promoBadge);
-  if (badges.length > 20 || badges.some((x) => !BID_RE.test(x) || x === "owner")) return json({ error: "bad badges" }, 400);
+  // 2.1.61 (owner: «рамку «кружево» выдавать через админ-панель, бота, промокоды»): "frame:<id>" gives a frame
+  if (badges.length > 20 || badges.some((x) => x.startsWith("frame:") ? !FRAMES.includes(x.slice(6)) : (!BID_RE.test(x) || x === "owner")))
+    return json({ error: "bad badges" }, 400);
   if (promoBadge !== null && !PROMO_BADGES.includes(promoBadge)) return json({ error: "bad promoBadge" }, 400);
   if (!badges.length && !promoBadge && !fake) return json({ error: "no badges" }, 400);
   const uses = Number(b.uses ?? 1);
@@ -111,7 +114,11 @@ async function revoke(request, env, code) {
       for (const bid of r.gave || []) {
         if (!mine[bid] || mine[bid].src !== src) continue;   // re-granted since by someone else: stays
         delete mine[bid];
-        if (e && Array.isArray(e.badges)) {
+        if (e && bid.startsWith("frame:") && Array.isArray(e.frames)) {   // 2.1.61: a frame the code gave
+          e.frames = e.frames.filter((x) => x !== bid.slice(6));
+          if (e.grants) delete e.grants[bid];
+          taken++;
+        } else if (e && Array.isArray(e.badges)) {
           e.badges = e.badges.filter((x) => x !== bid);
           if (e.grants) delete e.grants[bid];
           taken++;
@@ -173,6 +180,16 @@ async function redeem(request, env) {
   const gave = [];
   const t = now();
   for (const bid of want) {
+    if (bid.startsWith("frame:")) {   // 2.1.61: a frame goes to the entry's "frames"
+      const fid = bid.slice(6);
+      e.frames = Array.isArray(e.frames) ? e.frames : [];
+      if (e.frames.includes(fid)) continue;
+      e.frames.push(fid);
+      e.grants[bid] = { by: owner, byName: ownerName, at: t };
+      (log[uid] ||= {})[bid] = { src: "promo:" + code, at: t };
+      gave.push(bid);
+      continue;
+    }
     if (e.badges.includes(bid)) continue;
     e.badges.push(bid);
     e.grants[bid] = { by: owner, byName: ownerName, at: t };

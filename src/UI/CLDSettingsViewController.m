@@ -62,6 +62,7 @@ static NSString *CLDFrameTitle(NSString *fid) {
     if ([fid isEqualToString:@"catears"]) return CLDL(@"Кошачьи ушки");
     if ([fid isEqualToString:@"catears2"]) return CLDL(@"Кошачьи ушки · тёмные");
     if ([fid isEqualToString:@"tilkayo"]) return CLDL(@"Тилькайо-коната");
+    if ([fid isEqualToString:@"lace"]) return CLDL(@"Кружево");
     return CLDL(@"Ангельское свечение");
 }
 BOOL CLDSocialLastWasOtherDevice(void);
@@ -1043,7 +1044,7 @@ void CLDShowScrollAnimPicker(UIViewController *host, NSInteger mode, void (^onPi
     return wrap;
 }
 
-// «Вышла версия»: Skytok Patcher 1.0.4+ answers skytokpatcher://; without it (or an older one)
+// «Вышла версия»: SkyStore 1.0.4+ answers skytokpatcher://; without it (or an older one)
 // the patcher's post in the mod's Telegram channel is offered.
 - (void)openPatcher {
     __weak typeof(self) ws = self;
@@ -1052,8 +1053,8 @@ void CLDShowScrollAnimPicker(UIViewController *host, NSInteger mode, void (^onPi
         dispatch_async(dispatch_get_main_queue(), ^{
             CLDSettingsViewController *s = ws;
             if (!s) return;
-            [CLDSheet showConfirmFrom:s title:CLDL(@"Skytok Patcher не найден")
-                              message:CLDL(@"Открыть в Telegram пост, где можно скачать патчер?")
+            [CLDSheet showConfirmFrom:s title:CLDL(@"SkyStore не найден")
+                              message:CLDL(@"Открыть в Telegram пост, где можно скачать SkyStore?")
                          confirmTitle:CLDL(@"Открыть в Telegram") cancelTitle:CLDL(@"Отмена") onConfirm:^{
                 [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://t.me/SkyTok_Mod/68"] options:@{} completionHandler:nil];
             }];
@@ -3145,7 +3146,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     if (newer) {
         [self addSection:CLDL(@"Обновление") rows:@[
             [self linkRow:@"arrow.down.circle" title:[NSString stringWithFormat:CLDL(@"Вышла версия %@"), newer]
-                 subtitle:[NSString stringWithFormat:CLDL(@"у тебя %@ — нажми, чтобы открыть Skytok Patcher"), CLDVersionString()]
+                 subtitle:[NSString stringWithFormat:CLDL(@"у тебя %@ — нажми, чтобы открыть SkyStore"), CLDVersionString()]
                       tap:^{ [ws openPatcher]; }],
         ]];
     }
@@ -3219,7 +3220,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         if (adminOpen && adminRows.count) admin.below = [[CLDFnBody alloc] initWithRows:adminRows];
         __weak CLDRowView *wa = admin;
         admin.onTap = ^{ [ws toggleDisclosure:wa key:@"admin" rows:adminRows]; };
-        [self addSection:CLDL(@"Мои бейджи") rows:@[admin]];
+        // 2.1.61 (owner: «админ-панель в разделе «Мои бейджи» убери»): only the section of its own stays.
         // 2.1.55 (owner: «верни меню админ-панели, где по юзеру выдавать можно, и сделай отдельным разделом, как раньше»):
         // the tile is back; it opens the people list (search, filters, a person's page with badges, frames and rights).
         [self addSection:(isOwner ? CLDL(@"Админ-панель") : CLDL(@"Админ-панель · developer")) rows:adminRows.count ? adminRows : @[admin]];
@@ -3233,12 +3234,12 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         ? [self valueRow:@"paintpalette" title:CLDL(@"Цвет ника") value:[self myColorName] tap:^{ [ws pickMyColor]; }] : nil;
 
     // 2.1.21 (owner 24.11: «если к патчеру привязан телеграм + тик ток аккаунт, в твоём тик ток профиле есть кнопка
-    // телеграма … в настройках мода эту кнопку можно скрыть для всех»): shown once this account signed in to Sky Patcher.
+    // телеграма … в настройках мода эту кнопку можно скрыть для всех»): shown once this account signed in to SkyStore.
     CLDRowView *tgToggle = nil;   // 2.1.32 (owner: «скрытие привязки тг перенеси в приватность»): added to «Приватность» below
     NSString *patcherUID = [CLDSettings.shared objectForKey:@"patcher.accountUID"];
     if ([patcherUID isKindOfClass:NSString.class] && [patcherUID isEqualToString:[CLDRegistry.shared currentUID] ?: @""]) {
         tgToggle = [[CLDRowView alloc] initWithSymbol:@"paperplane" title:CLDL(@"Кнопка Telegram в профиле")
-                                                         subtitle:CLDL(@"видят все; Telegram привязывается в Sky Patcher") trailing:CLDTrailingToggle];
+                                                         subtitle:CLDL(@"видят все; Telegram привязывается в SkyStore") trailing:CLDTrailingToggle];
         tgToggle.on = ![CLDSettings.shared boolForKey:@"tg.hidden"];
         __weak CLDRowView *wt = tgToggle;
         tgToggle.onToggle = ^(BOOL on) {
@@ -3584,7 +3585,10 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         CLDRowView *rep = [[CLDRowView alloc] initWithSymbol:@"ladybug" title:CLDL(@"Отчёты о сбоях")
                                                     subtitle:CLDL(@"вылеты, зависания и нехватка памяти тихо уходят разработчику") trailing:CLDTrailingToggle];
         id v = [CLDSettings.shared objectForKey:@"privacy.autoReports"];
-        rep.on = [CLDSettings.shared boolForKey:@"reports.asked"] && (v ? [v boolValue] : YES);
+        rep.on = v ? [v boolValue] : YES;   // 2.1.61: as CLDAutoReportsOn (on until «Не отправлять»)
+        NSString *last = [CLDSettings.shared objectForKey:@"reports.last"];
+        if ([last isKindOfClass:NSString.class] && last.length)
+            rep.subtitleOverride = [NSString stringWithFormat:CLDL(@"последний отчёт: %@"), last];
         rep.onToggle = ^(BOOL on) { [CLDSettings.shared setObject:@(on) forKey:@"privacy.autoReports"]; [CLDSettings.shared setBool:YES forKey:@"reports.asked"]; };
         rep.detail = CLDL(@"Когда SkyTok вылетает, зависает дольше полутора секунд, заметно тормозит или iOS предупреждает о нехватке памяти, мод отправляет короткий отчёт: версии, модель телефона, экран, расход памяти и последние строки журнала мода. Переписка и пароли в отчёт не попадают. Не больше 6 отчётов в день. Функция временная: её уберут, когда вылеты будут исправлены.");
         reportsRow = rep;
@@ -4461,7 +4465,7 @@ static NSString *CLDFold(NSString *s) {
 
 - (void)pickAppIcon {
     if (!UIApplication.sharedApplication.supportsAlternateIcons) {
-        [CLDSheet showActionsFrom:self title:CLDL(@"Иконки недоступны") subtitle:CLDL(@"В этой установке нет альтернативных иконок. Обнови Skytok Patcher до 1.0.1 и пропатчи TikTok заново (или поставь готовый IPA).")
+        [CLDSheet showActionsFrom:self title:CLDL(@"Иконки недоступны") subtitle:CLDL(@"В этой установке нет альтернативных иконок. Обнови SkyStore до 1.0.1 и пропатчи TikTok заново (или поставь готовый IPA).")
                           actions:@[CLDL(@"Понятно")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger i) {}];
         return;
     }

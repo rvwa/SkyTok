@@ -72,7 +72,9 @@ struct GHRelease: Decodable, Identifiable, Hashable {
 
     /// A newer build of this app, if the release carries one.
     var patcherIPA: GHAsset? {
-        assets.first { $0.name.lowercased().hasPrefix("skytokpatcher") && $0.name.lowercased().hasSuffix(".ipa") }
+        // 1.4.0: SkyStore-*.ipa; the same file also goes out as SkytokPatcher-*.ipa for the banner of older builds.
+        assets.first { $0.name.lowercased().hasPrefix("skystore-") && $0.name.lowercased().hasSuffix(".ipa") }
+            ?? assets.first { $0.name.lowercased().hasPrefix("skytokpatcher") && $0.name.lowercased().hasSuffix(".ipa") }
     }
 
     var version: String { tagName.hasPrefix("v") ? String(tagName.dropFirst()) : tagName }

@@ -11,7 +11,8 @@ IPA="${1:-$HOME/work/TikTok_v48.0.0.ipa}"
 TKVER="${TKVER:-48.0.0}"   # the version inside that IPA
 MODZIP="$(ls -t "$P"/release/out/skytok-mod-*.zip 2>/dev/null | head -1)"
 OTOOL="$HOME/patcher-deps/swift-tc/linux/iphone/bin/otool"
-W="${TMPDIR:-/tmp}/skytok-tests"; rm -rf "$W"; mkdir -p "$W"
+# 1.4.0: a folder per run (two sessions running the tests at once used to delete each other's files), removed at exit.
+W="${TMPDIR:-/tmp}/skytok-tests-$$"; rm -rf "$W"; mkdir -p "$W"; trap 'rm -rf "$W"' EXIT
 [ -f "$IPA" ] || { echo "no TikTok IPA: $IPA"; exit 1; }
 [ -n "$MODZIP" ] || { echo "no mod package: run release/make-mod-package.sh"; exit 1; }
 fail=0
@@ -20,14 +21,20 @@ check() { if eval "$2"; then echo "  ok:   $1"; else echo "  FAIL: $1"; fail=1; 
 echo "== build host driver"
 Z="$P/vendor/zsign/src"
 SRCS="$P/Bridge/ZSignBridge.cpp $(ls "$Z"/*.cpp | grep -v '/zsign.cpp$') $Z/common/*.cpp"
+ZS="$P/vendor/zstd/lib"   # 1.4.0: the bridge also links zstd's decompressor (SkyStore app deltas)
 for c in ioapi unzip zip; do
   gcc -O1 -w -c "$Z/third-party/minizip/$c.c" -o "$W/$c.o" || { echo "host build failed"; exit 1; }
 done
-(cd "$W" && g++ -std=c++17 -O1 -w -I"$P/Bridge" -I"$Z" -I"$Z/common" -I"$Z/third-party/minizip" \
-  -c $SRCS "$HERE/patch-test.cpp" "$HERE/p12-test.cpp") || { echo "host build failed"; exit 1; }
-LIBOBJ="$(ls "$W"/*.o | grep -v -e '/patch-test.o$' -e '/p12-test.o$')"
+for c in "$ZS"/common/*.c "$ZS"/decompress/*.c; do
+  gcc -O1 -w -DZSTD_DISABLE_ASM -DZSTD_LEGACY_SUPPORT=0 -DZSTD_TRACE=0 -I"$ZS" -c "$c" -o "$W/zstd_$(basename "$c" .c).o" \
+    || { echo "host build failed"; exit 1; }
+done
+(cd "$W" && g++ -std=c++17 -O1 -w -I"$P/Bridge" -I"$Z" -I"$Z/common" -I"$Z/third-party/minizip" -I"$ZS" \
+  -c $SRCS "$HERE/patch-test.cpp" "$HERE/p12-test.cpp" "$HERE/app-test.cpp") || { echo "host build failed"; exit 1; }
+LIBOBJ="$(ls "$W"/*.o | grep -v -e '/patch-test.o$' -e '/p12-test.o$' -e '/app-test.o$')"
 g++ $LIBOBJ "$W/patch-test.o" -lcrypto -lz -o "$W/patch-test" || { echo "host link failed"; exit 1; }
 g++ $LIBOBJ "$W/p12-test.o" -lcrypto -lz -o "$W/p12-test" || { echo "host link failed"; exit 1; }
+g++ $LIBOBJ "$W/app-test.o" -lcrypto -lz -o "$W/app-test" || { echo "host link failed"; exit 1; }
 
 echo "== test identity (local CA -> 'Apple Development' leaf, p12, profile)"
 (cd "$W" && bash "$HERE/make-test-identity.sh" >/dev/null 2>&1) || { echo "identity failed"; exit 1; }
@@ -192,5 +199,47 @@ check "not a p12 -> -1" 'p12 bad.ipa pw | grep -q "^rc=-1 "'
 check "work folder cleaned up" '[ ! -d "$W/work/payload" ]'
 
 echo
+# 1.4.0: SkyStore apps. Two real builds of an app (SKYSTORE_OLD / SKYSTORE_NEW, default SkyClient 0.6.3 → 0.6.4 in
+# ~/Загрузки); skipped when they are not there.
+SOLD="${SKYSTORE_OLD:-$HOME/Загрузки/SkyClient-0.6.3.ipa}"; SNEW="${SKYSTORE_NEW:-$HOME/Загрузки/SkyClient-0.6.4.ipa}"
+if [ -f "$SOLD" ] && [ -f "$SNEW" ]; then
+  echo "== case 6: SkyStore app update (delta) and signing an app as it is"
+  rm -rf "$W/s6"; mkdir -p "$W/s6/old" "$W/s6/new" "$W/s6/d" "$W/s6/sign"
+  (cd "$W/s6/old" && unzip -q "$SOLD"); (cd "$W/s6/new" && unzip -q "$SNEW")
+  python3 -I "$P/release/make-delta.py" "$SOLD" "$SNEW" "$W/s6/d.zip" 1 2 | sed 's/^/  /'
+  check "delta made" '[ -f "$W/s6/d.zip" ]'
+  check "delta under a third of the IPA" '[ $(stat -c %s "$W/s6/d.zip") -lt $(( $(stat -c %s "$SNEW") / 3 )) ]'
+  (cd "$W/s6/d" && unzip -q ../d.zip)
+  # The app's assemble step, with the bridge's zstd patch for patch/*.zst (AppInstaller.assemble).
+  python3 -I - "$W/s6" "$W/app-test" <<'PY' && A6=0 || A6=1
+import hashlib, json, os, shutil, subprocess, sys
+w, tool = sys.argv[1:3]
+m = json.load(open(f"{w}/d/delta.json"))
+base = f"{w}/old/Payload/{m['app']}"; out = f"{w}/out/{m['app']}"
+for d in m["dirs"]: os.makedirs(f"{out}/{d}", exist_ok=True)
+for rel, sha in m["files"].items():
+    dst = f"{out}/{rel}"; os.makedirs(os.path.dirname(dst), exist_ok=True)
+    patch, whole = f"{w}/d/patch/{rel}.zst", f"{w}/d/payload/{rel}"
+    if os.path.exists(patch):
+        if subprocess.run([tool, "zpatch", f"{base}/{rel}", patch, dst], capture_output=True).returncode: sys.exit(f"patch {rel}")
+    else:
+        shutil.copy(whole if os.path.exists(whole) else f"{base}/{rel}", dst)
+    if hashlib.sha256(open(dst, "rb").read()).hexdigest() != sha: sys.exit(f"hash {rel}")
+PY
+  check "delta rebuilds the new app, every hash checked" '[ $A6 = 0 ]'
+  check "rebuilt app equals the new IPA's app" 'diff -rq "$W/s6/out" "$W/s6/new/Payload" >/dev/null'
+  mkdir -p "$W/s6/sign/Payload" && cp -a "$W/s6/out/"*.app "$W/s6/sign/Payload/"
+  "$W/app-test" sign "$W/s6/sign" "$W/s6/signed.ipa" "$W/test.p12" testpass "$W/test.mobileprovision" | tee "$W/log6" | grep -v '^\[stage\]'
+  check "app signed with the certificate" 'grep -q "^OK" "$W/log6"'
+  inspect "$W/s6/signed.ipa"
+  check "bundle id kept" '[ "$(INFO CFBundleIdentifier)" = "$(python3 -I -c "import plistlib,glob; print(plistlib.load(open(glob.glob(\"$W/s6/new/Payload/*.app/Info.plist\")[0],\"rb\"))[\"CFBundleIdentifier\"])")" ]'
+  check "extensions kept" '[ -d "$APP/PlugIns" ] && [ "$(ls "$APP/PlugIns" | wc -l)" -ge 1 ]'
+  python3 -I "$HERE/verify_signature.py" "$APP" --cms | sed 's/^/  /'; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+  mkdir -p "$W/s6/sign2/Payload" && cp -a "$W/s6/out/"*.app "$W/s6/sign2/Payload/"
+  check "ad-hoc export signs too" '"$W/app-test" sign "$W/s6/sign2" "$W/s6/adhoc.ipa" | grep -q "^OK"'
+else
+  echo "== case 6 skipped (no $SOLD / $SNEW)"
+fi
+
 [ $fail = 0 ] && echo "ALL TESTS PASSED" || echo "SOME TESTS FAILED"
 exit $fail

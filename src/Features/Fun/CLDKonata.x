@@ -451,7 +451,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     CAShapeLayer *w = [CAShapeLayer layer];
     w.name = @"cld.wave";
     w.fillColor = UIColor.clearColor.CGColor;
-    w.lineWidth = 2.0;   // 2.1.58 (owner, video 2): a thin line
+    w.lineWidth = 2.8;   // 2.1.58 (owner, video 2): a thin line; 2.1.61 (owner: «волну конат чуть толще»)
     w.lineCap = kCALineCapRound;
     w.lineJoin = kCALineJoinRound;
     w.lineCap = kCALineCapRound;
@@ -1473,7 +1473,7 @@ static const CGFloat kRealH = 300;   // the preview shows the bottom 300 pt of t
         _wave.name = @"cld.wave";
         _wave.fillColor = UIColor.clearColor.CGColor;
         CLDKonataPaintWave(_wave, 0.6);
-        _wave.lineWidth = 2;
+        _wave.lineWidth = 2.8;
         [self.layer addSublayer:_wave];
         _ks = [NSMutableArray array];
         [self addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pan:)]];

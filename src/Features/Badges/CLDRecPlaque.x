@@ -336,6 +336,9 @@ static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
         } else if ([fid isEqualToString:@"tilkayo"]) {
             [lines addObject:CLDL(@"Толстый тилькайо прыгает по кругу аватарки.")];
             [lines addObject:CLDL(@"Выдаёт владелец SkyTok.")];
+        } else if ([fid isEqualToString:@"lace"]) {
+            [lines addObject:CLDL(@"Кружево из-под трусов небесного.")];
+            [lines addObject:CLDL(@"Выдаёт владелец SkyTok.")];
         } else {
             [lines addObject:CLDL(@"Тёплое сияние и золотые лучи вокруг аватарки. Повторяют её форму и вращаются вместе с ней.")];
             [lines addObject:CLDL(@"Идёт вместе с бейджем Саппортера.")];
@@ -801,6 +804,7 @@ static NSString *CLDFrameName(NSString *fid) {
     if ([fid isEqualToString:@"catears"]) return CLDL(@"Кошачьи ушки");
     if ([fid isEqualToString:@"catears2"]) return CLDL(@"Кошачьи ушки · тёмные");
     if ([fid isEqualToString:@"tilkayo"]) return CLDL(@"Тилькайо-коната");
+    if ([fid isEqualToString:@"lace"]) return CLDL(@"Кружево");
     return [fid isEqualToString:@"rays"] || !fid.length ? CLDL(@"Ангельское свечение") : fid;
 }
 UIImage *CLDFramePictureFor(NSString *fid);   // CLDAvatarHook.x (2.1.48)

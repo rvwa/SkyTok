@@ -3,7 +3,7 @@
 // Version gate (2.1.1, owner: «деактивация версии: пока версия деактивирована, у всех, кто её использует, мод
 // перестаёт работать целиком… сам TikTok работает как обычный и не вылетает»).
 //
-// The beta token owner marks a mod version as revoked on the server (Sky Patcher → «Деактивировать версию»);
+// The beta token owner marks a mod version as revoked on the server (SkyStore → «Деактивировать версию»);
 // GET https://skytok.site/versions/status.json → {"revoked": {"2.0": {...}, …}}. This file:
 //   • reads the last known status at load (NSUserDefaults, one bool per version) — CLDModDisabled() is what
 //     every constructor and CLDSettings ask, so a revoked build installs no feature hooks on the next launch
@@ -31,7 +31,7 @@ static NSString *CLDGateKey(void) { return [@"cld.versionGate.revoked." stringBy
 
 static int gState = -1;   // -1 unread, 0 active, 1 revoked
 
-// 2.1.46 (owner via Sky Patcher, 27.11: «бета по значку саппорта; кинут IPA тому, у кого нет саппорта — ничего не
+// 2.1.46 (owner via SkyStore, 27.11: «бета по значку саппорта; кинут IPA тому, у кого нет саппорта — ничего не
 // заработает»). The beta is for accounts with the supporter badge (or developer / the creator), verified by a comment.
 // Tester tokens are gone (the patcher no longer writes SkyTokBetaTicket). A build is a beta when no release of the public
 // feed is it (GET /releases.json: its mod_build, or its mod_version for the old ones); the build number lives in __TEXT,
@@ -133,7 +133,7 @@ void CLDVersionGateShow(void) {
         ? @"Бета SkyTok работает у тех, у кого есть значок саппортера, и только на подтверждённом аккаунте. Подтверди аккаунт, это займёт несколько секунд."
         : [why isEqualToString:@"offline"]
         ? @"Бета SkyTok давно не могла проверить доступ: нет связи с сервером. Подключись к интернету и открой TikTok снова."
-        : @"Бета SkyTok работает только у тех, у кого есть значок саппортера. Поставь открытую версию из Sky Patcher или поддержи SkyTok.";
+        : @"Бета SkyTok работает только у тех, у кого есть значок саппортера. Поставь открытую версию из SkyStore или поддержи SkyTok.";
     body.text = beta ? [NSString stringWithFormat:@"%@\n\nУ тебя бета SkyTok %@. Пока что работает обычный TikTok без мода.", betaText, CLDVersionString()]
                      : [NSString stringWithFormat:@"Обновите SkyTok до последней версии, чтобы продолжить пользоваться модом.\n\nУ вас SkyTok %@. Пока что работает обычный TikTok без мода.", CLDVersionString()];
     body.textColor = [UIColor colorWithWhite:0.82 alpha:1];

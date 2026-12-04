@@ -32,7 +32,7 @@ struct PatcherUpdateBanner: View {
             HStack(spacing: 12) {
                 SparkIcon(systemName: "arrow.up.circle.fill", size: 34)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(T("Новый Sky Patcher %@", release.patcherVersion ?? "")).font(Font2.rounded(16, .semibold)).foregroundColor(Palette.text)
+                    Text(T("Новый SkyStore %@", release.patcherVersion ?? "")).font(Font2.rounded(16, .semibold)).foregroundColor(Palette.text)
                     Text(T("Скачай IPA и переподпиши")).font(Font2.rounded(13)).foregroundColor(Palette.muted)
                 }
                 Spacer()
@@ -48,6 +48,7 @@ struct PatcherUpdateBanner: View {
 struct ProductView: View {
     @EnvironmentObject var model: PatcherModel
     @EnvironmentObject var account: AccountStore
+    @EnvironmentObject var catalog: AppCatalog
     let product: Product
 
     @State private var choosing = false
@@ -79,6 +80,7 @@ struct ProductView: View {
                         downloadButton
                         notices
                     }
+                    if product.kind == "app" { appSection }
                     aboutCard
                     links
                     if isSkyTok {
@@ -233,6 +235,13 @@ struct ProductView: View {
         }
     }
 
+    // MARK: An app (1.4.0, SkyClient)
+
+    @ViewBuilder private var appSection: some View {
+        let installer = catalog.installer(for: product)
+        AppReleaseSection(product: product, installer: installer)
+    }
+
     // MARK: About
 
     private var aboutCard: some View {
@@ -368,7 +377,7 @@ struct DownloadSheet: View {
                     method(.export, icon: "doc.zipper", title: T("IPA без подписи"),
                            detail: T("Для AltStore, SideStore, eSign, Feather или TrollStore."), blocker: model.exportBlocker)
                     method(.jailbreak, icon: "terminal.fill", title: T("Джейлбрейк"),
-                           detail: T("Для Dopamine: патчер ставит мод сам, без TrollStore и без ошибки 175."), blocker: model.jailbreakBlocker)
+                           detail: T("Для Dopamine: SkyStore ставит мод сам, без TrollStore и без ошибки 175."), blocker: model.jailbreakBlocker)
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 30)

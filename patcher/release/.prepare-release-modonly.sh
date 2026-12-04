@@ -78,32 +78,37 @@ sys.stdout.write(s)" 2>/dev/null)"
 # патчер все по баннеру могли скачать»). The banner takes the first PUBLIC release whose «patcher:» is newer than the
 # installed app and links straight to its SkytokPatcher-*.ipa, so the new IPA goes to the public files/ and the TOP
 # public release gets it (asset + «patcher:» line). The MOD is not promoted by this — it stays beta-first.
+# 1.4.0 (owner 04.12: Sky Patcher → SkyStore): the same file goes out as SkyStore-<v>.ipa (new builds look for it first)
+# and as SkytokPatcher-<v>.ipa (the banner of 1.3.x and older finds only that name).
 PATCHER_PUBLIC() {
   local f="$OUT/SkytokPatcher-$PVERSION.ipa"
   [ -f "$f" ] || { echo "no $f — run --stage first"; return 1; }
+  cp "$f" "$OUT/SkyStore-$PVERSION.ipa" || return 1
   PULL
   WSL python3 -I - "$WSLROOT/patcher/release/out" "$PVERSION" "$BASE" <<'PYEOF' || return 1
 import hashlib, json, re, sys
 out, pver, base = sys.argv[1:4]
-name = f"SkytokPatcher-{pver}.ipa"
-data = open(f"{out}/{name}", "rb").read()
-asset = {"name": name, "size": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
-         "browser_download_url": f"{base}/files/{name}"}
 public = json.load(open(f"{out}/releases.json", encoding="utf-8"))
 if not public: sys.exit("public feed is empty — promote a release first")
 top = public[0]
-old = next((a for a in top["assets"] if a["name"].startswith("SkytokPatcher-")), None)
-if old: asset["id"] = old.get("id", 0); top["assets"][top["assets"].index(old)] = {**old, **asset}
-else:   asset["id"] = len(data) % 10**9; top["assets"].append(asset)
+for prefix in ("SkyStore-", "SkytokPatcher-"):
+    name = f"{prefix}{pver}.ipa"
+    data = open(f"{out}/{name}", "rb").read()
+    asset = {"name": name, "size": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+             "browser_download_url": f"{base}/files/{name}"}
+    old = next((a for a in top["assets"] if a["name"].startswith(prefix)), None)
+    if old: asset["id"] = old.get("id", 0); top["assets"][top["assets"].index(old)] = {**old, **asset}
+    else:   asset["id"] = (len(data) + len(prefix)) % 10**9; top["assets"].append(asset)
 body = top.get("body") or ""
 body = re.sub(r"(?m)^patcher:.*$", f"patcher: {pver}", body) if re.search(r"(?m)^patcher:", body) else body + f"\npatcher: {pver}"
 top["body"] = body
 json.dump(public, open(f"{out}/releases.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-print(f"public: {top['tag_name']} now offers {name}")
+print(f"public: {top['tag_name']} now offers SkyStore-{pver}.ipa and SkytokPatcher-{pver}.ipa")
 PYEOF
   KVPUT "files/SkytokPatcher-$PVERSION.ipa" "$f" || return 1
+  KVPUT "files/SkyStore-$PVERSION.ipa" "$OUT/SkyStore-$PVERSION.ipa" || return 1
   KVPUT "releases.json" "$OUT/releases.json" || return 1
-  echo "Sky Patcher $PVERSION is public (banner) -> $BASE/files/SkytokPatcher-$PVERSION.ipa"
+  echo "SkyStore $PVERSION is public (banner) -> $BASE/files/SkyStore-$PVERSION.ipa (+ SkytokPatcher-$PVERSION.ipa)"
 }
 
 VERSION="$(grep -i '^Version:' "$ROOT/src/control" | awk '{print $2}')"

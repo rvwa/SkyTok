@@ -13,9 +13,9 @@
 		<string>uk</string>
 	</array>
 	<key>CFBundleDisplayName</key>
-	<string>Sky Patcher</string>
+	<string>SkyStore</string>
 	<key>CFBundleName</key>
-	<string>Skytok Patcher</string>
+	<string>SkyStore</string>
 	<key>CFBundleExecutable</key>
 	<string>SkytokPatcher</string>
 	<key>CFBundleIdentifier</key>
@@ -25,9 +25,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.3.4</string>
+	<string>1.4.0</string>
 	<key>CFBundleVersion</key>
-	<string>27</string>
+	<string>28</string>
 	<key>CFBundleSupportedPlatforms</key>
 	<array>
 		<string>iPhoneOS</string>
@@ -92,6 +92,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>skytokpatcher</string>
+				<string>skystore</string>
 			</array>
 		</dict>
 	</array>

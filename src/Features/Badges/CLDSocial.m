@@ -222,7 +222,9 @@ static void CLDSend(NSString *method, NSString *path, NSDictionary *body, NSStri
         dispatch_async(dispatch_get_main_queue(), ^{
             gOtherDevice = code == 403 && [msg isEqualToString:@"other_device"];
             gNeedsVerify = code == 428 && [msg isEqualToString:@"verify"];
-            if (gNeedsVerify && meUID) CLDVerifyForget(meUID);   // the server no longer knows this token (an admin reset it)
+            // the server no longer knows this token (an admin reset it). 2.1.61: only a token that was sent is forgotten —
+            // forgetting none still told everyone «verify changed», and that sent this PUT again: a request a second.
+            if (gNeedsVerify && meUID && proof) CLDVerifyForget(meUID);
             if (code == 200) CLDSocialRefresh();
             if (done) done(code == 200, CLDHumanError(msg) ?: (code ? [NSString stringWithFormat:@"%ld", (long)code] : e.localizedDescription));
         });
@@ -260,7 +262,9 @@ void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *ms
     NSString *uid = [CLDRegistry.shared currentUID];
     if (!uid) { if (done) done(NO, @"not logged in"); return; }
     gNeedsVerify = NO;
-    if (!CLDVerifyToken(uid) && CLDVerifyAvailable()) {   // 2.1.40: not verified on this phone: the menu asks for it first
+    // 2.1.40: not verified on this phone: the menu asks for it first. 2.1.61: the server takes no change without the proof
+    // (428), so nothing is sent until there is one, whether or not /verify.json has been read yet.
+    if (!CLDVerifyToken(uid) && ![[CLDSettings.shared objectForKey:@"badges.ghToken"] isKindOfClass:NSString.class]) {
         gNeedsVerify = YES;
         if (done) done(NO, CLDL(@"Сначала подтверди аккаунт."));
         return;
@@ -375,7 +379,7 @@ void CLDSocialSyncSoon(void) {   // 2.1.48: a frame picked in the menu goes out 
 static void CLDSocialSyncSelf(void) {
     NSString *uid = [CLDRegistry.shared currentUID];
     // 2.1.40: once the server verifies accounts, only a verified one shows its frame / handle to others
-    if (!uid.length || (CLDVerifyAvailable() && !CLDVerifyToken(uid))) return;
+    if (!uid.length || (!CLDVerifyToken(uid) && ![[CLDSettings.shared objectForKey:@"badges.ghToken"] isKindOfClass:NSString.class])) return;
     NSMutableDictionary *f = [NSMutableDictionary dictionary];
     // 2.1.4: the joke «country» this user posts from (or none) — other SkyTok users show it on their videos.
     NSString *jc = CLDRegionJokeKey() ?: @"";

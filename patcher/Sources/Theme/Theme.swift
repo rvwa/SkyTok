@@ -33,6 +33,25 @@ enum Font2 {
     }
 }
 
+/// 1.4.0 (owner 04.12: «слегка переработать по Material 3 Expressive»). A small shape scale by role and two springs;
+/// values are ours (SwiftUI has no Material tokens), chosen to read as M3 Expressive: rounder containers, bouncier
+/// spatial motion, no bounce on colour and opacity.
+enum Shape3 {
+    static let small: CGFloat = 12      // chips inside cards, rows in a list
+    static let medium: CGFloat = 18     // rows that act as one control
+    static let large: CGFloat = 28      // cards
+    static let extraLarge: CGFloat = 36 // the floating toolbar, hero surfaces
+}
+
+enum Motion {
+    private static var reduced: Bool { UIAccessibility.isReduceMotionEnabled }
+    /// Position, size, shape (expressive: a visible, short overshoot); a plain short fade-like ease with Reduce Motion.
+    static var spatial: Animation { reduced ? .easeInOut(duration: 0.18) : .spring(response: 0.42, dampingFraction: 0.72) }
+    static var spatialFast: Animation { reduced ? .easeInOut(duration: 0.12) : .spring(response: 0.28, dampingFraction: 0.68) }
+    /// Colour and opacity: no overshoot.
+    static var effects: Animation { reduced ? .easeInOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 1) }
+}
+
 enum Haptics {
     static func tap() { UIImpactFeedbackGenerator(style: .soft).impactOccurred() }
     static func selection() { UISelectionFeedbackGenerator().selectionChanged() }
@@ -71,10 +90,10 @@ struct Card: ViewModifier {
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                RoundedRectangle(cornerRadius: Shape3.large, style: .continuous)
                     .fill(fill)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        RoundedRectangle(cornerRadius: Shape3.large, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.06), lineWidth: 1)
                     )
             )
@@ -96,9 +115,10 @@ struct PrimaryButtonStyle: ButtonStyle {
             .foregroundColor(enabled ? Palette.onSky : Palette.muted)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
-            .background(Capsule().fill(enabled ? Palette.sky : Palette.surface2))
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
+            .background(RoundedRectangle(cornerRadius: configuration.isPressed ? Shape3.small : 30, style: .continuous)
+                .fill(enabled ? Palette.sky : Palette.surface2))
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .animation(Motion.spatialFast, value: configuration.isPressed)
     }
 }
 
@@ -111,9 +131,10 @@ struct SecondaryButtonStyle: ButtonStyle {
             .foregroundColor(tint)
             .padding(.vertical, 11)
             .padding(.horizontal, 16)
-            .background(Capsule().fill(tint.opacity(0.12)))
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
+            .background(RoundedRectangle(cornerRadius: configuration.isPressed ? 10 : 22, style: .continuous)
+                .fill(tint.opacity(configuration.isPressed ? 0.2 : 0.12)))
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(Motion.spatialFast, value: configuration.isPressed)
     }
 }
 
@@ -219,4 +240,6 @@ enum Brand {
     /// The logo ships as loose Logo@2x/@3x.png (no asset catalog: actool doesn't run on Linux).
     /// SwiftUI's Image("Logo") only searches asset catalogs and rendered nothing; UIImage(named:) finds loose files.
     static var logo: Image { Image(uiImage: UIImage(named: "Logo") ?? UIImage()) }
+    /// 1.4.0: SkyStore's own mark (the bag with a star), for the top bar.
+    static var storeMark: Image { Image(uiImage: UIImage(named: "StoreMark") ?? UIImage()) }
 }

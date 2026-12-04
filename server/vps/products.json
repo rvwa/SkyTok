@@ -17,5 +17,25 @@
       "be": "Мод TikTok для iPhone: пропуск рэкламы, пароль на праграму і чаты, папкі чатаў, спампоўка відэа і фота, значкі і свой дызайн."
     },
     "verified": true
+  },
+  {
+    "id": "skyclient",
+    "name": "SkyClient",
+    "kind": "app",
+    "icon": "/site/skyclient.png",
+    "author": {
+      "name": "nebeesny",
+      "uid": "7555802330240336918"
+    },
+    "telegram": "https://t.me/SkyTok_Mod",
+    "source": null,
+    "description": {
+      "ru": "Xray VPN-клиент в стиле Material 3 Expressive: подписки Happ, VLESS/VMess/Trojan/Shadowsocks/Hysteria2, переключатель в Пункте управления и виджеты.",
+      "en": "Xray VPN client in Material 3 Expressive style: Happ subscriptions, VLESS/VMess/Trojan/Shadowsocks/Hysteria2, Control Center toggle and widgets.",
+      "uk": "Xray VPN-клієнт у стилі Material 3 Expressive: підписки Happ, VLESS/VMess/Trojan/Shadowsocks/Hysteria2, перемикач у Пункті керування та віджети.",
+      "be": "Xray VPN-кліент у стылі Material 3 Expressive: падпіскі Happ, VLESS/VMess/Trojan/Shadowsocks/Hysteria2, пераключальнік у Пункце кіравання і віджэты.",
+      "kk": "Material 3 Expressive стиліндегі Xray VPN клиенті: Happ жазылымдары, VLESS/VMess/Trojan/Shadowsocks/Hysteria2, басқару орталығындағы ауыстырғыш және виджеттер."
+    },
+    "verified": true
   }
 ]

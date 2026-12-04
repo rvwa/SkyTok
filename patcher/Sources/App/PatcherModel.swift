@@ -200,15 +200,21 @@ final class PatcherModel: ObservableObject {
     /// The token the owner just created: shown once.
     /// Why a signed-in account has no beta when it can do something about it (verify in SkyTok).
     @Published var betaHint: String?
+    /// 1.4.0: why the beta tab is locked (nil while it is open or not checked yet): shown on the tab itself.
+    @Published var betaDenied: BetaError?
 
     var visibleTabs: [Tab] { betaRole == nil ? [.patch, .signing, .settings] : [.patch, .signing, .settings, .beta] }
 
     /// Checked on every launch and after signing in (owner: «каждый заход в патчер проверяет, есть ли у тебя саппорт»):
     /// the beta appears only if the server accepts this account (or the owner's token) right now.
     func checkBeta() async {
-        guard let t = BetaAccess.credential else { return withAnimation(.spring()) { dropBeta() } }
+        guard let t = BetaAccess.credential else {
+            betaDenied = .loginRequired
+            return withAnimation(.spring()) { dropBeta() }
+        }
         do {
             let (role, name) = try await BetaAccess.auth(t)
+            betaDenied = nil
             withAnimation(.spring()) {
                 betaRole = role
                 betaName = name
@@ -237,6 +243,7 @@ final class PatcherModel: ObservableObject {
         if let e = error as? BetaError, e.noAccess {
             withAnimation(.spring()) { dropBeta() }
             betaHint = e == .verifyRequired ? e.localizedDescription : nil
+            betaDenied = e
             return
         }
         if let e = error as? BetaError, e.dropsToken {
@@ -494,7 +501,7 @@ final class PatcherModel: ObservableObject {
         }
         guard let now = latest else { return }
         if let upd = patcherUpdate {
-            updateCheckResult = T("Есть новый Sky Patcher %@ — баннер вверху.", upd.patcherVersion ?? "")
+            updateCheckResult = T("Есть новый SkyStore %@ — баннер вверху.", upd.patcherVersion ?? "")
         } else if now.tagName != before && before != nil {
             updateCheckResult = T("Вышла новая версия: %@. Нажми «Собрать и установить».", now.title)
         } else if updateAvailable {
@@ -550,7 +557,7 @@ final class PatcherModel: ObservableObject {
                 // 1.2.0 (owner: «убери возможность ставить свой файл оригинального TikTok; только тот, что
                 // скачивается с моих серверов»): an .ipa shared to the patcher is not taken any more.
                 openTab = .patch
-                throw PatchError.failed(T("Свой IPA TikTok больше не нужен: патчер сам скачивает нужный TikTok с сервера."))
+                throw PatchError.failed(T("Свой IPA TikTok больше не нужен: SkyStore сам скачивает нужный TikTok с сервера."))
             case .p12:
                 pendingP12 = PickedFile(name: url.lastPathComponent, data: try Data(contentsOf: url))
                 openTab = .signing
@@ -1197,6 +1204,14 @@ final class PatcherModel: ObservableObject {
                 }
                 self.endBackgroundWork()
             }
+        }
+    }
+
+    /// 1.4.0: an app install from the store needs the 127.0.0.1 port; free it unless SkyTok's own install is using it.
+    func freeLocalPort() -> Bool {
+        switch phase {
+        case .waitingForInstaller, .transferring: return false
+        default: stopServer(); return true
         }
     }
 

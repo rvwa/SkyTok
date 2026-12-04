@@ -237,6 +237,20 @@ export async function beta(request, env, url, sub) {
                  "cache-control": "no-store", "content-disposition": `attachment; filename="${f[1]}"` },
     });
   }
+  // 1.4.0 (SkyStore): beta builds of other apps (SkyClient): apps/<id>/beta/releases.json and files, same access as SkyTok's.
+  const ap = sub.match(/^apps\/([a-z0-9-]{1,32})\/(releases\.json|files\/([A-Za-z0-9._-]+\.(zip|ipa)))$/);
+  if (ap && read) {
+    if (ap[2] === "releases.json") {
+      const body = (await env.RELEASES.get(`apps/${ap[1]}/beta/releases.json`)) || "[]";
+      return new Response(method === "HEAD" ? null : body, { headers: { "content-type": JSON_TYPE, "cache-control": "no-store" } });
+    }
+    const body = await env.RELEASES.get(`apps/${ap[1]}/beta/files/${ap[3]}`, "stream");
+    if (body === null) return json({ error: "not_found" }, 404);
+    return new Response(method === "HEAD" ? null : body, {
+      headers: { "content-type": ap[4] === "zip" ? "application/zip" : "application/octet-stream", "cache-control": "no-store",
+                 "content-disposition": `attachment; filename="${ap[3]}"` },
+    });
+  }
   if (!sub.startsWith("admin/")) return json({ error: "not_found" }, 404);
   if (!admin) return json({ error: "forbidden" }, 403);
 

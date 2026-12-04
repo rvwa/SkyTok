@@ -446,12 +446,71 @@ static NSAttributedString *CLDRefont(NSAttributedString *s) {
 // Comments and other rich text: layouts are built (often off the main thread) from an
 // attributed string and handed to YYLabel ready-made, so the string is re-fonted here,
 // BEFORE measuring — heights stay consistent with what gets drawn.
+// 2.1.61 (owner: «многие комментарии не раскрыты, и нужно нажать «ещё», хотя они короткие, а при нажатии оно ещё сильнее
+// сокращается»): TikTok sizes a comment for its own face and gives its layout a row limit; a wider or bigger chosen font
+// (SF Expanded Black at 120 %) needs more rows for the same words, so a short comment hit the limit and got «ещё», and
+// an opened one was taller than the cell TikTok had measured and was cut. A re-fonted layout that comes out worse than
+// TikTok's (more rows, cut where TikTok's is not, taller) is made again with the chosen face a little smaller, step by
+// step; if even the smallest step does not fit, the comment keeps TikTok's face.
+static NSAttributedString *CLDShrinkFonts(NSAttributedString *s, CGFloat k) {
+    NSMutableAttributedString *m = [s mutableCopy];
+    BOOL was = gReentrant;
+    gReentrant = YES;   // fontWithSize: must not be adjusted (and scaled) again
+    [s enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0, s.length) options:0 usingBlock:^(id v, NSRange r, __unused BOOL *stop) {
+        if (![v isKindOfClass:UIFont.class]) return;
+        CGFloat size = round(((UIFont *)v).pointSize * k * 100.0) / 100.0 + 0.003;   // .003: «already ours»
+        UIFont *f = [(UIFont *)v fontWithSize:size];
+        if (f) [m addAttribute:NSFontAttributeName value:f range:r];
+    }];
+    gReentrant = was;
+    return m;
+}
+static BOOL CLDLayoutWorse(id fresh, id orig) {
+    if (!fresh || !orig) return NO;
+    @try {
+        NSUInteger rf = [[fresh valueForKey:@"rowCount"] unsignedIntegerValue], ro = [[orig valueForKey:@"rowCount"] unsignedIntegerValue];
+        BOOL tf = [fresh valueForKey:@"truncatedLine"] != nil, to = [orig valueForKey:@"truncatedLine"] != nil;
+        CGFloat hf = [[fresh valueForKey:@"textBoundingSize"] CGSizeValue].height, ho = [[orig valueForKey:@"textBoundingSize"] CGSizeValue].height;
+        if (tf && !to) return YES;
+        if (rf > ro) return YES;
+        if (!to && hf > ho + 2) return YES;
+    } @catch (__unused NSException *e) {}
+    return NO;
+}
+static const CGFloat kCLDShrinkSteps[] = { 0.92, 0.85, 0.78, 0.7 };
+
 %hook YYTextLayout
 + (id)layoutWithContainer:(id)container text:(NSAttributedString *)text range:(NSRange)range {
-    return %orig(container, CLDRefont(text), range);
+    NSAttributedString *re = CLDRefont(text);
+    if (re == text) return %orig;
+    id fresh = %orig(container, re, range);
+    id orig = nil;
+    @try {
+        if (![fresh valueForKey:@"truncatedLine"]) return fresh;   // nothing cut: as TikTok measures it, it fits
+        orig = %orig(container, text, range);
+        if (!CLDLayoutWorse(fresh, orig)) return fresh;
+        for (size_t i = 0; i < sizeof kCLDShrinkSteps / sizeof *kCLDShrinkSteps; i++) {
+            id f2 = %orig(container, CLDShrinkFonts(re, kCLDShrinkSteps[i]), range);
+            if (!CLDLayoutWorse(f2, orig)) return f2;
+        }
+    } @catch (__unused NSException *e) { return fresh; }
+    return orig ?: fresh;
 }
 + (id)layoutWithContainer:(id)container text:(NSAttributedString *)text {
-    return %orig(container, CLDRefont(text));
+    NSAttributedString *re = CLDRefont(text);
+    if (re == text) return %orig;
+    id fresh = %orig(container, re);
+    id orig = nil;
+    @try {
+        if (![fresh valueForKey:@"truncatedLine"]) return fresh;
+        orig = %orig(container, text);
+        if (!CLDLayoutWorse(fresh, orig)) return fresh;
+        for (size_t i = 0; i < sizeof kCLDShrinkSteps / sizeof *kCLDShrinkSteps; i++) {
+            id f2 = %orig(container, CLDShrinkFonts(re, kCLDShrinkSteps[i]));
+            if (!CLDLayoutWorse(f2, orig)) return f2;
+        }
+    } @catch (__unused NSException *e) { return fresh; }
+    return orig ?: fresh;
 }
 %end
 
@@ -477,6 +536,17 @@ static id CLDRefontLayout(id layout) {
     Class yy = [layout class];
     if (![yy respondsToSelector:make]) return layout;
     id fresh = ((id (*)(id, SEL, id, id))objc_msgSend)(yy, make, container, re);
+    // 2.1.61: TikTok measured the cell for `layout`; the re-fonted one may not exceed it (see CLDLayoutWorse)
+    if (fresh && CLDLayoutWorse(fresh, layout)) {
+        id fit = nil;
+        for (size_t i = 0; i < sizeof kCLDShrinkSteps / sizeof *kCLDShrinkSteps && !fit; i++) {
+            id f2 = ((id (*)(id, SEL, id, id))objc_msgSend)(yy, make, container, CLDShrinkFonts(re, kCLDShrinkSteps[i]));
+            if (f2 && !CLDLayoutWorse(f2, layout)) fit = f2;
+        }
+        static int said;
+        if (said++ < 5) CLDLog(@"Font: comment layout %@ to fit TikTok's size", fit ? @"made smaller" : @"left in TikTok's face");
+        return fit ?: layout;
+    }
     static int logged = 0;
     if (fresh && logged++ < 3)
         CLDLog(@"Font: YYLabel layout re-fonted (%@)", [[text attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] fontName]);

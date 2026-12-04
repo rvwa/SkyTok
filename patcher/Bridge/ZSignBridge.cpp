@@ -627,3 +627,96 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
     if (cfg->onProgress) cfg->onProgress(CTStageCleaned, 0, 0, ctx);
     return 0;
 }
+
+extern "C" int ct_sign_app(const CTSignConfig *cfg, CTStageCallback onStage, void *ctx, char *errBuf, int errBufLen) {
+    std::lock_guard<std::mutex> lock(gLock);
+    gErrors.clear();
+    gWarnings.clear();
+    g_zsign_log_hook = CollectLog;
+    struct Reset {
+        ~Reset() { g_zsign_log_hook = NULL; }
+    } reset;
+    if (errBuf && errBufLen > 0) errBuf[0] = 0;
+    if (!cfg || !Has(cfg->folder) || !Has(cfg->outputIPA)) return Fail("Неполные параметры подписи", errBuf, errBufLen);
+    std::string folder = cfg->folder;
+    std::string app;
+    if (!FindApp(folder, app)) return Fail("Нет Payload/*.app", errBuf, errBufLen);
+
+    ZSignAsset zsa;
+    bool adhoc = !Has(cfg->p12Path);
+    if (!zsa.Init("", adhoc ? "" : cfg->p12Path, adhoc ? "" : cfg->provisionPath, "",
+                  Has(cfg->password) ? cfg->password : "", adhoc, false, false)) {
+        return Fail("Не удалось загрузить сертификат или профиль", errBuf, errBufLen);
+    }
+    struct Cleanup {
+        std::string dir;
+        ~Cleanup() {
+            if (dir.empty() || !ZFile::IsFolder(dir.c_str())) return;
+            std::string trash = dir + ".trash-" + std::to_string((long long)time(NULL));
+            if (rename(dir.c_str(), trash.c_str()) != 0) ZFile::RemoveFolder(dir.c_str());
+        }
+    } cleanup{folder};
+
+    if (onStage) onStage(CTStageSign, ctx);
+    ZBundle bundle;
+    bundle.m_bEnableDocuments = false;
+    bundle.m_bRemoveExtensions = false;
+    bundle.m_bRemoveWatchApp = false;
+    bundle.m_bRemoveUISupportedDevices = false;
+    bundle.m_bInjectExtensions = false;
+    std::vector<std::string> none;
+    if (!bundle.SignFolder(&zsa, folder, Has(cfg->bundleID) ? cfg->bundleID : "", "", "", none, none,
+                           /*force*/ true, /*weak*/ true, /*cache*/ false)) {
+        return Fail("Ошибка подписи", errBuf, errBufLen);
+    }
+    if (onStage) onStage(CTStageZip, ctx);
+    ZFile::RemoveFile(cfg->outputIPA);
+    int level = cfg->zipLevel < 0 ? 0 : (cfg->zipLevel > 9 ? 9 : cfg->zipLevel);
+    if (!PackFolder(folder, cfg->outputIPA, level, cfg->onProgress, ctx)) {
+        ZFile::RemoveFile(cfg->outputIPA);
+        return Fail("Не удалось упаковать IPA", errBuf, errBufLen);
+    }
+    if (cfg->onProgress) cfg->onProgress(CTStageCleaned, 0, 0, ctx);
+    return 0;
+}
+
+#include "zstd.h"
+
+extern "C" int ct_zstd_patch(const char *oldPath, const char *patchPath, const char *outPath, char *errBuf, int errBufLen) {
+    if (errBuf && errBufLen > 0) errBuf[0] = 0;
+    auto fail = [&](const std::string &why) {
+        if (errBuf && errBufLen > 0) snprintf(errBuf, errBufLen, "%s", why.c_str());
+        return -1;
+    };
+    std::string old;
+    if (!ZFile::ReadFile(oldPath, old)) return fail("no base file");
+    FILE *in = fopen(patchPath, "rb");
+    if (!in) return fail("no patch");
+    FILE *out = fopen(outPath, "wb");
+    if (!out) { fclose(in); return fail("cannot write"); }
+    ZSTD_DCtx *d = ZSTD_createDCtx();
+    int rc = 0;
+    std::vector<char> ib(ZSTD_DStreamInSize()), ob(ZSTD_DStreamOutSize());
+    size_t last = 1;
+    if (!d || ZSTD_isError(ZSTD_DCtx_setParameter(d, ZSTD_d_windowLogMax, 31)) ||
+        ZSTD_isError(ZSTD_DCtx_refPrefix(d, old.data(), old.size()))) {
+        rc = fail("zstd init");
+    }
+    while (rc == 0) {
+        size_t n = fread(ib.data(), 1, ib.size(), in);
+        if (n == 0) break;
+        ZSTD_inBuffer zi = {ib.data(), n, 0};
+        while (zi.pos < zi.size) {
+            ZSTD_outBuffer zo = {ob.data(), ob.size(), 0};
+            last = ZSTD_decompressStream(d, &zo, &zi);
+            if (ZSTD_isError(last)) { rc = fail(std::string("zstd: ") + ZSTD_getErrorName(last)); break; }
+            if (fwrite(ob.data(), 1, zo.pos, out) != zo.pos) { rc = fail("write failed"); break; }
+        }
+    }
+    if (rc == 0 && last != 0) rc = fail("patch truncated");
+    ZSTD_freeDCtx(d);
+    fclose(in);
+    if (fclose(out) != 0 && rc == 0) rc = fail("write failed");
+    if (rc != 0) remove(outPath);
+    return rc;
+}

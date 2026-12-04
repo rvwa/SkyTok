@@ -46,7 +46,7 @@ enum BetaError: LocalizedError, Equatable {
         case .forbidden: return T("Это доступно только владельцу.")
         case .tokensOff: return T("Токены беты больше не работают: бета открывается сама тем, у кого есть значок саппорта.")
         case .noSupport: return T("Бета только для тех, у кого есть значок саппорта.")
-        case .verifyRequired: return T("Подтверди аккаунт в SkyTok, затем войди в патчер заново.")
+        case .verifyRequired: return T("Подтверди аккаунт в SkyTok, затем войди в SkyStore заново.")
         case .loginRequired: return T("Войди в аккаунт ещё раз.")
         case .offline(let why): return T("Нет связи с сервером обновлений: %@", why)
         case .server(let code): return T("Сервер ответил: %@", code)

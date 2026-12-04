@@ -1,12 +1,12 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
-// SkyTok site: language switch, the newest Sky Patcher (version + size from /patcher.json) and the newest public mod
+// SkyTok site: language switch, the newest SkyStore (version + size from /patcher.json) and the newest public mod
 // release with its changelog (from /releases.json, the same feed the patcher reads). Text only through textContent.
 (() => {
   const T = {
     ru: {
       lead: "Мод TikTok для iPhone: пропуск рекламных вставок, пароль на приложение и чаты, папки чатов, скачивание видео и фото, свой дизайн.",
-      download: "Скачать Sky Patcher", meta: "Версия %v · %s", "meta-loading": "Последняя версия",
-      hint: "IPA патчера ставится через AltStore, SideStore, eSign, Feather или TrollStore. Дальше патчер сам скачает TikTok и мод.",
+      download: "Скачать SkyStore", meta: "Версия %v · %s", "meta-loading": "Последняя версия",
+      hint: "IPA SkyStore ставится через AltStore, SideStore, eSign, Feather или TrollStore. Дальше SkyStore сам скачает TikTok и мод.",
       telegram: "Канал в Telegram", source: "Исходный код", whatsnew: "Что нового в моде", loading: "Загружаю…",
       empty: "Список изменений появится позже.", failed: "Не удалось загрузить. Обнови страницу.",
       more: "Показать всё (%n)", less: "Свернуть",
@@ -14,8 +14,8 @@
     },
     uk: {
       lead: "Мод TikTok для iPhone: пропуск рекламних вставок, пароль на застосунок і чати, папки чатів, завантаження відео й фото, свій дизайн.",
-      download: "Завантажити Sky Patcher", meta: "Версія %v · %s", "meta-loading": "Остання версія",
-      hint: "IPA патчера встановлюється через AltStore, SideStore, eSign, Feather або TrollStore. Далі патчер сам завантажить TikTok і мод.",
+      download: "Завантажити SkyStore", meta: "Версія %v · %s", "meta-loading": "Остання версія",
+      hint: "IPA SkyStore встановлюється через AltStore, SideStore, eSign, Feather або TrollStore. Далі SkyStore сам завантажить TikTok і мод.",
       telegram: "Канал у Telegram", source: "Вихідний код", whatsnew: "Що нового в моді", loading: "Завантажую…",
       empty: "Список змін з'явиться пізніше.", failed: "Не вдалося завантажити. Онови сторінку.",
       more: "Показати все (%n)", less: "Згорнути",
@@ -23,8 +23,8 @@
     },
     be: {
       lead: "Мод TikTok для iPhone: пропуск рэкламных уставак, пароль на праграму і чаты, папкі чатаў, спампоўка відэа і фота, свой дызайн.",
-      download: "Спампаваць Sky Patcher", meta: "Версія %v · %s", "meta-loading": "Апошняя версія",
-      hint: "IPA патчара ставіцца праз AltStore, SideStore, eSign, Feather або TrollStore. Далей патчар сам спампуе TikTok і мод.",
+      download: "Спампаваць SkyStore", meta: "Версія %v · %s", "meta-loading": "Апошняя версія",
+      hint: "IPA SkyStore ставіцца праз AltStore, SideStore, eSign, Feather або TrollStore. Далей SkyStore сам спампуе TikTok і мод.",
       telegram: "Канал у Telegram", source: "Зыходны код", whatsnew: "Што новага ў модзе", loading: "Загружаю…",
       empty: "Спіс змен з'явіцца пазней.", failed: "Не ўдалося загрузіць. Абнаві старонку.",
       more: "Паказаць усё (%n)", less: "Згарнуць",
@@ -32,8 +32,8 @@
     },
     en: {
       lead: "A TikTok mod for iPhone: sponsor skip, a passcode for the app and chats, chat folders, video and photo downloads, your own design.",
-      download: "Download Sky Patcher", meta: "Version %v · %s", "meta-loading": "Latest version",
-      hint: "Install the patcher IPA with AltStore, SideStore, eSign, Feather or TrollStore. The patcher then downloads TikTok and the mod itself.",
+      download: "Download SkyStore", meta: "Version %v · %s", "meta-loading": "Latest version",
+      hint: "Install the SkyStore IPA with AltStore, SideStore, eSign, Feather or TrollStore. SkyStore then downloads TikTok and the mod itself.",
       telegram: "Telegram channel", source: "Source code", whatsnew: "What's new in the mod", loading: "Loading…",
       empty: "The changelog will appear later.", failed: "Couldn't load. Refresh the page.",
       more: "Show all (%n)", less: "Show less",

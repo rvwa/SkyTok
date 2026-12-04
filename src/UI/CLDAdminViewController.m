@@ -70,7 +70,8 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
 // search over the badges at the top, and the frames and the own-gradient right as switches (section 4).
 static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
     return @[@[@"frame:catears", CLDL(@"Рамка «Кошачьи ушки»")], @[@"frame:catears2", CLDL(@"Рамка «Кошачьи ушки · тёмные»")],
-             @[@"frame:tilkayo", CLDL(@"Рамка «Тилькайо-коната»")], @[@"nickgrad", CLDL(@"Свой градиент ника без значка")]];
+             @[@"frame:tilkayo", CLDL(@"Рамка «Тилькайо-коната»")],
+             @[@"frame:lace", CLDL(@"Рамка «Кружево»")], @[@"nickgrad", CLDL(@"Свой градиент ника без значка")]];
 }
 - (void)searchBar:(UISearchBar *)sb textDidChange:(NSString *)text { _filter = text; [self reload]; }
 

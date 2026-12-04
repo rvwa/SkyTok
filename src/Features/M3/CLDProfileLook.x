@@ -238,9 +238,21 @@ static void CLDBioPlate(id comp, UIView *header) {
     if ([adv isKindOfClass:UIView.class] && [adv isDescendantOfView:header]) {
         CGRect inAdv = [header convertRect:f toView:adv];
         CALayer *m = adv.layer.mask;
-        if (![m.name isEqualToString:@"cld.chipsMask"]) { m = [CALayer layer]; m.name = @"cld.chipsMask"; m.backgroundColor = UIColor.blackColor.CGColor; adv.layer.mask = m; }
-        CGRect mf = CGRectMake(CGRectGetMinX(inAdv) + 10, -200, MAX(0, inAdv.size.width - 20), adv.bounds.size.height + 400);
-        if (!CGRectEqualToRect(m.frame, mf)) { [CATransaction begin]; [CATransaction setDisableActions:YES]; m.frame = mf; [CATransaction commit]; }
+        if (![m.name isEqualToString:@"cld.chipsMask"]) {
+            m = [CALayer layer];
+            m.name = @"cld.chipsMask";
+            m.backgroundColor = UIColor.blackColor.CGColor;
+            m.cornerCurve = kCACornerCurveContinuous;
+            adv.layer.mask = m;
+        }
+        // 2.1.61 (owner: «капсулы должны обрезаться чётко по капсуле описания, а не раньше»): exactly the card, its round
+        // corners too (it was 10 pt inside its sides).
+        CGRect mf = inAdv;
+        if (!CGRectEqualToRect(m.frame, mf) || m.cornerRadius != plate.layer.cornerRadius) {
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            m.frame = mf; m.cornerRadius = plate.layer.cornerRadius;
+            [CATransaction commit];
+        }
     }
 }
 

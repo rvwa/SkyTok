@@ -147,6 +147,50 @@ enum IPAPatcher {
         }
     }
 
+    /// 1.4.0 (SkyStore): sign an app as it is (`folder` holds Payload/<Name>.app, signed in place) and pack it.
+    /// No credentials = ad-hoc, for the user's own installer.
+    static func signApp(folder: URL, output: URL, credentials: CertificateStore.Materialized?, zipLevel: Int32,
+                        onStage: @escaping (PatchStage) -> Void, onProgress: @escaping (Double) -> Void) async throws {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            let worker = Thread {
+                let box = Unmanaged.passRetained(StageBox(onStage, onProgress)).toOpaque()
+                defer { Unmanaged<StageBox>.fromOpaque(box).release() }
+                var err = [CChar](repeating: 0, count: 4096)
+                let rc: Int32 = withCStrings([folder.path, output.path, credentials?.p12.path ?? "",
+                                              credentials?.password ?? "", credentials?.provision.path ?? ""]) { s in
+                    var cfg = CTSignConfig()
+                    cfg.folder = s[0]
+                    cfg.outputIPA = s[1]
+                    if credentials != nil {
+                        cfg.p12Path = s[2]
+                        cfg.password = s[3]
+                        cfg.provisionPath = s[4]
+                    }
+                    cfg.zipLevel = zipLevel
+                    cfg.onProgress = { stage, done, total, ctx in
+                        guard stage.rawValue <= CTStageZip.rawValue, let ctx, total > 0 else { return }
+                        Unmanaged<StageBox>.fromOpaque(ctx).takeUnretainedValue().progress(Double(done) / Double(total))
+                    }
+                    return ct_sign_app(&cfg, { stage, ctx in
+                        guard let ctx, let s = PatchStage(rawValue: Int(stage.rawValue)) else { return }
+                        Unmanaged<StageBox>.fromOpaque(ctx).takeUnretainedValue().fn(s)
+                    }, box, &err, Int32(err.count))
+                }
+                BuildLog.add("sign app returned rc=\(rc)")
+                if rc == 0 {
+                    c.resume()
+                } else {
+                    let msg = String(cString: err).replacingOccurrences(of: ">>> ", with: "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    c.resume(throwing: PatchError.failed(msg.isEmpty ? T("zsign вернул ошибку") : L10n.bridge(msg)))
+                }
+            }
+            worker.qualityOfService = .userInitiated
+            worker.stackSize = 8 << 20
+            worker.start()
+        }
+    }
+
     static func unzip(_ zip: URL, to dir: URL) throws {
         if ct_unzip(zip.path, dir.path) != 0 {
             throw PatchError.failed(T("Не удалось распаковать пакет мода (%@).", zip.lastPathComponent))

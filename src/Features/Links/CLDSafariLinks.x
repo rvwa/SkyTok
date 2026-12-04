@@ -1,6 +1,6 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 //
-// The «skytok» URL scheme: only Sky Patcher's login comes through it (skytok://patcher-login, CLDPatcherAccount.m).
+// The «skytok» URL scheme: only SkyStore's login comes through it (skytok://patcher-login, CLDPatcherAccount.m).
 // 2.1.56 (owner: «функцию ссылок не делай вообще, удали всё»): the Safari extension, skytok://open?url=… and the
 // short-link resolving are gone; any other skytok:// address is ignored.
 #import <UIKit/UIKit.h>

@@ -59,10 +59,15 @@ extension UINavigationController: UIGestureRecognizerDelegate {
     }
 }
 
+/// 1.4.0 (owner 04.12): the two sections of the home screen, switched by the floating toolbar at the bottom.
+enum HomeSection: Hashable { case store, beta }
+
 struct StoreView: View {
     @EnvironmentObject var model: PatcherModel
     @EnvironmentObject var account: AccountStore
+    @EnvironmentObject var catalog: AppCatalog
     @Binding var route: Tab?
+    @Binding var section: HomeSection
     @State private var product: String?
     @State private var searching = false
     @State private var query = ""
@@ -79,6 +84,27 @@ struct StoreView: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
+            Group {
+                switch section {
+                case .store: storeList.transition(.opacity)
+                case .beta: BetaHomeView(route: $route).transition(.opacity)
+                }
+            }
+            .animation(Motion.effects, value: section)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .bottom) { FloatingToolbar(section: $section).padding(.bottom, 6) }
+            links
+        }
+        .background(Backdrop())
+        .navigationBarHidden(true)
+        .onChange(of: route) { r in
+            // «Обновить» from a notification, a beta build picked: SkyTok's page.
+            if r == .patch { section = .store; product = "skytok"; route = nil }
+            if r == .beta { section = .beta; route = nil }
+        }
+    }
+
+    private var storeList: some View {
             ScrollView {
                 VStack(spacing: 12) {
                     if let upd = model.patcherUpdate { PatcherUpdateBanner(release: upd) }
@@ -95,25 +121,18 @@ struct StoreView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .padding(.bottom, 32)
+                .padding(.bottom, 24)
             }
             .refreshable {
                 await model.refresh()
                 await account.loadProducts()
+                for p in account.products where p.kind == "app" { await catalog.installer(for: p).refresh(beta: false) }
             }
-            links
-        }
-        .background(Backdrop())
-        .navigationBarHidden(true)
-        .onChange(of: route) { r in
-            // «Обновить» from a notification, a beta build picked: SkyTok's page.
-            if r == .patch { product = "skytok"; route = nil }
-        }
     }
 
     private var topBar: some View {
         HStack(spacing: 4) {
-            if searching {
+            if searching && section == .store {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundColor(Palette.muted)
                     TextField(T("Поиск"), text: $query)
@@ -133,12 +152,18 @@ struct StoreView: View {
                 .background(Capsule().fill(Palette.surface2))
                 .transition(.opacity)
             } else {
-                Text("Sky Patcher").font(Font2.rounded(26, .heavy)).foregroundColor(Palette.text)
+                Brand.storeMark.resizable().frame(width: 34, height: 34)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .accessibilityHidden(true)
+                Text(section == .store ? "SkyStore" : T("Бета")).font(Font2.rounded(26, .heavy)).foregroundColor(Palette.text)
+                    .padding(.leading, 6)
                 Spacer()
                 if model.isLoadingFeed { ProgressView().tint(Palette.sky).padding(.trailing, 4) }
-                barButton("magnifyingglass", T("Поиск")) {
-                    withAnimation(.spring(response: 0.3)) { searching = true }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { searchFocused = true }
+                if section == .store {
+                    barButton("magnifyingglass", T("Поиск")) {
+                        withAnimation(Motion.spatialFast) { searching = true }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { searchFocused = true }
+                    }
                 }
                 Button { route = .account } label: {
                     Group {
@@ -179,7 +204,6 @@ struct StoreView: View {
             NavigationLink(tag: Tab.settings, selection: $route) { SettingsView() } label: { EmptyView() }
             NavigationLink(tag: Tab.account, selection: $route) { AccountView() } label: { EmptyView() }
             NavigationLink(tag: Tab.signing, selection: $route) { Pushed(title: T("Сертификат")) { SigningView() } } label: { EmptyView() }
-            NavigationLink(tag: Tab.beta, selection: $route) { Pushed(title: T("Бета")) { BetaView() } } label: { EmptyView() }
         }
         .frame(width: 0, height: 0)
         .hidden()
@@ -200,6 +224,7 @@ struct Chip: View {
 
 struct ProductCard: View {
     @EnvironmentObject var model: PatcherModel
+    @EnvironmentObject var catalog: AppCatalog
     let product: Product
 
     private var isSkyTok: Bool { product.kind == "skytok" }
@@ -228,6 +253,7 @@ struct ProductCard: View {
                         .accessibilityLabel(T("Оценка %@ из 5", Format.rating(r.avg)))
                     }
                     if isSkyTok, let v = model.latest?.baseVersion { Chip(text: v) }
+                    if product.kind == "app" { AppChips(installer: catalog.installer(for: product)) }
                     if isSkyTok && model.updateAvailable {
                         Chip(text: T("обновление"), filled: true)
                     } else if isSkyTok && model.lastInstall != nil {
@@ -240,7 +266,7 @@ struct ProductCard: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Palette.surface))
+        .background(RoundedRectangle(cornerRadius: Shape3.large, style: .continuous).fill(Palette.surface))
         .contentShape(Rectangle())
     }
 }

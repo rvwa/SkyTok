@@ -48,7 +48,7 @@ struct PromoteSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
-                        Text(T("В открытый патчер")).font(Font2.rounded(22, .bold)).foregroundColor(Palette.text)
+                        Text(T("В открытый доступ")).font(Font2.rounded(22, .bold)).foregroundColor(Palette.text)
                         Spacer()
                         Button { dismiss() } label: {
                             Image(systemName: "xmark.circle.fill").font(.system(size: 26)).foregroundColor(Palette.muted)
@@ -63,7 +63,7 @@ struct PromoteSheet: View {
                     if !cleanVersion.isEmpty && !versionOK {
                         Text(T("Только цифры и точки, например 2.3.0.")).font(Font2.rounded(12)).foregroundColor(Palette.warning)
                     } else if cleanVersion != release.baseVersion && !cleanVersion.isEmpty {
-                        Text(T("Патчер впишет %@ в собранный IPA: мод покажет этот номер, по нему же проверит обновления и деактивацию.", cleanVersion))
+                        Text(T("SkyStore впишет %@ в собранный IPA: мод покажет этот номер, по нему же проверит обновления и деактивацию.", cleanVersion))
                             .font(Font2.rounded(12)).foregroundColor(Palette.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -121,7 +121,7 @@ struct PromoteSheet: View {
             setUp()
         }
         .onChange(of: startTag) { _ in recompose() }
-        .alert(T("Выложить в открытый патчер?"), isPresented: $confirm) {
+        .alert(T("Выложить в открытый доступ?"), isPresented: $confirm) {
             Button(T("Отмена"), role: .cancel) {}
             Button(when == .now ? T("Выложить") : T("Запланировать")) {
                 let edit = BetaAccess.PromoteEdit(
@@ -136,10 +136,10 @@ struct PromoteSheet: View {
             }
         } message: {
             if let at = releaseDate {
-                Text(T("%@ со списком изменений станет доступна всем %@. Сервер выложит её сам, патчер можно закрыть.",
+                Text(T("%@ со списком изменений станет доступна всем %@. Сервер выложит её сам, SkyStore можно закрыть.",
                        displayTitle, Format.dateTime(at)))
             } else {
-                Text(T("%@ со списком изменений станет доступна всем в Sky Patcher.", displayTitle))
+                Text(T("%@ со списком изменений станет доступна всем в SkyStore.", displayTitle))
             }
         }
     }
@@ -167,7 +167,7 @@ struct PromoteSheet: View {
                 }
             }
             if let at = releaseDate {
-                Text(T("Выйдет %@. Сервер выложит сам, даже если патчер закрыт.", Format.dateTime(at)))
+                Text(T("Выйдет %@. Сервер выложит сам, даже если SkyStore закрыт.", Format.dateTime(at)))
                     .font(Font2.rounded(12)).foregroundColor(Palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -193,7 +193,7 @@ struct PromoteSheet: View {
         let langs = composed.keys.filter { $0 != "ru" }.sorted()
         return langs.isEmpty
             ? T("Перевода у этих версий нет — пользователи увидят чендж-лог по-русски.")
-            : T("Переводы (%@) уйдут вместе с текстом: патчер покажет чендж-лог на языке пользователя.", langs.joined(separator: ", "))
+            : T("Переводы (%@) уйдут вместе с текстом: SkyStore покажет чендж-лог на языке пользователя.", langs.joined(separator: ", "))
     }
 
     private func setUp() {

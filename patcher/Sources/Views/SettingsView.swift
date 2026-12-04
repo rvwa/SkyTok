@@ -31,7 +31,7 @@ struct SettingsView: View {
 
                     SettingsSection(T("Обновления"))
                     SettingsToggleRow(icon: "bell", title: T("Уведомлять о новых версиях"),
-                                      subtitle: T("Патчер иногда проверяет, не вышла ли новая версия"), isOn: $notify, first: true)
+                                      subtitle: T("SkyStore иногда проверяет, не вышла ли новая версия"), isOn: $notify, first: true)
                         .onChange(of: notify) { UpdateNotifier.enabled = $0 }
                     SettingsRow(icon: "arrow.clockwise", title: model.isLoadingFeed ? T("Ищу…") : T("Проверить сейчас"),
                                 subtitle: model.updateCheckResult, last: true, chevron: false) {
@@ -67,13 +67,6 @@ struct SettingsView: View {
                         SettingsRow(icon: "person.crop.circle", title: T("Войти через TikTok"), first: true, last: true) { open = .account }
                     }
 
-                    if model.betaRole != nil {
-                        SettingsSection(T("Бета"))
-                        SettingsRow(icon: "flask", title: T("Бета-сборки"),
-                                    subtitle: model.betaRole == .admin ? T("Владелец") : T("Тестер: %@", model.betaName ?? "—"),
-                                    first: true, last: true) { open = .beta }
-                    }
-
                     }
                     Group {
                     SettingsSection(T("Помощь"))
@@ -86,7 +79,7 @@ struct SettingsView: View {
                     HStack(spacing: 14) {
                         RowIcon(name: "info.circle")
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Sky Patcher \(Self.appVersion)").font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
+                            Text("SkyStore \(Self.appVersion)").font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
                             Text("@nebeesny · \(ReleaseSource.slug)").font(Font2.rounded(14)).foregroundColor(Palette.muted)
                         }
                         Spacer()
@@ -103,7 +96,6 @@ struct SettingsView: View {
                 NavigationLink(isActive: $languageOpen) { LanguageView() } label: { EmptyView() }
                 NavigationLink(tag: Tab.signing, selection: $open) { Pushed(title: T("Сертификат")) { SigningView() } } label: { EmptyView() }
                 NavigationLink(tag: Tab.account, selection: $open) { AccountView() } label: { EmptyView() }
-                NavigationLink(tag: Tab.beta, selection: $open) { Pushed(title: T("Бета")) { BetaView() } } label: { EmptyView() }
             }
             .hidden()
         )
@@ -299,7 +291,7 @@ struct AccountView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
                 .padding(.top, 36)
                 .accessibilityHidden(true)
-            Text(T("Аккаунт Sky Patcher")).font(Font2.rounded(28, .bold)).foregroundColor(Palette.text)
+            Text(T("Аккаунт SkyStore")).font(Font2.rounded(28, .bold)).foregroundColor(Palette.text)
                 .multilineTextAlignment(.center)
             Text(T("Оценки, отзывы и Telegram в профиле."))
                 .font(Font2.rounded(16)).foregroundColor(Palette.muted).multilineTextAlignment(.center)
@@ -340,7 +332,7 @@ struct AccountView: View {
                     }
                     .settingsRowBackground(first: true, last: false)
                     SettingsToggleRow(icon: "eye", title: T("Кнопка Telegram в профиле"),
-                                      subtitle: u.hideTg ? T("Скрыта у всех: в патчере и в SkyTok.") : T("Видна всем в патчере и в твоём профиле в SkyTok."),
+                                      subtitle: u.hideTg ? T("Скрыта у всех: в SkyStore и в SkyTok.") : T("Видна всем в SkyStore и в твоём профиле в SkyTok."),
                                       isOn: Binding(get: { !u.hideTg }, set: { v in Task { await account.setHideTelegram(!v) } }),
                                       last: true)
                 } else if account.linkingTelegram {

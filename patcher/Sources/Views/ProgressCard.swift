@@ -66,7 +66,7 @@ struct ProgressCard: View {
                         .font(Font2.rounded(13)).foregroundColor(Palette.muted).lineLimit(1).truncationMode(.middle)
                 }
             }
-            Text(T("Патчер уже подписал каждый файл сам. Он поставит мод прямо отсюда, без TrollStore: переподписи не будет, значит и ошибки 175."))
+            Text(T("SkyStore уже подписал каждый файл сам. Он поставит мод прямо отсюда, без TrollStore: переподписи не будет, значит и ошибки 175."))
                 .font(Font2.rounded(13)).foregroundColor(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             Button { model.installJailbreakViaAppSync() } label: {
@@ -180,7 +180,7 @@ struct ProgressCard: View {
                 StepRow(index: 2, title: T("Установка"), detail: installDetail, progress: installProgress, current: model.phase.step)
             }
             if model.finishingSlow {
-                Label(T("Завершение идёт дольше обычного. Не закрывай патчер. Если не закончится, пришли журнал из «Настроек»."),
+                Label(T("Завершение идёт дольше обычного. Не закрывай SkyStore. Если не закончится, пришли журнал из «Настроек»."),
                       systemImage: "hourglass")
                     .font(Font2.rounded(12, .medium)).foregroundColor(Palette.warning)
                     .fixedSize(horizontal: false, vertical: true)
@@ -199,7 +199,7 @@ struct ProgressCard: View {
     /// iOS stops an app's work about 30 s after it leaves the screen; Low Power Mode slows packing a lot.
     @ViewBuilder private var keepOpenHint: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label(T("Не сворачивай патчер и не блокируй экран, пока идёт сборка."),
+            Label(T("Не сворачивай SkyStore и не блокируй экран, пока идёт сборка."),
                   systemImage: "iphone")
             if ProcessInfo.processInfo.isLowPowerModeEnabled {
                 Label(T("Включён режим энергосбережения: сборка будет идти дольше."),
@@ -234,7 +234,7 @@ struct ProgressCard: View {
                 }
             }
             if let p = modProgress { ProgressView(value: p).tint(Palette.sky).animation(.linear(duration: 0.2), value: p) }
-            Text(T("Не закрывай патчер, файл около 0,5 ГБ."))
+            Text(T("Не закрывай SkyStore, файл около 0,5 ГБ."))
                 .font(Font2.rounded(12)).foregroundColor(Palette.muted)
             Button(T("Отменить")) { model.cancel() }
                 .buttonStyle(SecondaryButtonStyle(tint: Palette.muted))

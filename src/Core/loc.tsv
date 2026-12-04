@@ -1,6 +1,6 @@
 # ru	en	uk	be — one string per line, as written in the sources (see gen-loc.py)
 Вышла skytok %@	skytok %@ is out	Вийшла skytok %@	Выйшла skytok %@
-У тебя %@. Обнови через Skytok Patcher.	You have %@. Update with Skytok Patcher.	У тебе %@. Онови через Skytok Patcher.	У цябе %@. Абнаві праз Skytok Patcher.
+У тебя %@. Обнови через SkyStore.	You have %@. Update with SkyStore.	У тебе %@. Онови через SkyStore.	У цябе %@. Абнаві праз SkyStore.
 Понятно	Got it	Зрозуміло	Зразумела
 Кастомный бейдж skytok.	Custom skytok badge.	Кастомний бейдж skytok.	Кастомны бэйдж skytok.
 Выдал: @	Given by: @	Видав: @	Выдаў: @
@@ -161,8 +161,8 @@ TikTok ещё не загрузил входящие — откройте их �
 Падение	Drop	Падіння	Падзенне
 Вращение	Spin	Обертання	Кручэнне
 Печатная машинка	Typewriter	Друкарська машинка	Друкарская машынка
-Skytok Patcher не найден	Skytok Patcher not found	Skytok Patcher не знайдено	Skytok Patcher не знойдзены
-Открыть в Telegram пост, где можно скачать патчер?	Open the Telegram post where you can download the patcher?	Відкрити в Telegram допис, де можна завантажити патчер?	Адкрыць у Telegram пост, дзе можна спампаваць патчар?
+SkyStore не найден	SkyStore not found	SkyStore не знайдено	SkyStore не знойдзены
+Открыть в Telegram пост, где можно скачать SkyStore?	Open the Telegram post where you can download SkyStore?	Відкрити в Telegram допис, де можна завантажити SkyStore?	Адкрыць у Telegram пост, дзе можна спампаваць SkyStore?
 Открыть в Telegram	Open in Telegram	Відкрити в Telegram	Адкрыць у Telegram
 версия %@ · сборка %d	version %@ · build %d	версія %@ · збірка %d	версія %@ · зборка %d
 skytok, версия %@, сборка %d	skytok, version %@, build %d	skytok, версія %@, збірка %d	skytok, версія %@, зборка %d
@@ -219,7 +219,7 @@ skytok, версия %@, сборка %d	skytok, version %@, build %d	skytok, в
 все настройки в файл и обратно	all settings to a file and back	усі налаштування у файл і назад	усе налады ў файл і назад
 Обновление	Update	Оновлення	Абнаўленне
 Вышла версия %@	Version %@ is out	Вийшла версія %@	Выйшла версія %@
-у тебя %@ — нажми, чтобы открыть Skytok Patcher	you have %@ — tap to open Skytok Patcher	у тебе %@ — натисни, щоб відкрити Skytok Patcher	у цябе %@ — націсні, каб адкрыць Skytok Patcher
+у тебя %@ — нажми, чтобы открыть SkyStore	you have %@ — tap to open SkyStore	у тебе %@ — натисни, щоб відкрити SkyStore	у цябе %@ — націсні, каб адкрыць SkyStore
 Это видео	This video	Це відео	Гэта відэа
 Скачать видео	Download video	Завантажити відео	Спампаваць відэа
 Скачать аудио	Download audio	Завантажити аудіо	Спампаваць аўдыя
@@ -398,7 +398,7 @@ developer не выдаёт Owner, Developer и кастомные	a developer c
 НямноTok!	NyamnoTok!	НямноTok!	НямнаTok!
 Коната	Konata	Коната	Коната
 Иконки недоступны	Icons unavailable	Іконки недоступні	Іконкі недаступныя
-В этой установке нет альтернативных иконок. Обнови Skytok Patcher до 1.0.1 и пропатчи TikTok заново (или поставь готовый IPA).	This install has no alternate icons. Update Skytok Patcher to 1.0.1 and patch TikTok again (or install a ready IPA).	У цій установці немає альтернативних іконок. Онови Skytok Patcher до 1.0.1 і пропатч TikTok знову (або постав готовий IPA).	У гэтай усталёўцы няма альтэрнатыўных іконак. Абнаві Skytok Patcher да 1.0.1 і прапатч TikTok нанова (або пастаў гатовы IPA).
+В этой установке нет альтернативных иконок. Обнови SkyStore до 1.0.1 и пропатчи TikTok заново (или поставь готовый IPA).	This install has no alternate icons. Update SkyStore to 1.0.1 and patch TikTok again (or install a ready IPA).	У цій установці немає альтернативних іконок. Онови SkyStore до 1.0.1 і пропатч TikTok знову (або постав готовий IPA).	У гэтай усталёўцы няма альтэрнатыўных іконак. Абнаві SkyStore да 1.0.1 і прапатч TikTok нанова (або пастаў гатовы IPA).
 skytok — своя иконка	skytok — own icon	skytok — своя іконка	skytok — свая іконка
 Ярлык на экран «Домой», открывает TikTok.	A Home Screen shortcut that opens TikTok.	Ярлик на екран «Додому», відкриває TikTok.	Ярлык на экран «Дадому», адкрывае TikTok.
 Своя иконка	Own icon	Своя іконка	Свая іконка
@@ -1039,7 +1039,7 @@ iOS меняет иконку приложения только на встро�
 ссылки TikTok открываются в SkyTok: как включить	TikTok links open in SkyTok: how to turn it on	посилання TikTok відкриваються в SkyTok: як увімкнути	спасылкі TikTok адкрываюцца ў SkyTok: як уключыць
 в этой сборке нет расширения	this build has no extension	у цій збірці немає розширення	у гэтай зборцы няма пашырэння
 Один раз включи расширение SkyTok: Настройки → Приложения → Safari → Расширения → SkyTok, затем «Разрешить» для tiktok.com. После этого ссылки TikTok из Safari и других приложений открываются в SkyTok. Включать расширения Safari iOS позволяет только тебе самому.	Turn the SkyTok extension on once: Settings → Apps → Safari → Extensions → SkyTok, then «Allow» for tiktok.com. After that, TikTok links from Safari and other apps open in SkyTok. iOS lets only you turn Safari extensions on.	Один раз увімкни розширення SkyTok: Параметри → Програми → Safari → Розширення → SkyTok, потім «Дозволити» для tiktok.com. Після цього посилання TikTok із Safari та інших програм відкриваються в SkyTok. Вмикати розширення Safari iOS дозволяє тільки тобі.	Адзін раз уключы пашырэнне SkyTok: Налады → Праграмы → Safari → Пашырэнні → SkyTok, потым «Дазволіць» для tiktok.com. Пасля гэтага спасылкі TikTok з Safari і іншых праграм адкрываюцца ў SkyTok. Уключаць пашырэнні Safari iOS дазваляе толькі табе.
-Расширения SkyTok для Safari нет в этой сборке: пропатчи TikTok новым Sky Patcher и выбери вариант с расширениями.	This build has no SkyTok extension for Safari: patch TikTok with the new Sky Patcher and pick the variant with extensions.	Розширення SkyTok для Safari немає в цій збірці: пропатч TikTok новим Sky Patcher і вибери варіант із розширеннями.	Пашырэння SkyTok для Safari няма ў гэтай зборцы: прапатчы TikTok новым Sky Patcher і выберы варыянт з пашырэннямі.
+Расширения SkyTok для Safari нет в этой сборке: пропатчи TikTok новым SkyStore и выбери вариант с расширениями.	This build has no SkyTok extension for Safari: patch TikTok with the new SkyStore and pick the variant with extensions.	Розширення SkyTok для Safari немає в цій збірці: пропатч TikTok новим SkyStore і вибери варіант із розширеннями.	Пашырэння SkyTok для Safari няма ў гэтай зборцы: прапатчы TikTok новым SkyStore і выберы варыянт з пашырэннямі.
 Код для другого устройства	Code for another device	Код для іншого пристрою	Код для іншай прылады
 чтобы менять бейджи и с него	to change badges from it too	щоб змінювати бейджі і з нього	каб мяняць бэйджы і з яе
 Ввести код с другого устройства	Enter a code from another device	Ввести код з іншого пристрою	Увесці код з іншай прылады
@@ -1072,7 +1072,7 @@ iOS меняет иконку приложения только на встро�
 Попросить перепривязку	Ask for a relink	Попросити переприв'язку	Папрасіць перапрывязку
 Запрос отправлен	Request sent	Запит надіслано	Запыт адпраўлены
 Админы SkyTok увидят его в Telegram-боте. Когда привяжут, просто повтори изменение. Если ждать не хочется, напиши в бот @SkyTok_Robot.	SkyTok admins will see it in the Telegram bot. Once it's linked, just make the change again. If you'd rather not wait, write to @SkyTok_Robot.	Адміни SkyTok побачать його в Telegram-боті. Коли прив'яжуть, просто повтори зміну. Якщо не хочеш чекати, напиши в бот @SkyTok_Robot.	Адміны SkyTok убачаць яго ў Telegram-боце. Калі прывяжуць, проста паўтары змяненне. Калі не хочаш чакаць, напішы ў бот @SkyTok_Robot.
-Расширения SkyTok для Safari нет в этой установке. Обнови Sky Patcher (1.2.3 и новее кладёт его всегда) и пропатчи TikTok заново. Если сертификат выдан только под одно приложение, iOS не даст поставить расширение: тогда экспортируй IPA или возьми сертификат под любой bundle ID.	This install has no SkyTok for Safari extension. Update Sky Patcher (1.2.3 and newer always adds it) and patch TikTok again. If your certificate covers one app only, iOS won't install the extension: export the IPA instead or use a certificate for any bundle ID.	У цій установці немає розширення SkyTok для Safari. Онови Sky Patcher (1.2.3 і новіші завжди його додають) і пропатч TikTok знову. Якщо сертифікат виданий лише під один застосунок, iOS не дасть поставити розширення: тоді експортуй IPA або візьми сертифікат під будь-який bundle ID.	У гэтай усталёўцы няма пашырэння SkyTok для Safari. Абнаві Sky Patcher (1.2.3 і навейшыя заўсёды яго дадаюць) і прапатч TikTok зноў. Калі сертыфікат выдадзены толькі пад адну праграму, iOS не дасць паставіць пашырэнне: тады экспартуй IPA або вазьмі сертыфікат пад любы bundle ID.
+Расширения SkyTok для Safari нет в этой установке. Обнови SkyStore (1.2.3 и новее кладёт его всегда) и пропатчи TikTok заново. Если сертификат выдан только под одно приложение, iOS не даст поставить расширение: тогда экспортируй IPA или возьми сертификат под любой bundle ID.	This install has no SkyTok for Safari extension. Update SkyStore (1.2.3 and newer always adds it) and patch TikTok again. If your certificate covers one app only, iOS won't install the extension: export the IPA instead or use a certificate for any bundle ID.	У цій установці немає розширення SkyTok для Safari. Онови SkyStore (1.2.3 і новіші завжди його додають) і пропатч TikTok знову. Якщо сертифікат виданий лише під один застосунок, iOS не дасть поставити розширення: тоді експортуй IPA або візьми сертифікат під будь-який bundle ID.	У гэтай усталёўцы няма пашырэння SkyTok для Safari. Абнаві SkyStore (1.2.3 і навейшыя заўсёды яго дадаюць) і прапатч TikTok зноў. Калі сертыфікат выдадзены толькі пад адну праграму, iOS не дасць паставіць пашырэнне: тады экспартуй IPA або вазьмі сертыфікат пад любы bundle ID.
 плашки, кнопки-капсулы, сторона аватарки	plates, capsule buttons, avatar side	плашки, кнопки-капсули, бік аватарки	плашкі, кнопкі-капсулы, бок аватаркі
 Аватарка	Avatar	Аватарка	Аватарка
 Сторона аватарки	Avatar side	Бік аватарки	Бок аватаркі
@@ -1189,22 +1189,22 @@ TikTok не отвечает	TikTok isn't responding	TikTok не відпові�
 Новая папка чатов	New chat folder	Нова тека чатів	Новая папка чатаў
 чипом рядом с фильтрами «Входящих»	as a chip beside the Inbox filters	чипом поруч із фільтрами «Вхідних»	чыпам побач з фільтрамі «Уваходных»
 чипом во «Входящих», чаты в неё добавляются долгим нажатием	a chip in the Inbox; chats go in with a long press	чипом у «Вхідних», чати додаються довгим натисканням	чыпам ва «Уваходных», чаты дадаюцца доўгім націскам
-В Sky Patcher входят через аккаунт TikTok, открытый в SkyTok.	You sign in to Sky Patcher with the TikTok account open in SkyTok.	У Sky Patcher входять через акаунт TikTok, відкритий у SkyTok.	У Sky Patcher уваходзяць праз акаўнт TikTok, адкрыты ў SkyTok.
+В SkyStore входят через аккаунт TikTok, открытый в SkyTok.	You sign in to SkyStore with the TikTok account open in SkyTok.	У SkyStore входять через акаунт TikTok, відкритий у SkyTok.	У SkyStore уваходзяць праз акаўнт TikTok, адкрыты ў SkyTok.
 Войти	Sign in	Увійти	Увайсці
-Войти в Sky Patcher как @%@?	Sign in to Sky Patcher as @%@?	Увійти в Sky Patcher як @%@?	Увайсці ў Sky Patcher як @%@?
+Войти в SkyStore как @%@?	Sign in to SkyStore as @%@?	Увійти в SkyStore як @%@?	Увайсці ў SkyStore як @%@?
 Изменить	Edit	Змінити	Змяніць
 Кнопка Telegram в профиле	Telegram button on profile	Кнопка Telegram у профілі	Кнопка Telegram у профілі
-Код входа устарел. Начни вход в Sky Patcher заново.	The sign-in code expired. Start signing in to Sky Patcher again.	Код входу застарів. Почни вхід у Sky Patcher заново.	Код уваходу састарэў. Пачні ўваход у Sky Patcher нанова.
+Код входа устарел. Начни вход в SkyStore заново.	The sign-in code expired. Start signing in to SkyStore again.	Код входу застарів. Почни вхід у SkyStore заново.	Код уваходу састарэў. Пачні ўваход у SkyStore нанова.
 Не получилось войти	Couldn't sign in	Не вдалося увійти	Не ўдалося ўвайсці
-Патчер получит твой @юзернейм, ник и аватарку. Пароль и вход TikTok остаются в TikTok.	The patcher gets your @username, nickname and avatar. Your TikTok password and login stay in TikTok.	Патчер отримає твій @юзернейм, нік і аватарку. Пароль і вхід TikTok залишаються в TikTok.	Патчар атрымае твой @юзэрнэйм, нік і аватарку. Пароль і ўваход TikTok застаюцца ў TikTok.
+SkyStore получит твой @юзернейм, ник и аватарку. Пароль и вход TikTok остаются в TikTok.	SkyStore gets your @username, nickname and avatar. Your TikTok password and login stay in TikTok.	SkyStore отримає твій @юзернейм, нік і аватарку. Пароль і вхід TikTok залишаються в TikTok.	SkyStore атрымае твой @юзэрнэйм, нік і аватарку. Пароль і ўваход TikTok застаюцца ў TikTok.
 Поделиться	Share	Поділитися	Падзяліцца
 Профиль не прочитался. Открой свой профиль в TikTok и попробуй снова.	Couldn't read the profile. Open your TikTok profile and try again.	Профіль не прочитався. Відкрий свій профіль у TikTok і спробуй знову.	Профіль не прачытаўся. Адкрый свой профіль у TikTok і паспрабуй зноў.
 Сервер не ответил. Проверь интернет и попробуй снова.	The server didn't answer. Check your internet and try again.	Сервер не відповів. Перевір інтернет і спробуй знову.	Сервер не адказаў. Правер інтэрнэт і паспрабуй зноў.
-Сначала войди в Sky Patcher через этот аккаунт и привяжи Telegram в @SkyTok_Robot.	First sign in to Sky Patcher with this account and link Telegram in @SkyTok_Robot.	Спершу увійди в Sky Patcher через цей акаунт і прив'яжи Telegram у @SkyTok_Robot.	Спачатку ўвайдзі ў Sky Patcher праз гэты акаўнт і прывяжы Telegram у @SkyTok_Robot.
+Сначала войди в SkyStore через этот аккаунт и привяжи Telegram в @SkyTok_Robot.	First sign in to SkyStore with this account and link Telegram in @SkyTok_Robot.	Спершу увійди в SkyStore через цей акаунт і прив'яжи Telegram у @SkyTok_Robot.	Спачатку ўвайдзі ў SkyStore праз гэты акаўнт і прывяжы Telegram у @SkyTok_Robot.
 Сначала войди в TikTok	Sign in to TikTok first	Спершу увійди в TikTok	Спачатку ўвайдзі ў TikTok
 Сначала войди в TikTok.	Sign in to TikTok first.	Спершу увійди в TikTok.	Спачатку ўвайдзі ў TikTok.
-Этот код входа уже использован. Начни вход в Sky Patcher заново.	This sign-in code was already used. Start signing in to Sky Patcher again.	Цей код входу вже використано. Почни вхід у Sky Patcher заново.	Гэты код уваходу ўжо выкарыстаны. Пачні ўваход у Sky Patcher нанова.
-видят все; Telegram привязывается в Sky Patcher	everyone sees it; link Telegram in Sky Patcher	бачать усі; Telegram прив'язується в Sky Patcher	бачаць усе; Telegram прывязваецца ў Sky Patcher
+Этот код входа уже использован. Начни вход в SkyStore заново.	This sign-in code was already used. Start signing in to SkyStore again.	Цей код входу вже використано. Почни вхід у SkyStore заново.	Гэты код уваходу ўжо выкарыстаны. Пачні ўваход у SkyStore нанова.
+видят все; Telegram привязывается в SkyStore	everyone sees it; link Telegram in SkyStore	бачать усі; Telegram прив'язується в SkyStore	бачаць усе; Telegram прывязваецца ў SkyStore
 Смифно	Funny	Смішно	Смешна
 Движение	Motion	Рух	Рух
 Репосты	Reposts	Репости	Рэпосты
@@ -1451,3 +1451,13 @@ ID аккаунта видят все, а написать комментари�
 Входящие в Material 3	Material 3 inbox	Вхідні в Material 3	Уваходныя ў Material 3
 крупнее имена, время справа, кнопка «Новый чат»	bigger names, time on the right, a «New chat» button	більші імена, час праворуч, кнопка «Новий чат»	буйнейшыя імёны, час справа, кнопка «Новы чат»
 Новый чат	New chat	Новий чат	Новы чат
+последний отчёт: %@	last report: %@	останній звіт: %@	апошняя справаздача: %@
+Кружево	Lace	Мереживо	Карункі
+Рамка «Кружево»	Frame «Lace»	Рамка «Мереживо»	Рамка «Карункі»
+Кружево из-под трусов небесного.	Lace from under nebesny's panties.	Мереживо з-під трусів небесного.	Карункі з-пад трусоў нябеснага.
+Новая рамка аватара	New avatar frame	Нова рамка аватара	Новая рамка аватара
+Она уже надета. Сменить можно в «Мои бейджи».	It is on already. Change it in «My badges».	Вона вже вдягнена. Змінити можна в «Мої бейджі».	Яна ўжо надзета. Змяніць можна ў «Мае бейджы».
+Класс	Nice	Клас	Клас
+рамка 	frame 	рамка 	рамка 
+Сохранено	Saved	Збережено	Захавана
+Не вышло	Did not work	Не вийшло	Не атрымалася

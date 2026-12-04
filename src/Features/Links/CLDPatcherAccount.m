@@ -1,14 +1,14 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 //
-// Sky Patcher accounts (2.1.21, owner 24.11: «вход в патчер через TikTok-аккаунт в SkyTok, привязка Telegram через бота,
-// кнопка Telegram в TikTok-профиле, скрываемая в моде и в патчере»). The server and Sky Patcher 1.3.0 hold the other
+// SkyStore accounts (2.1.21, owner 24.11: «вход в патчер через TikTok-аккаунт в SkyTok, привязка Telegram через бота,
+// кнопка Telegram в TikTok-профиле, скрываемая в моде и в патчере»). The server and SkyStore 1.3.0 hold the other
 // halves (server/vps/accounts.mjs).
 //
-// Login: Sky Patcher opens skytok://patcher-login?code=<16 a-z0-9>. The mod asks «Войти в Sky Patcher как @handle?»; on
+// Login: SkyStore opens skytok://patcher-login?code=<16 a-z0-9>. The mod asks «Войти в SkyStore как @handle?»; on
 // «Войти» it sends the logged-in account (uid, @handle, nickname, a small avatar) with the code to
 // POST https://skytok.site/account/login/confirm and opens skytokpatcher://login?code=…; on «Отмена» it tells the server
 // (POST /account/login/cancel) and opens skytokpatcher://login?code=…&cancel=1. Not logged in to TikTok: it says so and
-// sends Sky Patcher back the same way, cancelled.
+// sends SkyStore back the same way, cancelled.
 // Profile: once an account has logged in, the mod sends its current @handle, nickname and avatar at launch
 // (POST /account/refresh); a 404 means it never logged in (or the account is gone): it stops until the next login.
 // Telegram: GET https://skytok.site/tg.json → {uid: tg username} of everyone who linked and did not hide it (kept 60 s);
@@ -52,7 +52,7 @@ static void CLDAccPost(NSString *path, NSDictionary *body, void (^done)(NSIntege
 static void CLDOpenPatcher(NSString *code, BOOL cancel) {
     NSString *u = [NSString stringWithFormat:@"skytokpatcher://login?code=%@%@", code, cancel ? @"&cancel=1" : @""];
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:u] options:@{} completionHandler:^(BOOL ok) {
-        if (!ok) CLDLog(@"patcher account: Sky Patcher did not open");
+        if (!ok) CLDLog(@"patcher account: SkyStore did not open");
     }];
 }
 
@@ -111,14 +111,14 @@ BOOL CLDPatcherLoginURL(NSURL *url, double delay) {
         NSString *handle = CLDRegistry.shared.currentUsername;
         if (!top) return;
         if (!CLDRegistry.shared.currentUID.length || !handle.length) {
-            [CLDSheet showActionsFrom:top title:CLDL(@"Сначала войди в TikTok") subtitle:CLDL(@"В Sky Patcher входят через аккаунт TikTok, открытый в SkyTok.")
+            [CLDSheet showActionsFrom:top title:CLDL(@"Сначала войди в TikTok") subtitle:CLDL(@"В SkyStore входят через аккаунт TikTok, открытый в SkyTok.")
                               actions:@[CLDL(@"Понятно")] symbols:@[@"person.crop.circle.badge.exclamationmark"] destructive:-1 onPick:^(__unused NSInteger i) {
                 CLDOpenPatcher(code, YES);
             }];
             return;
         }
-        [CLDSheet showActionsFrom:top title:[NSString stringWithFormat:CLDL(@"Войти в Sky Patcher как @%@?"), handle]
-                         subtitle:CLDL(@"Патчер получит твой @юзернейм, ник и аватарку. Пароль и вход TikTok остаются в TikTok.")
+        [CLDSheet showActionsFrom:top title:[NSString stringWithFormat:CLDL(@"Войти в SkyStore как @%@?"), handle]
+                         subtitle:CLDL(@"SkyStore получит твой @юзернейм, ник и аватарку. Пароль и вход TikTok остаются в TikTok.")
                           actions:@[CLDL(@"Войти"), CLDL(@"Отмена")] symbols:@[@"checkmark.circle", @"xmark"] destructive:-1 onPick:^(NSInteger i) {
             if (i != 0) {
                 CLDAccPost(@"/account/login/cancel", @{ @"code": code }, nil);
@@ -129,7 +129,7 @@ BOOL CLDPatcherLoginURL(NSURL *url, double delay) {
                 if (!profile) { CLDOpenPatcher(code, YES); return; }
                 NSMutableDictionary *body = [profile mutableCopy];
                 body[@"code"] = code;
-                // 2.1.46 (owner via Sky Patcher: «бета по значку саппорта, только для подтверждённого аккаунта»): the token
+                // 2.1.46 (owner via SkyStore: «бета по значку саппорта, только для подтверждённого аккаунта»): the token
                 // that proved this account (the one every change of its badges carries); without it the patcher logs in,
                 // but shows no beta
                 NSString *proof = [profile[@"uid"] isKindOfClass:NSString.class] ? CLDVerifyToken(profile[@"uid"]) : nil;
@@ -141,8 +141,8 @@ BOOL CLDPatcherLoginURL(NSURL *url, double delay) {
                         CLDOpenPatcher(code, NO);
                         return;
                     }
-                    NSString *why = http == 410 ? CLDL(@"Код входа устарел. Начни вход в Sky Patcher заново.")
-                                  : http == 409 ? CLDL(@"Этот код входа уже использован. Начни вход в Sky Patcher заново.")
+                    NSString *why = http == 410 ? CLDL(@"Код входа устарел. Начни вход в SkyStore заново.")
+                                  : http == 409 ? CLDL(@"Этот код входа уже использован. Начни вход в SkyStore заново.")
                                   : http == 400 ? CLDL(@"Профиль не прочитался. Открой свой профиль в TikTok и попробуй снова.")
                                                 : CLDL(@"Сервер не ответил. Проверь интернет и попробуй снова.");
                     CLDLog(@"patcher account: login refused (%ld %@)", (long)http, json[@"error"] ?: @"");
@@ -218,7 +218,7 @@ void CLDTelegramSetHidden(BOOL hidden, void (^done)(BOOL ok, NSString *msg)) {
             [CLDSettings.shared setBool:hidden forKey:@"tg.hidden"];
             gTGAt = 0;   // the list again on the next look
             if (done) done(YES, nil);
-        } else if (done) done(NO, http == 404 ? CLDL(@"Сначала войди в Sky Patcher через этот аккаунт и привяжи Telegram в @SkyTok_Robot.")
+        } else if (done) done(NO, http == 404 ? CLDL(@"Сначала войди в SkyStore через этот аккаунт и привяжи Telegram в @SkyTok_Robot.")
                                          : CLDL(@"Сервер не ответил. Проверь интернет и попробуй снова."));
     });
 }

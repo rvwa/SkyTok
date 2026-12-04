@@ -364,7 +364,7 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
     NSDictionary *e = [self entryForUID:uid handle:nil];
     id fr = e[@"frames"];
     if ([fr isKindOfClass:NSArray.class])
-        for (id f in fr) if ([f isKindOfClass:NSString.class] && [@[@"rays", @"catears", @"catears2", @"tilkayo"] containsObject:f] && ![out containsObject:f]) [out addObject:f];
+        for (id f in fr) if ([f isKindOfClass:NSString.class] && [@[@"rays", @"catears", @"catears2", @"tilkayo", @"lace"] containsObject:f] && ![out containsObject:f]) [out addObject:f];
     return out;
 }
 NSDictionary *CLDSocialMe(NSString *uid);

@@ -195,7 +195,7 @@ BOOL CLDModDisabled(void);
                        dispatch_get_main_queue(), ^{
             [CLDBurnInGuard.shared refresh];
             [CLDStreak.shared startAutoRenew];   // no-op unless feature.streak is on
-            CLDUpdateStart();                    // new version on the Skytok Patcher feed?
+            CLDUpdateStart();                    // new version on the SkyStore feed?
             CLDKonataInit();                     // follows feature.konata from here on
         });
         // Follow the streak switch later this session (on = start, off = drop the queue).

@@ -389,12 +389,18 @@ static BOOL CLDCommentsOpen(UIWindow *w) {
         if ([NSStringFromClass(c.class) containsString:@"CommentPanel"] && c.view.window && !c.view.hidden) return YES;
     return NO;
 }
+// 2.1.61 (owner: «не пофикшен эмбиент после комментариев, то что он на пол видео»): TikTok shrinks the player with a
+// transform while the comments are open and on their way back; that counted as «zoomed by hand», which skips the check
+// that the player is in its place, and the glow was laid over half the picture. Only a picture made BIGGER is a zoom; a
+// smaller one anywhere on the way means the player is not in its place.
 static BOOL CLDZoomed(UIView *pv, UIView *host) {
+    BOOL bigger = NO;
     for (UIView *v = pv; v && v != host; v = v.superview) {
         CGAffineTransform t = v.transform;
-        if (fabs(t.a - 1) > 0.02 || fabs(t.d - 1) > 0.02) return YES;
+        if (t.a < 0.98 || t.d < 0.98) return NO;
+        if (t.a > 1.02 || t.d > 1.02) bigger = YES;
     }
-    return NO;
+    return bigger;
 }
 // 2.1.52 (owner: «иногда видео обрезается по бокам, и врубается эмбиент»): a video shown filled (cropped at the sides —
 // TikTok's own fill or the mod's «на весь экран») may still report the fitting mode from its engine; the glow then lay over

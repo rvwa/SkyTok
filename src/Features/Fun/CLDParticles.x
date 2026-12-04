@@ -178,38 +178,40 @@ static void CLDParticlesOn(UIViewController *vc, BOOL chat) {
     else if (root.subviews.lastObject != p) [root bringSubviewToFront:p];
 }
 
-// «Везде»: one window over the app, below the system's alerts; it takes no touch (they reach the app's windows under it).
-@interface CLDParticleWindow : UIWindow
-@end
-@implementation CLDParticleWindow
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event { return nil; }
-@end
-static CLDParticleWindow *gParticleWindow;
+// «Везде»: over everything in the app's own window, taking no touch.
+// 2.1.61 (owner: «ты просто не можешь нажимать ничего, те же частицы дождя идут»): it was a window of its own over the
+// app's, with a screen of its own. When one of TikTok's windows went away, iOS could make that window the key one, and
+// TikTok then put its sheets and menus on it: they showed, but the window passes every touch through, so nothing on them
+// could be pressed. Now it is a plain view on top of the app's window (zPosition, no window, no screen).
+static __weak UIView *gParticleEverywhere;
+static UIWindow *CLDParticleHostWindow(void) {
+    UIWindow *best = nil;
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+        if (![sc isKindOfClass:UIWindowScene.class] || sc.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+            if (w.hidden || w.windowLevel != UIWindowLevelNormal || [NSStringFromClass(w.class) hasPrefix:@"CLD"]) continue;
+            if (!best || w.isKeyWindow || w.bounds.size.width * w.bounds.size.height > best.bounds.size.width * best.bounds.size.height) best = w;
+            if (w.isKeyWindow) break;
+        }
+    }
+    return best;
+}
 static void CLDParticlesEverywhere(void) {
     NSInteger kind = CLDParticleKind();
     BOOL want = kind > 0 && CLDParticleWhere() == 3;
-    if (!want) { gParticleWindow.hidden = YES; gParticleWindow = nil; return; }
-    UIWindowScene *scene = nil;
-    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes)
-        if ([sc isKindOfClass:UIWindowScene.class] && sc.activationState == UISceneActivationStateForegroundActive) scene = (UIWindowScene *)sc;
-    if (!scene) return;
-    if (!gParticleWindow || gParticleWindow.windowScene != scene) {
-        gParticleWindow.hidden = YES;
-        gParticleWindow = [[CLDParticleWindow alloc] initWithWindowScene:scene];
-        gParticleWindow.windowLevel = UIWindowLevelNormal + 5;
-        gParticleWindow.userInteractionEnabled = NO;
-        gParticleWindow.backgroundColor = UIColor.clearColor;
-        UIViewController *vc = [UIViewController new];
-        vc.view.backgroundColor = UIColor.clearColor;
-        vc.view.userInteractionEnabled = NO;
-        gParticleWindow.rootViewController = vc;
-        CLDParticleView *p = [[CLDParticleView alloc] initWithFrame:vc.view.bounds];
+    CLDParticleView *p = (CLDParticleView *)gParticleEverywhere;
+    if (!want) { [p removeFromSuperview]; return; }
+    UIWindow *host = CLDParticleHostWindow();
+    if (!host) return;
+    if (!p) {
+        p = [[CLDParticleView alloc] initWithFrame:host.bounds];
         p.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        p.userInteractionEnabled = NO;
+        p.layer.zPosition = 9000;
         p.tag = 0x5C1D;
-        [vc.view addSubview:p];
-        gParticleWindow.hidden = NO;
+        gParticleEverywhere = p;
     }
-    CLDParticleView *p = [gParticleWindow.rootViewController.view viewWithTag:0x5C1D];
+    if (p.superview != host) { p.frame = host.bounds; [host addSubview:p]; }
     if (p.kind != kind || kind == 4) p.kind = kind; else [p applyTuning];
 }
 static void CLDParticlesOff(UIViewController *vc) {

@@ -11,6 +11,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import zlib from "node:zlib";
+import crypto from "node:crypto";
 
 const DATA = process.env.SKYTOK_DATA || "/var/lib/skytok";
 const PORT = Number(process.env.PORT || 8787);
@@ -103,6 +104,11 @@ const TYPES = { zip: "application/zip", ipa: "application/octet-stream", ttf: "f
 function staticFile(p) {
   let m = p.match(/^\/files\/([A-Za-z0-9._-]+\.(zip|ipa|ttf|otf))$/);
   if (m) return { file: RELEASES.file(`files/${m[1]}`), name: m[1], type: TYPES[m[2]] };
+  // 1.4.0: apps SkyStore hands out (SkyClient): public feed and files (beta ones go through /beta/apps/…, beta.js).
+  m = p.match(/^\/apps\/([a-z0-9-]{1,32})\/files\/([A-Za-z0-9._-]+\.(zip|ipa))$/);
+  if (m) return { file: RELEASES.file(`apps/${m[1]}/files/${m[2]}`), name: m[2], type: TYPES[m[3]] };
+  m = p.match(/^\/apps\/([a-z0-9-]{1,32})\/releases\.json$/);
+  if (m) return { file: RELEASES.file(`apps/${m[1]}/releases.json`), name: "releases.json", type: "application/json; charset=utf-8", json: true };
   m = p.match(/^\/tiktok\/(TikTok-[A-Za-z0-9._-]+\.ipa)$/);
   if (m) return { file: path.join(DATA, "tiktok", m[1]), name: m[1], type: TYPES.ipa };
   return null;
@@ -111,12 +117,14 @@ async function sendStatic(req, res, s) {
   let st;
   try { st = await fsp.stat(s.file); } catch { return false; }
   if (!st.isFile()) return false;
-  const headers = {
-    "content-type": s.type, "accept-ranges": "bytes",
-    "cache-control": "public, max-age=86400",
-    "content-disposition": `attachment; filename="${s.name}"`,
-    "last-modified": st.mtime.toUTCString(),
-  };
+  const headers = s.json
+    ? { "content-type": s.type, "cache-control": "no-store", "access-control-allow-origin": "*" }
+    : {
+      "content-type": s.type, "accept-ranges": "bytes",
+      "cache-control": "public, max-age=86400",
+      "content-disposition": `attachment; filename="${s.name}"`,
+      "last-modified": st.mtime.toUTCString(),
+    };
   let start = 0, end = st.size - 1, status = 200;
   const r = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "");
   if (r && (r[1] || r[2])) {
@@ -137,7 +145,10 @@ async function sendStatic(req, res, s) {
 // ---- one stable link to the newest Sky Patcher (owner 2026-11-22: «единая ссылка, всегда новая версия») -------
 // GET /patcher, /patcher.ipa, /patcher/latest → 302 to /files/SkytokPatcher-<newest>.ipa (never cached, so the
 // link always lands on the newest public build; the versioned file itself stays cacheable). /patcher.json → info.
-const PATCHER_LINKS = new Set(["/patcher", "/patcher/", "/patcher.ipa", "/patcher/latest", "/patcher/latest.ipa"]);
+// 1.4.0 (owner 04.12: Sky Patcher → SkyStore): /skystore… too; SkyStore-<v>.ipa wins over SkytokPatcher-<v>.ipa of the
+// same version (both are published, the old name for the banner of older builds).
+const PATCHER_LINKS = new Set(["/patcher", "/patcher/", "/patcher.ipa", "/patcher/latest", "/patcher/latest.ipa",
+  "/skystore", "/skystore/", "/skystore.ipa", "/skystore/latest", "/skystore/latest.ipa"]);
 function semverKey(v) { return v.split(".").map((x) => Number(x) || 0); }
 function cmpVer(a, b) {
   const x = semverKey(a), y = semverKey(b);
@@ -149,8 +160,10 @@ async function newestPatcher() {
   try { names = await fsp.readdir(RELEASES.file("files")); } catch { return null; }
   let best = null;
   for (const n of names) {
-    const m = /^SkytokPatcher-(\d+(?:\.\d+){1,3})\.ipa$/.exec(n);
-    if (m && (!best || cmpVer(m[1], best.version) > 0)) best = { name: n, version: m[1] };
+    const m = /^(SkyStore|SkytokPatcher)-(\d+(?:\.\d+){1,3})\.ipa$/.exec(n);
+    if (!m) continue;
+    const d = best ? cmpVer(m[2], best.version) : 1;
+    if (d > 0 || (d === 0 && m[1] === "SkyStore")) best = { name: n, version: m[2] };
   }
   if (!best) return null;
   const st = await fsp.stat(RELEASES.file(`files/${best.name}`)).catch(() => null);
@@ -159,7 +172,7 @@ async function newestPatcher() {
 async function sendPatcherLink(req, res, p) {
   const best = await newestPatcher();
   if (!best) { res.writeHead(404, { "content-type": "text/plain", "cache-control": "no-store" }); res.end("no patcher"); return; }
-  if (p === "/patcher.json") {
+  if (p === "/patcher.json" || p === "/skystore.json") {
     const body = JSON.stringify({ version: best.version, name: best.name, size: best.size, url: `/files/${best.name}` });
     res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
     res.end(req.method === "HEAD" ? undefined : body);
@@ -212,7 +225,8 @@ function audit(entry) {
     fs.appendFileSync(LOG, JSON.stringify({ t: new Date().toISOString(), ...entry }) + "\n", { mode: 0o600 });
   } catch (e) { console.error("audit:", e.message); }
 }
-function tooMany(res, seconds) {
+function tooMany(res, seconds, ip) {
+  if (ip) noteRefused(ip);
   res.writeHead(429, { "content-type": "application/json", "retry-after": String(seconds), "cache-control": "no-store" });
   res.end(JSON.stringify({ error: "too_many_requests" }));
 }
@@ -249,6 +263,7 @@ const SITE_FILES = new Map([
   ["/site/style.css", "text/css; charset=utf-8"],
   ["/site/app.js", "text/javascript; charset=utf-8"],
   ["/site/logo.png", "image/png"],
+  ["/site/skyclient.png", "image/png"],   // 1.4.0: SkyClient's icon in the SkyStore catalog
 ]);
 const SITE_HEADERS = {
   "content-security-policy": "default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -295,6 +310,13 @@ async function takeLog(req, res) {
     return reply(429, { error: "limit" });
   const gz = String(req.headers["content-encoding"] || "").includes("gzip") ? raw : zlib.gzipSync(raw);
   await fsp.writeFile(path.join(dir, `${body.install}-${Date.now()}.json.gz`), gz, { mode: 0o600 });
+  // 2.1.60: the owner hears about it (the same kind and version merge for 10 minutes in the bot).
+  const KIND_RU = { crash: "вылете", hang: "зависании", lag: "подтормаживании", memory: "нехватке памяти", feature: "сбое функции" };
+  const clean = (x, n) => String(x ?? "").replace(/[\u0000-\u001f<>]/g, "").slice(0, n);
+  const where = [body.ver && `SkyTok ${clean(body.ver, 16)}${body.build ? ` (${clean(body.build, 8)})` : ""}`, body.ios && `iOS ${clean(body.ios, 12)}`,
+                 clean(body.device, 24), body.screen && `экран ${clean(body.screen, 40)}`].filter(Boolean).join(", ");
+  const firstLine = body.kind === "feature" ? clean(String(body.text || "").split("\n")[0], 120) : "";
+  event("log", `log:${body.kind}:${clean(body.ver, 16)}`, `Отчёт о ${KIND_RU[body.kind]}: ${where || "без данных об устройстве"}${firstLine ? `. ${firstLine}` : ""}.`);
   if (logsPruned !== day) {   // once a day: days older than LOGS_KEEP_DAYS go
     logsPruned = day;
     const cut = new Date(Date.now() - LOGS_KEEP_DAYS * 86400_000).toISOString().slice(0, 10);
@@ -302,6 +324,101 @@ async function takeLog(req, res) {
   }
   return reply(204);
 }
+
+// ---- 2.1.60 (owner 04.12: «бот должен присылать новости обо всём важном и реально защищаться») ---------------------
+// Events for the owner go to logs/events.jsonl ({t, kind, key, text}); the Telegram bot reads the file and sends them,
+// merging the same key over 10 minutes. Here: guessing of tokens (with a lockout of unknown devices while it lasts),
+// bursts of «too many requests», crash/hang reports, SkyStore sign-ins and new accounts, disk space, the start itself.
+const EVENTS = path.join(LOG_DIR, "events.jsonl");
+function event(kind, key, text) {
+  try {
+    const st = fs.statSync(EVENTS, { throwIfNoEntry: false });
+    if (st && st.size > 5 * 1024 * 1024) fs.renameSync(EVENTS, EVENTS + ".1");
+    fs.appendFileSync(EVENTS, JSON.stringify({ t: Date.now(), kind, key, text }) + "\n", { mode: 0o600 });
+  } catch (e) { console.error("event:", e.message); }
+}
+const plural = (n, one, few, many) => {
+  const a = n % 10, b = n % 100;
+  return `${n} ${a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many}`;
+};
+
+// Devices that have opened a token or a session before: during an attack only they get through. A device is its signing
+// key, its SkyStore session or its address (the mod's admin panel sends only a token, so the address is what is known).
+const KNOWN_FILE = path.join(LOG_DIR, "known-devices.json");
+let known = {};
+try { known = JSON.parse(fs.readFileSync(KNOWN_FILE, "utf8")) || {}; } catch { known = {}; }
+let knownDirty = false;
+const sha = (x) => crypto.createHash("sha256").update(String(x)).digest("hex").slice(0, 32);
+function deviceMarks(req, ip) {
+  const m = ["ip:" + sha(ip)];
+  if (req.headers["x-skytok-key"]) m.push("key:" + sha(req.headers["x-skytok-key"]));
+  if (req.headers["x-skytok-session"]) m.push("ses:" + sha(req.headers["x-skytok-session"]));
+  return m;
+}
+function rememberDevice(req, ip) {
+  const now = Date.now();
+  for (const k of deviceMarks(req, ip)) { if (!known[k] || now - known[k] > 3600_000) { known[k] = now; knownDirty = true; } }
+}
+const isKnown = (req, ip) => deviceMarks(req, ip).some((k) => known[k]);
+setInterval(() => {
+  if (!knownDirty) return;
+  const cut = Date.now() - 60 * 86400_000;
+  for (const [k, t] of Object.entries(known)) if (t < cut) delete known[k];
+  try { fs.writeFileSync(KNOWN_FILE, JSON.stringify(known), { mode: 0o600 }); knownDirty = false; } catch (e) { console.error("known:", e.message); }
+}, 60_000).unref();
+
+// Guessing: refused tokens in the last 15 minutes, from all addresses together.
+const ATTACK_FAILS = 25, ATTACK_WINDOW = 15 * 60_000;
+let fails = [];          // [{t, ipHash, area}]
+let attack = null;       // {since, blocked}
+const areaOf = (p) => p.startsWith("/beta/") ? "бета" : p.startsWith("/account/") ? "аккаунты" : "значки и промокоды";
+function noteAuthFail(ip, p) {
+  const now = Date.now();
+  fails.push({ t: now, ip: sha(ip), area: areaOf(p) });
+  fails = fails.filter((f) => now - f.t < ATTACK_WINDOW);
+  if (!attack && fails.length >= ATTACK_FAILS) {
+    attack = { since: now, blocked: 0 };
+    const ips = new Set(fails.map((f) => f.ip)).size;
+    const areas = [...new Set(fails.map((f) => f.area))].join(", ");
+    event("attack", "attack", `Подбор токенов (${areas}): ${plural(fails.length, "неверная попытка", "неверные попытки", "неверных попыток")} за четверть часа ` +
+      `${ips > 1 ? `с ${plural(ips, "адреса", "адресов", "адресов")}` : "с одного адреса"}. Незнакомым устройствам вход закрыт, пока это не прекратится; ваши устройства войдут как обычно.`);
+  }
+}
+setInterval(() => {
+  if (!attack) return;
+  const now = Date.now();
+  if (fails.length && now - fails[fails.length - 1].t < ATTACK_WINDOW) return;
+  const mins = Math.round((now - attack.since) / 60_000);
+  event("attack", "attack-end", `Подбор прекратился (длился ${plural(mins, "минуту", "минуты", "минут")}${attack.blocked ? `, отбито ${plural(attack.blocked, "запрос", "запроса", "запросов")}` : ""}). Вход снова открыт для всех.`);
+  attack = null;
+  fails = [];
+}, 60_000).unref();
+
+// Bursts of 429.
+let refused = [];
+let burstUntil = 0;
+function noteRefused(ip) {
+  const now = Date.now();
+  refused.push({ t: now, ip: sha(ip) });
+  refused = refused.filter((r) => now - r.t < 5 * 60_000);
+  if (refused.length >= 200 && now > burstUntil) {
+    burstUntil = now + 30 * 60_000;
+    event("burst", "burst", `Всплеск запросов: ${plural(refused.length, "отказ", "отказа", "отказов")} «слишком часто» за 5 минут ` +
+      `с ${plural(new Set(refused.map((r) => r.ip)).size, "адреса", "адресов", "адресов")}. Лимиты держат, сервер работает.`);
+  }
+}
+
+// Disk space, every 10 minutes.
+setInterval(async () => {
+  try {
+    const s = await fsp.statfs(DATA);
+    const free = s.bavail * s.bsize, total = s.blocks * s.bsize;
+    if (free < 3e9 || free / total < 0.1) {
+      event("disk", "disk", `Мало места на сервере: свободно ${(free / 1e9).toFixed(1)} ГБ из ${(total / 1e9).toFixed(0)} ГБ.`);
+    }
+  } catch (e) { console.error("statfs:", e.message); }
+}, 10 * 60_000).unref();
+event("start", "start", "Сервер SkyTok запущен.");
 
 const server = http.createServer(async (req, res) => {
   const ip = clientIP(req);
@@ -320,19 +437,26 @@ const server = http.createServer(async (req, res) => {
     // The Telegram bot and other services on this machine come from localhost: no limits for them.
     local = !req.headers["cf-connecting-ip"] && /^(127\.|::1$|::ffff:127\.)/.test(req.socket.remoteAddress || "");
     if (!local) {
-      if (!big && !take("api", ip)) { audit({ ip, m: req.method, p, s: 429 }); return tooMany(res, 30); }
-      if (write && !take("write", ip)) { audit({ ip, m: req.method, p, s: 429 }); return tooMany(res, 60); }
+      if (!big && !take("api", ip)) { audit({ ip, m: req.method, p, s: 429 }); return tooMany(res, 30, ip); }
+      if (write && !take("write", ip)) { audit({ ip, m: req.method, p, s: 429 }); return tooMany(res, 60, ip); }
       // A run of refused tokens / devices from one address (guessing a beta or admin token) is cut off for a while —
       // only for requests that carry a token or a device id, so others behind the same address keep reading.
       const authed = !!(req.headers.authorization || req.headers["x-skytok-device"]);
-      if (authed && peek("authfail", ip) < 1) { audit({ ip, m: req.method, p, s: 429, why: "authfail" }); return tooMany(res, 600); }
+      if (authed && peek("authfail", ip) < 1) { audit({ ip, m: req.method, p, s: 429, why: "authfail" }); return tooMany(res, 600, ip); }
+      // 2.1.60: while someone is guessing, a token or a session from a device never seen before is not even tried.
+      const credentialed = authed || !!req.headers["x-skytok-session"] || !!req.headers["x-skytok-key"];
+      if (attack && credentialed && !isKnown(req, ip)) {
+        attack.blocked++;
+        audit({ ip, m: req.method, p, s: 429, why: "attack" });
+        return tooMany(res, 900);
+      }
     }
     if (p === "/logs" && req.method === "POST") {   // 2.1.54: each report in the audit log too (does it arrive?)
       await takeLog(req, res);
       audit({ ip, m: "POST", p, s: res.statusCode, ua: String(req.headers["user-agent"] || "").slice(0, 80) });
       return;
     }
-    if ((req.method === "GET" || req.method === "HEAD") && (PATCHER_LINKS.has(p) || p === "/patcher.json")) {
+    if ((req.method === "GET" || req.method === "HEAD") && (PATCHER_LINKS.has(p) || p === "/patcher.json" || p === "/skystore.json")) {
       await sendPatcherLink(req, res, p);
       return;
     }
@@ -344,15 +468,29 @@ const server = http.createServer(async (req, res) => {
     if ((req.method === "GET" || req.method === "HEAD") && p === "/open/patcher") {
       const to = /^[a-z-]{1,20}$/.test(new URL(req.url, "http://x").searchParams.get("to") || "") ? new URL(req.url, "http://x").searchParams.get("to") : "account";
       const target = `skytokpatcher://${to}`;
-      const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="0;url=${target}"><title>Sky Patcher</title><link rel="stylesheet" href="/site/style.css"></head><body><main><section class="hero"><img class="logo" src="/site/logo.png" width="96" height="96" alt=""><h1>Sky Patcher</h1><a class="primary" href="${target}">Открыть Sky Patcher</a></section></main></body></html>`;
+      const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="0;url=${target}"><title>SkyStore</title><link rel="stylesheet" href="/site/style.css"></head><body><main><section class="hero"><img class="logo" src="/site/logo.png" width="96" height="96" alt=""><h1>SkyStore</h1><a class="primary" href="${target}">Открыть SkyStore</a></section></main></body></html>`;
       res.writeHead(200, { ...SITE_HEADERS, "cache-control": "no-store", "content-type": "text/html; charset=utf-8" });
       res.end(req.method === "HEAD" ? undefined : html);
       return;
     }
     if (accounts.isAccountsPath(p)) {
       const request = await toRequest(req, 512 * 1024);
+      // 2.1.60: a confirmed SkyStore sign-in (the mod sends the profile): news for the owner, a new account said so.
+      let login = null;
+      if (p === "/account/login/confirm" && req.method === "POST") {
+        try {
+          const b = await request.clone().json();
+          const uid = String(b.uid || "").replace(/\D/g, "");
+          const handle = String(b.handle || b.uniqueId || "").replace(/[^A-Za-z0-9._]/g, "").slice(0, 40);
+          if (uid) login = { uid, handle: handle || uid, isNew: !fs.existsSync(ACCOUNTS.file(`users/${uid}`)) };
+        } catch { login = null; }
+      }
       const response = await accounts.handle(request, accountsEnv, { local, ...accountsHooks });
-      if (!local && (response.status === 401 || response.status === 403) && p.startsWith("/account/bot/")) take("authfail", ip);
+      if (!local && (response.status === 401 || response.status === 403) && p.startsWith("/account/bot/")) { take("authfail", ip); noteAuthFail(ip, p); }
+      if (!local && response.status === 200 && (req.headers.authorization || req.headers["x-skytok-session"])) rememberDevice(req, ip);
+      if (login && response.status === 200) {
+        event("login", `login:${login.uid}`, login.isNew ? `Новый аккаунт в SkyStore: @${login.handle}.` : `Вход в SkyStore: @${login.handle} (новое устройство).`);
+      }
       if (write || response.status >= 500) audit({ ip, m: req.method, p: p.replace(/[a-z0-9]{16}$/, "…"), s: response.status, ua: String(req.headers["user-agent"] || "").slice(0, 80) });
       await sendResponse(res, response, req.method);
       return;
@@ -374,7 +512,11 @@ const server = http.createServer(async (req, res) => {
     const response = isBadgesPath(p)
       ? await badgesWorker.fetch(request, badgesEnv, ctx)
       : await releasesWorker.fetch(request, releasesEnv, ctx);
-    if (!local && (response.status === 401 || response.status === 403)) take("authfail", ip);
+    // A signed-in SkyStore user without the beta (no badge, not verified) or a promo code without verification is not
+    // guessing anything: those refusals do not count towards an attack.
+    const benign = p === "/promo/redeem" || !!req.headers["x-skytok-account-error"];
+    if (!local && (response.status === 401 || response.status === 403)) { take("authfail", ip); if (!benign) noteAuthFail(ip, p); }
+    if (!local && response.status === 200 && (req.headers.authorization || req.headers["x-skytok-session"] || req.headers["x-skytok-key"])) rememberDevice(req, ip);
     if (write || response.status === 401 || response.status === 403 || response.status === 412 || response.status >= 500)
       audit({ ip, m: req.method, p, s: response.status, ua: String(req.headers["user-agent"] || "").slice(0, 80) });
     await sendResponse(res, response, req.method);

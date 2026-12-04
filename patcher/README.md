@@ -1,4 +1,26 @@
-# Skytok Patcher
+# SkyStore (бывший Sky Patcher)
+
+iOS-приложение (SwiftUI, iOS 15+, bundle id `com.skytok.patcher`, на экране — «SkyStore»). Магазин проекта: вшивает мод
+SkyTok в TikTok прямо на iPhone и ставит другие приложения проекта (SkyClient) с обновлениями дельтой.
+
+## 1.4.0 (2026-12-04, не выложено: владелец выпустит после исправления багов)
+
+- **Ребренд.** Имя SkyStore в интерфейсе (ru/en/uk/be), иконка — сумка со звёздочкой (`art/skystore-icon.jpg` →
+  `scripts/make-icons.py`). Bundle id прежний. URL-схемы: `skytokpatcher` (вход через мод) и новая `skystore`.
+  IPA выходит под двумя именами: `SkyStore-<v>.ipa` и `SkytokPatcher-<v>.ipa` (баннер старых версий ищет второе).
+  Ссылка на новейший: `/skystore.ipa` (и прежняя `/patcher.ipa`).
+- **Главный экран.** Плавающая панель внизу: «Магазин» | «Бета». Бета видна всегда; без доступа — что её открывает и
+  какой шаг остался («Войти через SkyTok» / «Проверить доступ»). В бете — выбор продукта (SkyTok | SkyClient), кнопка
+  «Проверить новые беты»; тестер видит только последнюю бету.
+- **Приложения (SkyClient).** `products.json` → `kind: "app"`. Лента `/apps/<id>/releases.json`, бета
+  `/beta/apps/<id>/releases.json` (доступ как у беты SkyTok). Установка: полный IPA → подпись как есть
+  (`ct_sign_app`) → itms-services; или IPA без подписи. Обновление: дельта (`release/make-delta.py`: изменённые файлы
+  как `zstd --patch-from`, новые целиком) накладывается на сохранённую копию (`Application Support/SkyPatcher/Apps/<id>/
+  base`), каждый файл сверяется по SHA-256; не подошла — полный IPA. Декомпрессор zstd 1.5.7 (BSD) в `vendor/zstd`.
+  Выпуск: `bash release/release-app.sh <id> <ipa> --beta|--public [--notes notes.json] [--publish]`.
+- **M3 Expressive.** Шкала форм (`Shape3`), пружины (`Motion`), морфинг формы кнопок при нажатии, группа соединённых
+  кнопок, плавающая панель.
+
 
 iOS-приложение (SwiftUI, iOS 16+, bundle id `com.skytok.patcher`, на экране — «Sky Patcher»), которое прямо на
 iPhone вшивает мод Skytok в **твой** расшифрованный IPA TikTok, подписывает его и устанавливает или отдаёт файлом.

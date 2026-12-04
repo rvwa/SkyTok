@@ -71,8 +71,18 @@ static BOOL CLDTakeSlot(void) {
     return YES;
 }
 
+// 2.1.61: what the last report got back from the server, shown under «Отчёты о сбоях» («Диагностика»): the owner can see
+// whether reports leave the phone at all.
+static void CLDNoteSent(NSString *kind, NSInteger code) {
+    NSString *t = [NSDateFormatter localizedStringFromDate:NSDate.date dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle];
+    [CLDSettings.shared setQuietObject:[NSString stringWithFormat:@"%@ · %@ · %@", t, kind, code == 204 ? @"ok" : code ? @(code).stringValue : @"нет сети"]
+                                forKey:@"reports.last"];
+}
 static void CLDSendReport(NSString *kind, NSString *text) {
-    if (!CLDAutoReportsOn() || !CLDTakeSlot()) return;
+    // 2.1.61: freezes go always (the server keeps 20 a day per phone); the 6 a day are for the rest, so a run of
+    // «feature» lines can no longer use up the day before a freeze comes.
+    BOOL urgent = [kind isEqualToString:@"hang"];
+    if (!CLDAutoReportsOn() || (!urgent && !CLDTakeSlot())) return;
     NSString *base = CLDSocialServerBase();
     if (!base) return;
     NSString *log = [CLDLogger dump] ?: @"";
@@ -101,6 +111,7 @@ static void CLDSendReport(NSString *kind, NSString *text) {
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(__unused NSData *d, NSURLResponse *r, __unused NSError *e) {
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
         CLDLog(@"reports: %@ sent → %ld", kind, (long)code);
+        CLDNoteSent(kind, code);
     }] resume];
 }
 
@@ -258,7 +269,18 @@ static void CLDSendHangNow(NSString *stacks, double wait, BOOL still) {
     req.timeoutInterval = 20;
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     req.HTTPBody = body;
-    [[NSURLSession.sharedSession dataTaskWithRequest:req] resume];
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(__unused NSData *d, NSURLResponse *r, __unused NSError *e) {
+        CLDNoteSent(@"hang", [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0);
+    }] resume];
+}
+
+// 2.1.61 (owner: «ты просто не можешь нажимать ничего, те же частицы дождя идут»): a screen that takes no touch while the
+// main thread still answers is not a freeze for the watchdog. CLDTouchWatch.x sends what it found here.
+void CLDAutoReportTouches(NSString *text) {
+    static int sent;
+    if (sent >= 3) return;
+    sent++;
+    CLDSendReport(@"hang", text);
 }
 
 // The watchdog: a utility thread pings the main thread every 0.5 s.
@@ -280,7 +302,9 @@ static void CLDWatchdog(void) {
             if ((wait > 2.5 && samples == 0) || (wait > 6 && samples == 1)) {
                 samples++;
                 NSString *st = CLDSampleMain();
-                if (st.length) {
+                // 2.1.61: a freeze goes even when its stack could not be read
+                if (!st.length) st = [NSString stringWithFormat:@"(main thread stack not readable at %.1f s)\n", wait];
+                {
                     if (!stacks) stacks = [NSMutableString string];
                     [stacks appendFormat:@"-- main thread at %.1f s --\n%@", wait, st];
                     if (!hangFile) hangFile = [CLDHangDir() stringByAppendingPathComponent:[NSString stringWithFormat:@"hang-%lld.txt", (long long)NSDate.date.timeIntervalSince1970]];

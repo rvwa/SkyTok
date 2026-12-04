@@ -197,7 +197,7 @@ async function putMe(request, env, uid) {
   if ("fr" in body) {
     const fr = body.fr;
     if (fr === null || fr === "" || fr === "none") delete entry.fr;
-    else if (fr === "catears" || fr === "catears2" || fr === "tilkayo" || fr === "rays") {
+    else if (fr === "catears" || fr === "catears2" || fr === "tilkayo" || fr === "lace" || fr === "rays") {   // 2.1.61: «кружево»
       const held = (await readDoc(env, KEY))[uid] || {};
       const ok = fr === "rays" ? Array.isArray(held.badges) && held.badges.includes("supporter")
         : Array.isArray(held.frames) && held.frames.includes(fr);

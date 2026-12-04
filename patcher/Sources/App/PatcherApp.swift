@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct PatcherApp: App {
     @StateObject private var model = PatcherModel()
     @StateObject private var account = AccountStore()
+    @StateObject private var catalog = AppCatalog()
     @Environment(\.scenePhase) private var scenePhase
 
     init() { UpdateNotifier.register() }
@@ -15,6 +16,7 @@ struct PatcherApp: App {
             RootView()
                 .environmentObject(model)
                 .environmentObject(account)
+                .environmentObject(catalog)
                 .preferredColorScheme(.dark)
                 .tint(Palette.sky)
         }
@@ -39,21 +41,25 @@ enum Tab: Int, Hashable {
 struct RootView: View {
     @EnvironmentObject var model: PatcherModel
     @EnvironmentObject var account: AccountStore
+    @EnvironmentObject var catalog: AppCatalog
     /// The screen pushed over the store (nil = the store itself).
     @State private var route: Tab?
+    @State private var section: HomeSection = .store
 
     var body: some View {
         NavigationView {
-            StoreView(route: $route)
+            StoreView(route: $route, section: $section)
         }
         .navigationViewStyle(.stack)
         .task {
             account.onAccountChange = { [weak m = model] in await m?.checkBeta() }
+            catalog.claimPort = { [weak model] in model?.freeLocalPort() ?? true }
             async let feed: Void = model.refresh()
             async let beta: Void = model.checkBeta()
             async let products: Void = account.loadProducts()
             async let me: Void = account.refresh()
             _ = await (feed, beta, products, me)
+            for p in account.products where p.kind == "app" { await catalog.installer(for: p).refresh(beta: false) }
             await UpdateNotifier.requestPermission()
             UpdateNotifier.schedule()
         }
@@ -61,17 +67,15 @@ struct RootView: View {
         .onOpenURL { url in
             if url.isFileURL { model.handleIncoming(url, expected: nil); return }
             if account.handle(url) { route = .account; return }
-            // skytokpatcher://update from the mod's «Вышла версия»: straight to SkyTok's page.
-            if url.scheme == "skytokpatcher" { model.openTab = .patch }
+            // skytokpatcher:// or (1.4.0) skystore://update from the mod's «Вышла версия»: straight to SkyTok's page.
+            if url.scheme == "skytokpatcher" || url.scheme == "skystore" { model.openTab = .patch }
         }
         .onChange(of: model.openTab) { t in
             guard let t else { return }
             route = t
             model.openTab = nil
         }
-        .onChange(of: model.betaRole) { role in
-            if role == nil && route == .beta { route = nil }
-        }
+
         .alert(T("Бета-доступ закрыт"),
                isPresented: Binding(get: { model.betaNotice != nil }, set: { if !$0 { model.betaNotice = nil } }),
                actions: { Button("OK", role: .cancel) {} },

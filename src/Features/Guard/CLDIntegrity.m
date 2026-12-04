@@ -116,7 +116,7 @@ static void cld_show_block(void) {
 
     UILabel *body = [UILabel new];
     body.translatesAutoresizingMaskIntoConstraints = NO;
-    body.text = @"Код этой сборки SkyTok был изменён, поэтому она отключена.\n\nСкачайте оригинал только через Sky Patcher.";
+    body.text = @"Код этой сборки SkyTok был изменён, поэтому она отключена.\n\nСкачайте оригинал только через SkyStore.";
     body.textColor = [UIColor colorWithWhite:0.8 alpha:1];
     body.font = [UIFont systemFontOfSize:16];
     body.textAlignment = NSTextAlignmentCenter;

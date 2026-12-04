@@ -10,7 +10,7 @@
 static NSString * const kFeed = @"https://skytok.site/releases.json";   // 0.91: own server (Cloudflare KV hit its daily limit)
 static NSString * const kLatestKey = @"update.latest";       // newest version seen on the feed
 static NSString * const kNotifiedKey = @"update.notified";   // version already announced
-// 2.1.19: the release's build number (releases.json «mod_build», Sky Patcher 1.2.5+). The owner numbers the public
+// 2.1.19: the release's build number (releases.json «mod_build», SkyStore 1.2.5+). The owner numbers the public
 // releases on their own (after 3.0 and betas up to 3.4 the release may be 3.1), so the names cannot be compared: the
 // builds can. Without the field the names are compared as before.
 static NSString * const kLatestBuildKey = @"update.latestBuild";
@@ -40,7 +40,7 @@ static void CLDAnnounce(void) {
     if (!top) return;
     [CLDSettings.shared setObject:v forKey:kNotifiedKey];
     [CLDSheet showActionsFrom:top title:[NSString stringWithFormat:CLDL(@"Вышла skytok %@"), v]
-                     subtitle:[NSString stringWithFormat:CLDL(@"У тебя %@. Обнови через Skytok Patcher."), CLDVersionString()]
+                     subtitle:[NSString stringWithFormat:CLDL(@"У тебя %@. Обнови через SkyStore."), CLDVersionString()]
                       actions:@[CLDL(@"Понятно")] symbols:@[@"arrow.down.circle"] destructive:-1 onPick:^(__unused NSInteger i) {}];
 }
 

@@ -95,7 +95,8 @@ struct BetaView: View {
                 Text(model.betaLoading ? T("Загружаю…") : T("Бета-сборок пока нет."))
                     .font(Font2.rounded(13)).foregroundColor(Palette.muted)
             }
-            ForEach(model.betaReleases) { r in releaseRow(r) }
+            // 1.4.0 (owner: «должна быть доступна только одна версия беты, последняя»): testers see the newest build only.
+            ForEach(isAdmin ? model.betaReleases : Array(model.betaReleases.prefix(1))) { r in releaseRow(r) }
         }
         .card()
     }
@@ -107,7 +108,7 @@ struct BetaView: View {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(r.title).font(Font2.rounded(15, .semibold)).foregroundColor(Palette.text)
-                    Text([Format.date(r.publishedAt), r.patcherVersion.map { "Sky Patcher \($0)" }]
+                    Text([Format.date(r.publishedAt), r.patcherVersion.map { "SkyStore \($0)" }]
                         .compactMap { $0 }.joined(separator: " · "))
                         .font(Font2.rounded(12)).foregroundColor(Palette.muted)
                 }
@@ -152,7 +153,7 @@ struct BetaView: View {
                     if model.promotingTag == r.tagName {
                         ProgressView().tint(Palette.success).padding(.horizontal, 12)
                     } else {
-                        Button(T("В открытый патчер")) { promoting = r }
+                        Button(T("В открытый доступ")) { promoting = r }
                             .buttonStyle(SecondaryButtonStyle(tint: Palette.success))
                             .disabled(model.promotingTag != nil)
                     }

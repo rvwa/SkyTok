@@ -1067,7 +1067,7 @@ static NSInteger CLDFrameKindForUID(NSString *uid) {
     // 2.1.4: only a frame given through the bot / admin panel (badges.json «frame»).
     if (!uid.length) return 0;
     NSString *fid = [CLDRegistry.shared frameIDForUID:uid];
-    return [fid isEqualToString:@"rays"] ? kRaysKind : [fid isEqualToString:@"catears"] ? 201 : [fid isEqualToString:@"catears2"] ? 202 : [fid isEqualToString:@"tilkayo"] ? 203 : 0;
+    return [fid isEqualToString:@"rays"] ? kRaysKind : [fid isEqualToString:@"catears"] ? 201 : [fid isEqualToString:@"catears2"] ? 202 : [fid isEqualToString:@"tilkayo"] ? 203 : [fid isEqualToString:@"lace"] ? 204 : 0;
 }
 __attribute__((unused)) static NSInteger CLDFrameKindForUIDOld(NSString *uid) {
     NSString *me = CLDRegistry.shared.currentUID;
@@ -1479,7 +1479,7 @@ static void CLDAngelEnsureClock(void) {
 // 2.1.48: «Кошачьи ушки» (photos 13/14): a picture over the avatar, 1.2 × its size, centred, above the picture and its
 // ring. It does not turn with a spinning shape (owner: «под форму аватара она не крутится, но подстраивается»).
 static const void *kEarsKey = &kEarsKey;
-static const NSInteger kEarsKind = 201, kEars2Kind = 202, kTilkayoKind = 203;
+static const NSInteger kEarsKind = 201, kEars2Kind = 202, kTilkayoKind = 203, kLaceKind = 204;
 // 2.1.52 (owner: «рамка «тилькайо-коната»: зверёк сверху аватарки, прыгает как мультяшная ходьба, при кручении формы аватара
 // крутится вместе с ней», photo 11 / IMG_7067): the creature sits on the avatar's top edge and walks there and back in little
 // hops, turning round at each end; its holder layer turns with the avatar's spinning shape.
@@ -1529,10 +1529,111 @@ static UIImage *CLDEarsImage(NSInteger kind) {
     if (img) cache[@(kind)] = img;
     return img;
 }
+// 2.1.61 «Кружево» (owner: «рамка аватара «кружево», пусть подстраивается под форму аватара; кружево из под трусов
+// небесного»): a band of lace laid along the avatar's own outline — circle, squircle, spark, hexagon, rounded square —
+// and turning with a spinning shape. The lace is a strip (cld_frame_lace_strip.png: the owner's ring unrolled, scallops
+// on top), stamped slice by slice along the outline, each slice turned to the outline's direction, its inner edge on the
+// outline. One picture per shape and theme (drawn once at 120 pt, then only scaled); white lace on a dark screen, black
+// on a light one.
+static const CGFloat kLaceBand = 0.15;   // the band's width, × the avatar's size
+static const CGFloat kLaceSpan = 1 + 2 * (kLaceBand + 0.02);   // the layer's side, × the avatar's size
+typedef struct { CGPoint *p; NSUInteger n, cap; CGPoint cur, start; } CLDLacePts;
+static void CLDLaceAdd(CLDLacePts *b, CGPoint q) {
+    if (b->n == b->cap) { b->cap = b->cap ? b->cap * 2 : 256; b->p = realloc(b->p, b->cap * sizeof(CGPoint)); }
+    b->p[b->n++] = q;
+}
+static void CLDLaceFlatten(void *info, const CGPathElement *el) {
+    CLDLacePts *b = info;
+    CGPoint c = b->cur;
+    switch (el->type) {
+        case kCGPathElementMoveToPoint: if (b->n) return; b->start = b->cur = el->points[0]; CLDLaceAdd(b, b->cur); break;   // the first contour only
+        case kCGPathElementAddLineToPoint: b->cur = el->points[0]; CLDLaceAdd(b, b->cur); break;
+        case kCGPathElementAddQuadCurveToPoint:
+            for (int i = 1; i <= 12; i++) {
+                CGFloat t = i / 12.0, u = 1 - t;
+                CLDLaceAdd(b, CGPointMake(u * u * c.x + 2 * u * t * el->points[0].x + t * t * el->points[1].x,
+                                          u * u * c.y + 2 * u * t * el->points[0].y + t * t * el->points[1].y));
+            }
+            b->cur = el->points[1];
+            break;
+        case kCGPathElementAddCurveToPoint:
+            for (int i = 1; i <= 16; i++) {
+                CGFloat t = i / 16.0, u = 1 - t;
+                CLDLaceAdd(b, CGPointMake(u * u * u * c.x + 3 * u * u * t * el->points[0].x + 3 * u * t * t * el->points[1].x + t * t * t * el->points[2].x,
+                                          u * u * u * c.y + 3 * u * u * t * el->points[0].y + 3 * u * t * t * el->points[1].y + t * t * t * el->points[2].y));
+            }
+            b->cur = el->points[2];
+            break;
+        case kCGPathElementCloseSubpath: CLDLaceAdd(b, b->start); b->cur = b->start; break;
+    }
+}
+static UIImage *CLDLaceImage(NSInteger shape, BOOL spin, BOOL dark) {
+    static NSMutableDictionary<NSString *, UIImage *> *cache;
+    if (!cache) cache = [NSMutableDictionary dictionary];
+    NSString *key = [NSString stringWithFormat:@"%ld/%d/%d", (long)shape, spin, dark];
+    if (cache[key]) return cache[key];
+    static UIImage *strip;
+    if (!strip) {
+        NSString *path = [NSBundle.mainBundle pathForResource:@"cld_frame_lace_strip" ofType:@"png"];
+        strip = path ? [UIImage imageWithContentsOfFile:path] : nil;
+    }
+    if (!strip.CGImage) return nil;
+    const CGFloat D = 120, side = D * kLaceSpan, band = D * kLaceBand, o = (side - D) / 2;
+    CGRect pr = CGRectInset(CGRectMake(o, o, D, D), -D * 0.01, -D * 0.01);   // just outside the picture
+    UIBezierPath *outline = shape == 0 ? [UIBezierPath bezierPathWithOvalInRect:pr]
+                          : spin ? [CLDShapes spinPathForShape:shape inRect:pr] : [CLDShapes avatarPathForShape:shape inRect:pr];
+    CLDLacePts b = {0};
+    CGPathApply(outline.CGPath, &b, CLDLaceFlatten);
+    if (b.n < 8) { free(b.p); return nil; }
+    double area = 0, L = 0;
+    double *acc = malloc(b.n * sizeof(double));
+    acc[0] = 0;
+    for (NSUInteger i = 1; i < b.n; i++) {
+        area += b.p[i - 1].x * b.p[i].y - b.p[i].x * b.p[i - 1].y;
+        L += hypot(b.p[i].x - b.p[i - 1].x, b.p[i].y - b.p[i - 1].y);
+        acc[i] = L;
+    }
+    CGImageRef sc = strip.CGImage;
+    size_t SW = CGImageGetWidth(sc), SH = CGImageGetHeight(sc);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.scale = 3;
+    fmt.opaque = NO;
+    UIImage *out = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side) format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *r) {
+        CGContextRef cx = r.CGContext;
+        const double ds = 0.5;   // pt along the outline per slice
+        NSUInteger seg = 1;
+        for (double s = 0; s < L; s += ds) {
+            while (seg < b.n - 1 && acc[seg] < s) seg++;
+            double l0 = acc[seg - 1], l1 = acc[seg], f = l1 > l0 ? (s - l0) / (l1 - l0) : 0;
+            CGPoint a = b.p[seg - 1], c = b.p[seg];
+            CGPoint q = CGPointMake(a.x + (c.x - a.x) * f, a.y + (c.y - a.y) * f);
+            double ang = atan2(c.y - a.y, c.x - a.x);
+            size_t x0 = (size_t)floor(s / L * SW), x1 = MIN(SW, (size_t)ceil((s + ds) / L * SW) + 1);
+            if (x1 <= x0) continue;
+            CGImageRef col = CGImageCreateWithImageInRect(sc, CGRectMake(x0, 0, x1 - x0, SH));
+            if (!col) continue;
+            CGContextSaveGState(cx);
+            CGContextTranslateCTM(cx, q.x, q.y);
+            CGContextRotateCTM(cx, ang);
+            if (area < 0) CGContextScaleCTM(cx, 1, -1);   // the outline runs the other way round: outwards is local +y
+            [[UIImage imageWithCGImage:col scale:1 orientation:UIImageOrientationUp] drawInRect:CGRectMake(-ds * 0.8, -band, ds * 1.6, band)];
+            CGContextRestoreGState(cx);
+            CGImageRelease(col);
+        }
+        CGContextSetBlendMode(cx, kCGBlendModeSourceIn);
+        [(dark ? [UIColor colorWithWhite:0.96 alpha:1] : [UIColor colorWithWhite:0.08 alpha:1]) setFill];
+        CGContextFillRect(cx, CGRectMake(0, 0, side, side));
+    }];
+    free(acc);
+    free(b.p);
+    if (out) cache[key] = out;
+    return out;
+}
 UIImage *CLDFramePictureFor(NSString *fid) {   // menu / profile capsule previews
     if ([fid isEqualToString:@"catears"]) return CLDEarsImage(kEarsKind);
     if ([fid isEqualToString:@"catears2"]) return CLDEarsImage(kEars2Kind);
     if ([fid isEqualToString:@"tilkayo"]) return CLDEarsImage(kTilkayoKind);
+    if ([fid isEqualToString:@"lace"]) return CLDLaceImage(0, NO, UIScreen.mainScreen.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     return nil;
 }
 static void CLDEarsOff(UIView *pic) {
@@ -1543,8 +1644,11 @@ static void CLDEarsOff(UIView *pic) {
     if (!objc_getAssociatedObject(pic, kAngelKey)) [gAngelPics removeObject:pic];
 }
 static void CLDEarsSet(UIView *pic, NSInteger kind) {
-    BOOL on = (kind == kEarsKind || kind == kEars2Kind || kind == kTilkayoKind) && pic.bounds.size.width >= 18 && fabs(pic.bounds.size.width - pic.bounds.size.height) <= 3;
-    UIImage *img = on ? CLDEarsImage(kind) : nil;
+    BOOL on = (kind == kEarsKind || kind == kEars2Kind || kind == kTilkayoKind || kind == kLaceKind) && pic.bounds.size.width >= 18 && fabs(pic.bounds.size.width - pic.bounds.size.height) <= 3;
+    BOOL laceSpin = NO;
+    UIImage *img = !on ? nil : kind != kLaceKind ? CLDEarsImage(kind)
+                 : CLDLaceImage(CLDPicShaped(pic) ? gShape : 0, (laceSpin = CLDPicShaped(pic) && gSpin && gEnabled),
+                                pic.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     if (!img) { CLDEarsOff(pic); return; }
     CALayer *e = objc_getAssociatedObject(pic, kEarsKey);
     if (!e) {
@@ -1565,6 +1669,7 @@ static void CLDEarsSet(UIView *pic, NSInteger kind) {
         if (e.contents != (__bridge id)img.CGImage) { e.contents = (__bridge id)img.CGImage; e.contentsScale = img.scale; }
     }
     [e setValue:@(kind) forKey:@"cldKind"];
+    if (kind == kLaceKind) [e setValue:@(laceSpin) forKey:@"cldLaceSpin"];
     CLDAngelFollow(pic);
     CLDAngelEnsureClock();
 }
@@ -1609,13 +1714,19 @@ static void CLDEarsFollow(UIView *pic) {
             CLDTilkayoAnimate(walker, D);
         }
         CLDTilkayoOrbit(e, YES);
+    } else if ([[e valueForKey:@"cldKind"] integerValue] == kLaceKind) {
+        CLDTilkayoOrbit(e, NO);
+        if (fabs(e.bounds.size.width - D * kLaceSpan) > 0.3) e.bounds = CGRectMake(0, 0, D * kLaceSpan, D * kLaceSpan);
     } else {
         CLDTilkayoOrbit(e, NO);
         if (fabs(e.bounds.size.width - D * 1.2) > 0.3) e.bounds = CGRectMake(0, 0, D * 1.2, D * 1.2);
     }
     // 2.1.54 (owner: «иногда и рамка кошачьих ушей крутится с формой»): a layer that had turned with a spinning shape
-    // (the walker's old spin, or a reused picture) stops; no frame of this kind turns with the shape.
-    if ([[e valueForKey:@"cldSpin"] boolValue]) { [e setValue:@NO forKey:@"cldSpin"]; [CLDShapes spinLayer:e seconds:gSpinSecs on:NO]; }
+    // (the walker's old spin, or a reused picture) stops; no frame of this kind turns with the shape. 2.1.61: the lace
+    // follows the outline, so it turns with a spinning shape (the same clock as the picture's mask).
+    BOOL laceTurn = [[e valueForKey:@"cldKind"] integerValue] == kLaceKind && [[e valueForKey:@"cldLaceSpin"] boolValue];
+    if (laceTurn) { [e setValue:@YES forKey:@"cldSpin"]; [CLDShapes spinLayer:e seconds:gSpinSecs on:YES]; }
+    else if ([[e valueForKey:@"cldSpin"] boolValue]) { [e setValue:@NO forKey:@"cldSpin"]; [CLDShapes spinLayer:e seconds:gSpinSecs on:NO]; }
     if (fabs(e.position.x - c.x) > 0.1 || fabs(e.position.y - c.y) > 0.1) { e.position = c; gAngelMoved = YES; }
     if (fabs(e.opacity - alpha) > 0.01) { e.opacity = alpha; gAngelMoved = YES; }
     [CATransaction commit];
@@ -1687,7 +1798,7 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             if (uid) {
                 BOOL had = objc_getAssociatedObject(target, kAngelKey) != nil;
                 CLDAngelSet(target, ok);
-                BOOL ears = (kind == kEarsKind || kind == kEars2Kind || kind == kTilkayoKind) && !CLDInBanner(target) && (!byURL || CLDURLIsAvatar(iv) == 1);
+                BOOL ears = (kind == kEarsKind || kind == kEars2Kind || kind == kTilkayoKind || kind == kLaceKind) && !CLDInBanner(target) && (!byURL || CLDURLIsAvatar(iv) == 1);
                 CLDEarsSet(target, ears ? kind : 0);
                 BOOL any = ok || ears;
                 objc_setAssociatedObject(target, kAngelFileKey, any ? file : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);

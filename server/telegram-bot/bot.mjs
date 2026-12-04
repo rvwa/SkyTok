@@ -73,7 +73,7 @@ const GENITIVE = {
 const EMOJI = { developer: "💻", supporter: "💖", old: "⏳", bughunter: "🐞", tester: "🧪", manager: "🛡", helper: "⚙️", idea: "💡", friend: "🤝", sweet: "🍬", zhyrny: "🍔", media: "🎬", promocoder: "🎟", promocoder_secret: "🗝", dolbaeb: "💩", artist: "🎨", burgerking: "🍔" };
 const OWNER_LABEL = "небесного";   // «… от небесного» — the owner; other admins set theirs with «подпись …»
 const isCustom = (bid) => /^c\d+$/.test(bid);
-const FRAMES = [["catears", "Кошачьи ушки"], ["catears2", "Ушки · тёмные"], ["tilkayo", "Тилькайо-коната"]];
+const FRAMES = [["catears", "Кошачьи ушки"], ["catears2", "Ушки · тёмные"], ["tilkayo", "Тилькайо-коната"], ["lace", "Кружево"]];   // 2.1.61: «кружево»
 
 fs.mkdirSync(DATA, { recursive: true, mode: 0o700 });
 
@@ -439,7 +439,8 @@ function panelKeyboard(token, e) {
   // Саппортера»; «добавь «не рекомендовано»»): no frame button any more; recommended / not recommended side by side.
   // 2.1.49 (owner 02.12, photos 13/14): frames the owner gives, kept in badges.json "frames" (the mod reads them there).
   const fr = new Set(e.frames);
-  rows.push(FRAMES.map(([id, title]) => ({ text: `${fr.has(id) ? "✅" : "▫️"} 🖼 ${title}`, callback_data: `fm:${token}:${id}` })));
+  const frameButtons = FRAMES.map(([id, title]) => ({ text: `${fr.has(id) ? "✅" : "▫️"} 🖼 ${title}`, callback_data: `fm:${token}:${id}` }));
+  for (let i = 0; i < frameButtons.length; i += 2) rows.push(frameButtons.slice(i, i + 2));
   const bad = e._rec && e._rec.kind === "bad";
   rows.push([{ text: `${e._rec && !bad ? "✅" : "▫️"} 👍 Рекомендовано`, callback_data: `rc:${token}` },
     { text: `${bad ? "✅" : "▫️"} ⛔ Не рекомендовано`, callback_data: `nr:${token}` }]);
@@ -735,7 +736,7 @@ const HELP_ADMIN = () => "Админ-панель открыта.\n" +
   "• <code>подпись текст</code> — как тебя назвать в объявлениях («… от небесного»).\n" +
   "/logout — выйти.";
 const HELP_OWNER = () => HELP_ADMIN() + "\n\nВладельцу:" +
-  "\n• <code>/unlink @юзернейм</code>: отвязать его Telegram от аккаунта Sky Patcher" +
+  "\n• <code>/unlink @юзернейм</code>: отвязать его Telegram от аккаунта SkyStore" +
   "\n• <code>баг-хантер 1 @ник</code> или <code>баг-хантер 2 @ник</code>: выдать Bug Hunter (1 → 2 только повышает)" +
   "\n• <code>промокод значки [кол-во|∞] [7д|12ч] [обычный|секретный|без] [заметка]</code>: новый код XXXX-XXXX-XXXX. " +
   "Значки через запятую (<code>supporter,nickgrad</code>, «-»: без значков, тогда укажи «обычный» или «секретный»). По умолчанию: 1 активация, без срока, без значка промокодера." +
@@ -829,7 +830,7 @@ async function promoInfo(chat, code, editOf) {
 // ---------- Sky Patcher accounts (2.1.21, owner 24.11: «привязать телеграм: тебя перекинет в бота, он предложит
 // «привязать аккаунт?» … я могу в бота ввести юзернейм телеграм и выдать бета-тест, только если привязан тг»). The account
 // server is server/vps/accounts.mjs on this machine; the bot calls it with a badge server token from localhost.
-const BACK_TO_PATCHER = { inline_keyboard: [[{ text: "Вернуться в Sky Patcher", url: `${PUBLIC_BASE}/open/patcher?to=account` }]] };
+const BACK_TO_PATCHER = { inline_keyboard: [[{ text: "Вернуться в SkyStore", url: `${PUBLIC_BASE}/open/patcher?to=account` }]] };
 async function accounts(method, pathname, body) {
   const r = await retrying(() => fetch(`${BADGES_BASE}/account/${pathname}`, {
     method, headers: { authorization: `Bearer ${WRITE_TOKENS[0]}`, "content-type": "application/json" },
@@ -840,8 +841,8 @@ async function accounts(method, pathname, body) {
 
 async function startLink(msg, code) {
   const { status, json } = await accounts("GET", `bot/tglink/${code}`);
-  if (status !== 200) return send(msg.chat.id, "Ссылка устарела. Нажми «Привязать Telegram» в Sky Patcher ещё раз.");
-  return send(msg.chat.id, `Привязать этот Telegram к аккаунту Sky Patcher <b>@${esc(json.handle)}</b>?\n\nЕго увидят в твоём профиле в патчере и в SkyTok. Скрыть можно в настройках.`,
+  if (status !== 200) return send(msg.chat.id, "Ссылка устарела. Нажми «Привязать Telegram» в SkyStore ещё раз.");
+  return send(msg.chat.id, `Привязать этот Telegram к аккаунту SkyStore <b>@${esc(json.handle)}</b>?\n\nЕго увидят в твоём профиле в SkyStore и в SkyTok. Скрыть можно в настройках.`,
     { reply_markup: { inline_keyboard: [[{ text: "✅ Привязать", callback_data: `tl:${code}` }, { text: "Отмена", callback_data: "tx" }]] } });
 }
 
@@ -851,7 +852,7 @@ async function confirmLink(cb, code) {
   const ok = status === 200;
   console.log(`tg link ${cb.from.id} → ${ok ? json.uid : status}`);
   await tg("editMessageText", { chat_id: cb.message.chat.id, message_id: cb.message.message_id,
-    text: ok ? `Готово: Telegram привязан к <b>@${esc(json.handle)}</b>.` : "Ссылка устарела. Нажми «Привязать Telegram» в Sky Patcher ещё раз.",
+    text: ok ? `Готово: Telegram привязан к <b>@${esc(json.handle)}</b>.` : "Ссылка устарела. Нажми «Привязать Telegram» в SkyStore ещё раз.",
     parse_mode: "HTML", ...(ok ? { reply_markup: BACK_TO_PATCHER } : {}) }).catch(() => {});
   return answer(cb, ok ? "Привязано" : "Устарело");
 }
@@ -871,7 +872,7 @@ async function unlinkTg(msg, raw) {
   if (!target) return send(msg.chat.id, "Напиши: <code>/unlink @юзернейм</code>");
   const { status, json } = await accounts("POST", "bot/unlink", target);
   const name = target.tg_username ? "@" + target.tg_username : target.tg_id;
-  if (status === 404) return send(msg.chat.id, `${esc(name)} не привязан к Sky Patcher.`);
+  if (status === 404) return send(msg.chat.id, `${esc(name)} не привязан к SkyStore.`);
   if (status !== 200) return send(msg.chat.id, `Ошибка сервера: ${status}`);
   return send(msg.chat.id, `Telegram ${esc(name)} отвязан от @${esc(json.handle)}.`);
 }
@@ -1228,6 +1229,130 @@ async function pollPromo() {
   if (changed) save("promo-seen.json", promoSeen);
 }
 
+// ---------- 2.1.60 (owner 04.12): news for the owner about everything that matters ----------
+// The server writes events to logs/events.jsonl (guessing, bursts, crash reports, sign-ins, disk, its own start); the bot
+// also watches by itself: the server answering, new releases (SkyTok public/beta, SkyStore, apps), badges and frames
+// given or taken outside the bot. The same kind of news within 10 minutes becomes one message.
+const NEWS_WINDOW = 10 * 60_000;
+const newsWindows = new Map();   // key -> {until, count, last}
+function news(key, text) {
+  const w = newsWindows.get(key);
+  if (w && Date.now() < w.until) { w.count++; w.last = text; return; }
+  newsWindows.set(key, { until: Date.now() + NEWS_WINDOW, count: 0, last: text });
+  send(OWNER_ID, esc(text)).catch((err) => console.error("news:", err.message));
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, w] of newsWindows) {
+    if (now < w.until) continue;
+    newsWindows.delete(k);
+    if (w.count > 0) {
+      news(k, `${w.last} (за 10 минут: ещё ${w.count})`);   // opens the next window, so a long run keeps merging
+    }
+  }
+}, 30_000).unref();
+
+const EVENTS_FILE = path.join(process.env.SKYTOK_DATA || "/var/lib/skytok", "logs", "events.jsonl");
+let eventsAt = load("events-offset.json", null);   // {size} read so far; null = start from the end (no old news)
+function pollEvents() {
+  let st;
+  try { st = fs.statSync(EVENTS_FILE); } catch { return; }
+  if (!eventsAt) { eventsAt = { size: st.size }; save("events-offset.json", eventsAt); return; }   // first run: no old news
+  if (st.size < eventsAt.size) eventsAt.size = 0;   // the server started a new file
+  if (st.size === eventsAt.size) return;
+  const fd = fs.openSync(EVENTS_FILE, "r");
+  const buf = Buffer.alloc(Math.min(st.size - eventsAt.size, 1 << 20));
+  fs.readSync(fd, buf, 0, buf.length, eventsAt.size);
+  fs.closeSync(fd);
+  const text = buf.toString("utf8");
+  const end = text.lastIndexOf("\n");
+  if (end < 0) return;
+  eventsAt.size += Buffer.byteLength(text.slice(0, end + 1));
+  save("events-offset.json", eventsAt);
+  for (const line of text.slice(0, end).split("\n")) {
+    try { const e = JSON.parse(line); if (e && e.key && e.text) news(e.key, e.text); } catch {}
+  }
+}
+
+let downSince = 0, downTold = false;
+async function pollHealth() {
+  let ok = false;
+  try { ok = (await fetch(`${BADGES_BASE}/releases.json`, { signal: AbortSignal.timeout(15_000) })).ok; } catch { ok = false; }
+  if (ok) {
+    if (downTold) news("health", `Сервер снова отвечает (не отвечал ${Math.max(1, Math.round((Date.now() - downSince) / 60_000))} мин).`);
+    downSince = 0; downTold = false;
+    return;
+  }
+  if (!downSince) downSince = Date.now();
+  if (!downTold && Date.now() - downSince >= 110_000) { downTold = true; news("health", "Сервер не отвечает уже 2 минуты. systemd перезапускает его сам; если не поднимется, нужен вход на сервер."); }
+}
+
+let seenReleases = load("news-releases.json", null);
+async function pollReleases() {
+  const read = async (pth) => { try { return JSON.parse(fs.readFileSync(path.join(process.env.SKYTOK_DATA || "/var/lib/skytok", "releases", pth), "utf8")); } catch { return null; } };
+  const now = {};
+  const pub = await read("releases.json"), beta = await read("beta/releases.json");
+  if (Array.isArray(pub) && pub[0]) {
+    now.public = pub[0].tag_name + "|" + (pub[0].name || "");
+    const pv = String(pub[0].body || "").match(/^patcher:\s*(\S+)/m);
+    if (pv) now.store = pv[1];
+  }
+  if (Array.isArray(beta) && beta[0]) now.beta = beta[0].tag_name;
+  const appsDir = path.join(process.env.SKYTOK_DATA || "/var/lib/skytok", "releases", "apps");
+  for (const id of (() => { try { return fs.readdirSync(appsDir); } catch { return []; } })()) {
+    for (const ch of ["", "beta/"]) {
+      const f = await read(`apps/${id}/${ch}releases.json`);
+      if (Array.isArray(f) && f[0]) now[`app:${id}:${ch || "public"}`] = `${f[0].version} (${f[0].build})`;
+    }
+  }
+  if (!seenReleases) { seenReleases = now; save("news-releases.json", now); return; }
+  if (now.public && now.public !== seenReleases.public) news("rel:public", `Открытый релиз: ${pub[0].name || pub[0].tag_name}.`);
+  if (now.beta && now.beta !== seenReleases.beta) news("rel:beta", `Новая бета SkyTok: ${beta[0].name || beta[0].tag_name}.`);
+  if (now.store && now.store !== seenReleases.store) news("rel:store", `SkyStore ${now.store} вышел для всех.`);
+  for (const [k, v] of Object.entries(now)) {
+    if (!k.startsWith("app:") || seenReleases[k] === v) continue;
+    const [, id, ch] = k.split(":");
+    news(`rel:${k}`, `${id === "skyclient" ? "SkyClient" : id} ${v}: ${ch === "public" ? "в открытом канале" : "в бете"} SkyStore.`);
+  }
+  seenReleases = now;
+  save("news-releases.json", now);
+}
+
+// Badges and frames given or taken outside this bot (the mod's admin panel): the bot's own and promo codes' grants are
+// already known to the owner, so grantlog sources "bot:" and "promo:" are left out.
+let seenBadges = load("news-badges.json", null);   // uid -> [items]
+async function pollBadges() {
+  const doc = await getDoc("badges");
+  let log = {};
+  try {
+    const r = await fetch(`${BADGES_BASE}/grantlog.json`, { headers: { authorization: `Bearer ${WRITE_TOKENS[0]}`, "cache-control": "no-store" } });
+    if (r.ok) log = await r.json();
+  } catch {}
+  const now = {};
+  for (const [uid, e] of Object.entries(doc)) {
+    if (!/^\d+$/.test(uid) || !e || typeof e !== "object") continue;
+    const items = [...(Array.isArray(e.badges) ? e.badges : []), ...(Array.isArray(e.frames) ? e.frames.map((f) => "frame:" + f) : [])];
+    if (e.grants?.bughunter?.lvl === 2) items.push("bughunter:2");
+    if (items.length) now[uid] = items;
+  }
+  if (!seenBadges) { seenBadges = now; save("news-badges.json", now); return; }
+  const nameOf = (uid) => doc[uid]?.name ? "@" + doc[uid].name : uid;
+  const titleOf = (it, e) => it.startsWith("frame:") ? `рамку «${(FRAMES.find(([id]) => id === it.slice(6)) || [0, it.slice(6)])[1]}»`
+    : it === "bughunter:2" ? "Bug Hunter 2" : `значок ${isCustom(it) ? `«${e?.custom?.[it]?.title || it}»` : (TITLES[it] || it)}`;
+  for (const uid of new Set([...Object.keys(now), ...Object.keys(seenBadges)])) {
+    const was = new Set(seenBadges[uid] || []), is = new Set(now[uid] || []);
+    for (const it of is) {
+      if (was.has(it)) continue;
+      const src = log[uid]?.[it.replace(/:2$/, "")]?.src || "";
+      if (src.startsWith("bot:") || src.startsWith("promo:")) continue;
+      news(`badge:${uid}`, `${nameOf(uid)} получил ${titleOf(it, doc[uid])}${src === "panel" ? " (админка мода)" : ""}.`);
+    }
+    for (const it of was) if (!is.has(it)) news(`badge:${uid}:-`, `У ${nameOf(uid)} забрали ${titleOf(it, doc[uid])}.`);
+  }
+  seenBadges = now;
+  save("news-badges.json", now);
+}
+
 let rebindSeen = load("rebind-seen.json", {});   // uid -> request time already announced
 async function pollRebind() {
   const r = await fetch(`${BADGES_BASE}/rebind.json`, { headers: { authorization: `Bearer ${WRITE_TOKENS[0]}`, "cache-control": "no-store" } });
@@ -1262,6 +1387,13 @@ async function main() {
   setInterval(() => pollRebind().catch((err) => console.error("rebind:", err.message)), 60e3);
   pollRebind().catch((err) => console.error("rebind:", err.message));
   setInterval(() => pollPromo().catch((err) => console.error("promo poll:", err.message)), 30e3);
+  setInterval(() => { try { pollEvents(); } catch (err) { console.error("events:", err.message); } }, 15e3);
+  setInterval(() => pollHealth().catch((err) => console.error("health:", err.message)), 60e3);
+  setInterval(() => pollReleases().catch((err) => console.error("news releases:", err.message)), 60e3);
+  setInterval(() => pollBadges().catch((err) => console.error("news badges:", err.message)), 60e3);
+  pollEvents();
+  pollReleases().catch(() => {});
+  pollBadges().catch(() => {});
   pollPromo().catch((err) => console.error("promo poll:", err.message));
   let offset = 0;
   for (;;) {
