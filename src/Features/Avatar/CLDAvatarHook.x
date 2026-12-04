@@ -1650,10 +1650,23 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             // 2.1.54 (owner: «рамки накладываются на рандом людей»): a reused row could pair its new picture with the
             // previous user's id, and that pair was kept for good. Pairs now come only from the user models themselves
             // (CLDAvatarLearnUser); a view only reads them.
-            if (!uid && file) uid = CLDFileUIDGet(file);
+            // 2.1.58 (owner: «рамки в списке чатов накладываются на людей, у которых их нет, а у кого есть — нет; возьми
+            // правило из эталона»): the reference decides by the PICTURE: whose picture this is, learned from the users'
+            // models only (CLDAvatarLearnUser), never from which row a view sits in. The id a hook passes counts only on a
+            // profile's header, where the page itself is that person's.
+            NSString *passed = uid;
+            uid = file ? CLDFileUIDGet(file) : nil;
+            BOOL onProfile = NO;
+            for (UIView *v = target; v; v = v.superview) if ([NSStringFromClass(v.class) containsString:@"ProfileHeader"]) { onProfile = YES; break; }
+            if (!uid && onProfile) uid = passed;
             // Your own avatar, wherever it is shown (0.99). 2.1.6: no longer behind the old self-picked frame switch
             // (always off since 2.1.4), which kept your own glow from ever being found.
             if (!uid && file && [CLDMyAvatarFiles() containsObject:file]) uid = CLDRegistry.shared.currentUID;
+            // a picture known to be nobody's with a frame: whatever was on the view goes
+            if (!uid && file && (objc_getAssociatedObject(target, kAngelKey) || objc_getAssociatedObject(target, kEarsKey))) {
+                CLDAngelSet(target, NO);
+                CLDEarsOff(target);
+            }
             NSInteger kind = CLDFrameKindForUID(uid);
             BOOL ok = kind == kRaysKind && !CLDInBanner(target) && (!byURL || CLDURLIsAvatar(iv) == 1);
             // 2.1.19 (owner: «рамка в профиле всё так же не стабильна, после перезагрузки профиля или почти каждого

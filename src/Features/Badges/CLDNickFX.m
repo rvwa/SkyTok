@@ -167,25 +167,27 @@ static void CLDSheenPass(UIView *label) {
     band.anchorPoint = CGPointMake(0, 0.5);
     band.position = CGPointMake(-period, H / 2);
     [CATransaction commit];
+    // 2.1.58 (owner: «сделай, чтобы градиент переливался бесконечно, а не один раз и потом повторял анимацию»): one endless,
+    // even slide (linear: the strip holds the cycle three times, so the end meets the start with no seam and no pause).
+    double secs = [objc_getAssociatedObject(label, kSheenSecsKey) doubleValue];
+    double dur = secs > 0.3 ? secs : 3.0;
+    CABasicAnimation *old = (CABasicAnimation *)[band animationForKey:@"cld.sheen"];
+    if ([old isKindOfClass:CABasicAnimation.class] && fabs(old.duration - dur) < 0.01 && [old.fromValue doubleValue] == -period) return;
     CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"position.x"];
     a.fromValue = @(-period);
     a.toValue = @0;
-    double secs = [objc_getAssociatedObject(label, kSheenSecsKey) doubleValue];
-    a.duration = secs > 0.3 ? secs : 2.6;   // 2.1.54: the holder's own speed
-    a.beginTime = CACurrentMediaTime() + fmod(MAX(0, CGRectGetMinX(onScreen)), 320) / 320.0 * 0.35;   // a slow wave down a list
-    a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    a.removedOnCompletion = YES;
-    if (@available(iOS 15.0, *)) if ([CLDSettings.shared perfMode]) a.preferredFrameRateRange = CAFrameRateRangeMake(20, 30, 30);
+    a.duration = dur;
+    a.repeatCount = HUGE_VALF;
+    a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+    a.removedOnCompletion = NO;
+    if (@available(iOS 15.0, *)) a.preferredFrameRateRange = [CLDSettings.shared perfMode] ? CAFrameRateRangeMake(20, 30, 30) : CAFrameRateRangeMake(30, 60, 60);
     [band addAnimation:a forKey:@"cld.sheen"];
+    label.layer.shouldRasterize = NO;   // a moving colour inside a cached bitmap would redraw the bitmap every frame anyway
 }
 
 static void CLDSheenTick(void) {
     if (!CLDFXAllowed() || !CLDFXKey(@"nick.shimmer")) return;
-    for (UIView *l in gSheenLabels.allObjects) {
-        CALayer *box = objc_getAssociatedObject(l, kSheenBoxKey);
-        if ([box.sublayers.firstObject animationForKey:@"cld.sheen"]) continue;   // a slow pass is still going
-        CLDSheenPass(l);
-    }
+    for (UIView *l in gSheenLabels.allObjects) CLDSheenPass(l);   // the mask follows new text; the endless slide is kept
 }
 
 void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops);

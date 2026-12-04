@@ -3129,12 +3129,10 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     _tiles = [NSMutableArray array];
     [_pinRows removeAllObjects]; [_pinSections removeAllObjects];
 
-    UIView *brand = self.page ? [self pageHeader] : [self brandHeader];
+    // 2.1.58 (owner: «в меню мода убери быстрые настройки, плашку с ТГК и сурсами»): the home page starts with the look card
+    UIView *brand = self.page ? [self pageHeader] : nil;
     if (brand) [self.stack addArrangedSubview:brand];
-    if (!self.page && !CLDFold(self.search.text ?: @"").length) {
-        [self.stack addArrangedSubview:[self quickToggles]];
-        [self.stack addArrangedSubview:[self lookCard]];
-    }
+    if (!self.page && !CLDFold(self.search.text ?: @"").length) [self.stack addArrangedSubview:[self lookCard]];
     UIView *mainSwitch = [self.page hasPrefix:@"fn:"] ? [self mainSwitchFor:self.page] : nil;
     if (mainSwitch) [self.stack addArrangedSubview:mainSwitch];
 
@@ -3297,8 +3295,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         // 2.1.29 (owner: «свой выбираемый градиент для бейджа создателя»): the creator's badge in two colours of their own
         BOOL hasOwner = NO;
         for (CLDBadgeDef *d in myDefs) if ([d.bid isEqualToString:@"owner"] && !d.external) hasOwner = YES;
-        CLDRowView *ownerRow = hasOwner ? [self linkRow:@"crown" title:CLDL(@"Градиент бейджа создателя") subtitle:CLDL(@"два своих цвета, видят все")
-                                                    tap:^{ [ws editOwnerGradient]; }] : nil;
+        // 2.1.58 (owner: «убери кнопку «Градиент бейджа создателя», она не нужна, оставь только «Свой градиент»»)
+        CLDRowView *ownerRow = nil; (void)hasOwner;
         CLDRowView *ownGradRow = [self ownGradientRow];
         [self addSection:CLDL(@"Мои бейджи") rows:[[badgeRows arrayByAddingObjectsFromArray:@[
             [self valueRow:@"star.circle" title:CLDL(@"Порядок и показ")
@@ -4380,6 +4378,8 @@ static NSString *CLDFold(NSString *s) {
 
 - (NSString *)myGradientName {
     if (!CLDRegistry.shared.nickGradientOn) return CLDL(@"выключен");
+    NSString *meUID = [CLDRegistry.shared currentUID];
+    if (meUID && [CLDRegistry.shared mayGradientUID:meUID] && [CLDRegistry.shared myOwnGradient]) return CLDL(@"свой");   // 2.1.58 (owner)
     CLDUserStyle *st = [CLDRegistry.shared styleForUID:[CLDRegistry.shared currentUID]];
     // 2.1.23: the badge picked last is the answer (matching colours lagged behind and two badges could share them)
     NSString *pick = [CLDRegistry.shared pickedGradient];
@@ -4391,9 +4391,8 @@ static NSString *CLDFold(NSString *s) {
 }
 
 - (void)pickMyGradient {
-    NSMutableArray<CLDBadgeDef *> *defs = [NSMutableArray array];   // 2.1.54: only the badges that colour a nickname
-    for (CLDBadgeDef *d in [CLDRegistry.shared badgeDefsForUID:[CLDRegistry.shared currentUID]])
-        if (!d.external && (d.custom || [@[@"supporter", @"developer", @"owner"] containsObject:d.bid])) [defs addObject:d];
+    NSMutableArray<CLDBadgeDef *> *defs = [NSMutableArray array];   // 2.1.58: every badge has its gradient again
+    for (CLDBadgeDef *d in [CLDRegistry.shared badgeDefsForUID:[CLDRegistry.shared currentUID]]) if (!d.external) [defs addObject:d];
     if (!defs.count) {
         [CLDInfoCard showWithIcon:[UIImage systemImageNamed:@"paintbrush"] tint:nil title:CLDL(@"Градиент ника")
                              body:CLDL(@"Градиент дают значки саппорта, разработчика, создателя и кастомный. Владелец может выдать его и отдельно.") details:nil];
@@ -4411,6 +4410,10 @@ static NSString *CLDFold(NSString *s) {
     [CLDSheet showOptionsFrom:self title:CLDL(@"Градиент ника") options:options images:images selected:sel onPick:^(NSInteger i) {
         [CLDRegistry.shared setPickedGradient:defs[i].bid];
         [CLDRegistry.shared setNickGradientOn:YES];
+        if ([CLDRegistry.shared myOwnGradient]) {   // a badge's gradient picked: the own one steps aside (kept as a preset)
+            [CLDRegistry.shared setMyOwnGradient:nil];
+            CLDSocialPublishMe(@{@"ng": NSNull.null}, nil);
+        }
         [ws rebuild];
         // 2.1.23: the nicknames on screen and the open profile take the new gradient now, not on their next redraw
         [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];

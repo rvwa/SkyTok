@@ -207,18 +207,22 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
         return c;
     }
     if (ip.section == 4) {
-        UITableViewCell *c = [self cell:tv style:UITableViewCellStyleDefault];
+        UITableViewCell *c = [self cell:tv style:UITableViewCellStyleSubtitle];
         NSArray *x = CLDAdminExtras()[(NSUInteger)ip.row];
         NSString *key = x[0];
         BOOL on;
         NSDictionary *e = [CLDRegistry.shared entryForUID:self.uid handle:nil];
         if ([key hasPrefix:@"frame:"]) on = [[CLDRegistry.shared framesForUID:self.uid] containsObject:[key substringFromIndex:6]];
         else on = [e[@"badges"] isKindOfClass:NSArray.class] && [e[@"badges"] containsObject:key];
+        // 2.1.58 (owner: «если из-за бейджа возможность уже есть — сделай, что она уже включена»)
+        BOOL viaBadge = [key isEqualToString:@"nickgrad"] && !on && [CLDRegistry.shared mayGradientUID:self.uid];
+        if (viaBadge) { on = YES; c.detailTextLabel.text = CLDL(@"уже есть из-за значка"); }
         c.textLabel.text = x[1];
         c.imageView.image = [UIImage systemImageNamed:[key hasPrefix:@"frame:"] ? @"person.crop.circle.badge" : @"paintpalette"];
         UISwitch *sw = [UISwitch new];
         sw.onTintColor = t.accentBright;
         sw.on = on;
+        sw.enabled = !viaBadge;
         sw.tag = 1000 + ip.row;
         [sw addTarget:self action:@selector(extraSwitched:) forControlEvents:UIControlEventValueChanged];
         c.accessoryView = sw;

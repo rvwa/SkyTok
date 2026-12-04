@@ -44,7 +44,8 @@ static const double kSpeeds[4] = {0, 6, 3, 1.5};
     NSMutableArray<UIColor *> *_colors;   // 2 or 3
     NSInteger _well;
     double _secs;
-    CGFloat _hue;
+    CGFloat _hue, _sat, _val;
+    UIImageView *_wheel;
     UIView *_previewBox;
     CALayer *_holder;            // masked by the text, holds the sliding colours
     CAGradientLayer *_band;
@@ -61,7 +62,7 @@ static const double kSpeeds[4] = {0, 6, 3, 1.5};
 }
 
 - (instancetype)initWithNick:(NSString *)nick gradient:(NSDictionary *)g {
-    if (!(self = [super initWithFrame:CGRectMake(0, 0, 320, 410)])) return nil;
+    if (!(self = [super initWithFrame:CGRectMake(0, 0, 320, 520)])) return nil;
     CLDTheme *t = CLDTheme.shared;
     _nick = nick.length ? nick : @"skytok";
     _colors = [NSMutableArray array];
@@ -122,10 +123,13 @@ static const double kSpeeds[4] = {0, 6, 3, 1.5};
     [_add addTarget:self action:@selector(addTapped) forControlEvents:UIControlEventTouchUpInside];
     [self addSubview:_add];
 
-    _hueStrip = [self strip:&_hueLayer];
-    NSMutableArray *hues = [NSMutableArray array];
-    for (int i = 0; i <= 12; i++) [hues addObject:(id)[UIColor colorWithHue:i / 12.0 saturation:0.8 brightness:1 alpha:1].CGColor];
-    _hueLayer.colors = hues;
+    // 2.1.58 (owner: «цвета выбираются некорректно, сделай выбор для каждого цвета в кольце»): a colour wheel — the angle is
+    // the hue, the distance from the middle how vivid — and a strip for how light, for the circle chosen above
+    _wheel = [[UIImageView alloc] initWithImage:[self wheelImage:180]];
+    _wheel.userInteractionEnabled = YES;
+    [_wheel addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(wheelMoved:)]];
+    [_wheel addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(wheelMoved:)]];
+    [self addSubview:_wheel];
     _toneStrip = [self strip:&_toneLayer];
     _hueMark = [self mark];
     _toneMark = [self mark];
@@ -297,30 +301,58 @@ static const double kSpeeds[4] = {0, 6, 3, 1.5};
 
 - (void)pickHueFromWell {
     if (_well >= (NSInteger)_colors.count) _well = 0;
-    CGFloat h = 0, s = 0, b = 0;
-    [_colors[(NSUInteger)_well] getHue:&h saturation:&s brightness:&b alpha:NULL];
-    if (s > 0.05) _hue = h;   // white / grey keep the hue the strip had
+    CGFloat h = 0, sa = 0, b = 0;
+    [_colors[(NSUInteger)_well] getHue:&h saturation:&sa brightness:&b alpha:NULL];
+    if (sa > 0.02) _hue = h;   // white / grey keep the hue the wheel had
+    _sat = sa; _val = b;
+}
+- (UIImage *)wheelImage:(CGFloat)side {
+    CGFloat sc = UIScreen.mainScreen.scale;
+    size_t n = (size_t)(side * sc);
+    uint8_t *px = calloc(n * n, 4);
+    if (!px) return nil;
+    CGFloat c = n / 2.0, R = c - 1;
+    for (size_t y = 0; y < n; y++) for (size_t x = 0; x < n; x++) {
+        CGFloat dx = x - c, dy = y - c, r = sqrt(dx * dx + dy * dy);
+        if (r > R + 1) continue;
+        CGFloat h = atan2(dy, dx) / (2 * M_PI); if (h < 0) h += 1;
+        CGFloat sa = MIN(1, r / R), rr, gg, bb;
+        UIColor *col = [UIColor colorWithHue:h saturation:sa brightness:1 alpha:1];
+        [col getRed:&rr green:&gg blue:&bb alpha:NULL];
+        CGFloat a = MIN(1, MAX(0, R + 1 - r));   // a soft rim
+        uint8_t *p = px + (y * n + x) * 4;
+        p[0] = (uint8_t)(rr * 255 * a); p[1] = (uint8_t)(gg * 255 * a); p[2] = (uint8_t)(bb * 255 * a); p[3] = (uint8_t)(255 * a);
+    }
+    CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(px, n, n, 8, n * 4, sp, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGImageRef img = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
+    UIImage *out = img ? [UIImage imageWithCGImage:img scale:sc orientation:UIImageOrientationUp] : nil;
+    if (img) CGImageRelease(img);
+    if (ctx) CGContextRelease(ctx);
+    CGColorSpaceRelease(sp);
+    free(px);
+    return out;
+}
+- (void)wheelMoved:(UIGestureRecognizer *)g {
+    CGPoint p = [g locationInView:_wheel];
+    CGFloat c = _wheel.bounds.size.width / 2, dx = p.x - c, dy = p.y - c;
+    CGFloat h = atan2(dy, dx) / (2 * M_PI); if (h < 0) h += 1;
+    _hue = h;
+    _sat = MIN(1, sqrt(dx * dx + dy * dy) / MAX(1, c));
+    if (_val < 0.15) _val = 1;   // a black circle picked on the wheel lights up
+    if (_well >= (NSInteger)_colors.count) _well = 0;
+    _colors[(NSUInteger)_well] = [UIColor colorWithHue:_hue saturation:_sat brightness:_val alpha:1];
+    if (g.state == UIGestureRecognizerStateBegan || [g isKindOfClass:UITapGestureRecognizer.class]) [[UISelectionFeedbackGenerator new] selectionChanged];
+    [self refresh];
 }
 // The tone strip: from a pale tint (left) through the full colour (middle) to a deep one (right).
-static UIColor *CLDTone(CGFloat hue, CGFloat t) {
-    if (t < 0.5) return [UIColor colorWithHue:hue saturation:0.15 + 1.3 * t brightness:1 alpha:1];
-    return [UIColor colorWithHue:hue saturation:0.8 + 0.2 * (t - 0.5) * 2 brightness:1 - 0.6 * (t - 0.5) * 2 alpha:1];
-}
-- (CGFloat)toneOf:(UIColor *)c {
-    CGFloat h = 0, s = 0, b = 0;
-    [c getHue:&h saturation:&s brightness:&b alpha:NULL];
-    if (b < 0.99) return MIN(1, 0.5 + (1 - b) / 0.6 * 0.5);
-    return MAX(0, MIN(0.5, (s - 0.15) / 1.3));
-}
 - (void)stripMoved:(UIGestureRecognizer *)g {
     UIView *v = g.view;
     CGFloat x = MIN(1, MAX(0, [g locationInView:v].x / MAX(1, v.bounds.size.width)));
     if (_well >= (NSInteger)_colors.count) _well = 0;
-    if (v == _hueStrip) {
-        CGFloat tone = [self toneOf:_colors[(NSUInteger)_well]];
-        _hue = x * 0.999;
-        _colors[(NSUInteger)_well] = CLDTone(_hue, tone);
-    } else _colors[(NSUInteger)_well] = CLDTone(_hue, x);
+    (void)v;
+    _val = MAX(0.05, x);
+    _colors[(NSUInteger)_well] = [UIColor colorWithHue:_hue saturation:_sat brightness:_val alpha:1];
     if (g.state == UIGestureRecognizerStateBegan || [g isKindOfClass:UITapGestureRecognizer.class]) [[UISelectionFeedbackGenerator new] selectionChanged];
     [self refresh];
 }
@@ -340,7 +372,7 @@ static UIColor *CLDTone(CGFloat hue, CGFloat t) {
 }
 - (void)addTapped {
     if (_colors.count >= 3) return;
-    [_colors addObject:CLDTone(fmod(_hue + 0.15, 1), 0.5)];
+    [_colors addObject:[UIColor colorWithHue:fmod(_hue + 0.15, 1) saturation:0.7 brightness:1 alpha:1]];
     _well = (NSInteger)_colors.count - 1;
     [self pickHueFromWell];
     [[UISelectionFeedbackGenerator new] selectionChanged];
@@ -370,7 +402,7 @@ static UIColor *CLDTone(CGFloat hue, CGFloat t) {
     _add.hidden = _colors.count >= 3;
     _add.frame = CGRectMake(x, y, 40, 40);
     y += 52;
-    _hueStrip.frame = CGRectMake(0, y, W, 28); _hueLayer.frame = _hueStrip.bounds; y += 38;
+    _wheel.frame = CGRectMake((W - 180) / 2, y, 180, 180); y += 192;
     _toneStrip.frame = CGRectMake(0, y, W, 28); _toneLayer.frame = _toneStrip.bounds; y += 40;
     _speedTitle.frame = CGRectMake(2, y, W - 4, 16); y += 22;
     _speed.frame = CGRectMake(0, y, W, 32); y += 46;
@@ -385,9 +417,10 @@ static UIColor *CLDTone(CGFloat hue, CGFloat t) {
 - (void)placeMarks {
     if (_well >= (NSInteger)_colors.count) return;
     UIColor *c = _colors[(NSUInteger)_well];
-    _hueMark.center = CGPointMake(CGRectGetMinX(_hueStrip.frame) + _hue * _hueStrip.bounds.size.width, CGRectGetMidY(_hueStrip.frame));
-    _toneMark.center = CGPointMake(CGRectGetMinX(_toneStrip.frame) + [self toneOf:c] * _toneStrip.bounds.size.width, CGRectGetMidY(_toneStrip.frame));
-    _hueMark.backgroundColor = [UIColor colorWithHue:_hue saturation:0.8 brightness:1 alpha:1];
+    CGFloat R = _wheel.bounds.size.width / 2;
+    _hueMark.center = CGPointMake(CGRectGetMidX(_wheel.frame) + cos(_hue * 2 * M_PI) * _sat * R, CGRectGetMidY(_wheel.frame) + sin(_hue * 2 * M_PI) * _sat * R);
+    _toneMark.center = CGPointMake(CGRectGetMinX(_toneStrip.frame) + _val * _toneStrip.bounds.size.width, CGRectGetMidY(_toneStrip.frame));
+    _hueMark.backgroundColor = [UIColor colorWithHue:_hue saturation:_sat brightness:1 alpha:1];
     _toneMark.backgroundColor = c;
 }
 
@@ -431,8 +464,7 @@ static UIColor *CLDTone(CGFloat hue, CGFloat t) {
         if (i < _colors.count) w.backgroundColor = _colors[i];
         w.layer.borderColor = ((NSInteger)i == _well ? t.textPrimary : [t.textPrimary colorWithAlphaComponent:0.12]).CGColor;
     }
-    NSMutableArray *tones = [NSMutableArray array];
-    for (int i = 0; i <= 8; i++) [tones addObject:(id)CLDTone(_hue, i / 8.0).CGColor];
+    NSMutableArray *tones = @[(id)UIColor.blackColor.CGColor, (id)[UIColor colorWithHue:_hue saturation:_sat brightness:1 alpha:1].CGColor].mutableCopy;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _toneLayer.colors = tones;

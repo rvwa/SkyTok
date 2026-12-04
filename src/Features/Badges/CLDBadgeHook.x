@@ -1411,7 +1411,23 @@ static void CLDSweepNick(UILabel *l) {
 // Every user model TikTok fills in: a styled user's CURRENT nickname is learned (on main,
 // once the model is complete), so lists with no model at hand find them by name even
 // after a rename. Only uids in the downloaded badge list get past the cheap check.
+void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x
 %hook AWEUserModel
+// 2.1.58 (the reference's rule for frames: «an account's avatar address was read» → its pictures are remembered as
+// that account's, only for accounts with a frame): every user model TikTok fills, not only the ones whose names we decorate.
+- (void)setAvatarThumb:(id)thumb {
+    %orig;
+    if (!thumb) return;
+    __weak id wm = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        id m = wm;
+        if (!m) return;
+        @try {
+            NSString *uid = [CLDRegistry.shared uidFromUser:m];
+            if (uid.length && [CLDRegistry.shared frameIDForUID:uid].length) CLDAvatarLearnUser(m, uid);
+        } @catch (__unused NSException *e) {}
+    });
+}
 // 2.1.48: someone else wearing a decorated display name makes that name ambiguous (CLDRegistry -noteNickname:ofUser:).
 - (void)setNickname:(NSString *)nick {
     %orig;

@@ -206,7 +206,7 @@ async function putMe(request, env, uid) {
     } else return json({ error: "bad fr" }, 400);
   }
   // 2.1.54 (owner 03.12): own nick gradient {"c": 2–3 × "#RRGGBB", "s": 0…20 s per cycle (0 = still)}; null / "" clears it.
-  // Only for supporter / developer / owner, a custom badge from the owner, or the hidden right "nickgrad".
+  // Only for the owner, a custom badge from the owner, or the right "nickgrad" (mayNickGrad).
   if ("ng" in body) {
     if (body.ng === null || body.ng === "") delete entry.ng;
     else {
@@ -281,13 +281,14 @@ async function putMe(request, env, uid) {
   return json({ ok: true, entry });
 }
 
-// Who may wear an own nick gradient ("ng"): supporter / developer / owner, the hidden right "nickgrad" (a badge or perms),
-// a custom badge the owner gave, or the owner's own account.
+// Who may wear an own nick gradient ("ng"), owner 04.12 («у каждого бейджа снова свой градиент; свой градиент ника — только
+// у владельца и у владельцев кастомного значка, плюс отдельная выдача nickgrad»): the owner, a custom badge the owner gave,
+// or the right "nickgrad" (a badge or perms). Supporter / developer no longer give it.
 function mayNickGrad(doc, uid) {
   const held = doc[uid] || {};
   const badges = Array.isArray(held.badges) ? held.badges : [];
   const owner = String(doc._owner || "");
-  return badges.some((b) => ["supporter", "developer", "owner", "nickgrad"].includes(b)) ||
+  return badges.some((b) => b === "owner" || b === "nickgrad") ||
     (Array.isArray(held.perms) && held.perms.includes("nickgrad")) ||
     badges.some((b) => /^c\d+$/.test(b) && held.grants?.[b]?.by === owner) || (!!owner && uid === owner);
 }

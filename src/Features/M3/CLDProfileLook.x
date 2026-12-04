@@ -165,6 +165,7 @@ static void CLDBioPlate(id comp, UIView *header) {
         if ([part isKindOfClass:UIView.class] && objc_getAssociatedObject(part, kLiftKey)) part.transform = CGAffineTransformIdentity;
     if (!CLDLookOn() || !header.window) {
         plate.hidden = YES;
+        if ([adv isKindOfClass:UIView.class] && [adv.layer.mask.name isEqualToString:@"cld.chipsMask"]) adv.layer.mask = nil;
         return;
     }
     // What the bio really shows: its visible content, not our buttons, not empty room.
@@ -231,6 +232,16 @@ static void CLDBioPlate(id comp, UIView *header) {
     plate.backgroundColor = dark ? [UIColor colorWithRed:0.12 + r * 0.06 green:0.12 + g * 0.06 blue:0.14 + b * 0.06 alpha:0.9]
                                  : [UIColor colorWithRed:0.93 + r * 0.03 green:0.93 + g * 0.03 blue:0.95 + b * 0.03 alpha:1];
     plate.hidden = NO;
+    // 2.1.58 (owner's photo 2: «капсулы с тг, рекомендовано и т. д. при листании не должны выходить за капсулу»): the row of
+    // chips (TikTok's own list, wider than the card) is cut at the card's sides, 10 pt in, like icons scrolled under a
+    // folder's edge. The mask is on the component's container, which does not scroll.
+    if ([adv isKindOfClass:UIView.class] && [adv isDescendantOfView:header]) {
+        CGRect inAdv = [header convertRect:f toView:adv];
+        CALayer *m = adv.layer.mask;
+        if (![m.name isEqualToString:@"cld.chipsMask"]) { m = [CALayer layer]; m.name = @"cld.chipsMask"; m.backgroundColor = UIColor.blackColor.CGColor; adv.layer.mask = m; }
+        CGRect mf = CGRectMake(CGRectGetMinX(inAdv) + 10, -200, MAX(0, inAdv.size.width - 20), adv.bounds.size.height + 400);
+        if (!CGRectEqualToRect(m.frame, mf)) { [CATransaction begin]; [CATransaction setDisableActions:YES]; m.frame = mf; [CATransaction commit]; }
+    }
 }
 
 static void CLDLookApply(id comp) {

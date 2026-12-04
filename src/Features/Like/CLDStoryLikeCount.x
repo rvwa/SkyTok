@@ -66,11 +66,38 @@ static void CLDStoryCounts(UIView *likeBtn) {
     id model = CLDSafeKV(likeBtn, @"model");
     CLDCountUnder(likeBtn, CLDStat(model, @"diggCount"));
     long long shares = CLDStat(model, @"shareCount");
+    BOOL placed = NO;
     for (UIView *v in likeBtn.superview.subviews) {
         if (v == likeBtn || ![v isKindOfClass:UIControl.class] || !CLDLooksLikeShare(v)) continue;
         CLDCountUnder(v, shares);
+        placed = YES;
         break;
     }
+    // 2.1.58 (owner: «не отображается в истории, сколько раз поделились»): TikTok's share button there names itself in no
+    // way the mod can read, so the number of shares stands left of the heart, with an arrow
+    static const void *kShareLabelKey = &kShareLabelKey;
+    UILabel *sl = objc_getAssociatedObject(likeBtn, kShareLabelKey);
+    UIView *host = likeBtn.superview;
+    if (placed || shares <= 0 || !host || !likeBtn.window) { sl.hidden = YES; return; }
+    if (!sl || sl.superview != host) {
+        [sl removeFromSuperview];
+        sl = [UILabel new];
+        sl.userInteractionEnabled = NO;
+        sl.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+        sl.textColor = UIColor.whiteColor;
+        sl.layer.shadowColor = UIColor.blackColor.CGColor;
+        sl.layer.shadowOpacity = 0.4;
+        sl.layer.shadowRadius = 2;
+        sl.layer.shadowOffset = CGSizeMake(0, 1);
+        [host addSubview:sl];
+        objc_setAssociatedObject(likeBtn, kShareLabelKey, sl, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSString *t = [@"↗ " stringByAppendingString:CLDShortCount(shares)];
+    if (![sl.text isEqualToString:t]) { sl.text = t; [sl sizeToFit]; }
+    sl.hidden = NO;
+    CGRect b = likeBtn.frame;
+    CGPoint c = CGPointMake(round(CGRectGetMinX(b) - sl.bounds.size.width / 2.0 - 6), round(CGRectGetMidY(b)));
+    if (!CGPointEqualToPoint(sl.center, c)) sl.center = c;
 }
 
 %hook TTKStoryLikeButton

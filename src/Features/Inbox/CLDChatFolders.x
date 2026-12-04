@@ -78,7 +78,7 @@ static NSArray<NSString *> *CLDChatKeys(id model) {
     }
     return out;
 }
-static NSString *CLDChatKey(id model) { return CLDChatKeys(model).firstObject; }
+__attribute__((unused)) static NSString *CLDChatKey(id model) { return CLDChatKeys(model).firstObject; }
 static BOOL CLDFolderHolds(NSString *fid, NSArray<NSString *> *keys) {
     NSArray *m = CLDMembers(fid);
     for (NSString *k in keys) if ([m containsObject:k]) return YES;
@@ -218,7 +218,7 @@ static void CLDNewFolderWith(UIView *from, UIViewController *host, NSString *fir
         if (CLDFolders().count >= 12) { [wp setError:CLDL(@"Папок может быть не больше 12")]; return; }
         if (text.length > 24) text = [text substringToIndex:24];
         NSMutableArray *all = [CLDFolders() mutableCopy];
-        [all addObject:@{ @"id": NSUUID.UUID.UUIDString, @"name": text, @"members": firstKey ? @[firstKey] : @[], @"names": firstKey ? @{ firstKey: firstName ?: @"" } : @{} }];
+        [all addObject:@{ @"id": NSUUID.UUID.UUIDString, @"name": text, @"members": firstKey ? [firstKey componentsSeparatedByString:@"\n"] : @[], @"names": firstKey ? @{ [firstKey componentsSeparatedByString:@"\n"].firstObject: firstName ?: @"" } : @{} }];
         CLDSaveFolders(all);
         [wp close];
         CLDRefreshInbox();
@@ -242,21 +242,27 @@ static UIViewController *CLDTopVC(void) {
     return top;
 }
 // Which folders a chat is in, each to be ticked or not; «Новая папка» under them.
+// 2.1.58 (owner: «люди в папки не добавляются, не отображаются»; his dump: a folder open, its chats section empty): the
+// menu handed one key of the chat (the person's id) and the list knew the chat by another (the conversation's id). Every
+// key the chat has goes in now ("key" carries them, one per line), and any of them finds it.
 static void CLDFolderPick(NSString *key, NSString *name) {
     if (!key) return;
+    NSArray<NSString *> *keys = [key componentsSeparatedByString:@"\n"];
+    NSString *joined = key;
+    key = keys.firstObject;
     NSArray<NSDictionary *> *all = CLDFolders();
     CLDPanel *panel = [CLDPanel withTitle:CLDL(@"Добавить в папку")];
     if (name.length) [panel subtitle:name];
     for (NSDictionary *f in all) {
         NSString *fid = f[@"id"], *fname = f[@"name"] ?: CLDL(@"Папка");
-        BOOL in = [CLDMembers(fid) containsObject:key];
+        BOOL in = CLDFolderHolds(fid, keys);
         [panel option:fname chosen:in stay:NO tap:^{
             CLDUpdateFolder(fid, ^NSDictionary *(NSDictionary *o) {
                 NSMutableDictionary *m = [o mutableCopy];
                 NSMutableArray *mem = [([o[@"members"] isKindOfClass:NSArray.class] ? o[@"members"] : @[]) mutableCopy];
                 NSMutableDictionary *nn = [([o[@"names"] isKindOfClass:NSDictionary.class] ? o[@"names"] : @{}) mutableCopy];
-                if (in) { [mem removeObject:key]; [nn removeObjectForKey:key]; }
-                else { [mem addObject:key]; nn[key] = name ?: @""; }
+                if (in) { for (NSString *k in keys) { [mem removeObject:k]; [nn removeObjectForKey:k]; } }
+                else for (NSString *k in keys) if (![mem containsObject:k]) { [mem addObject:k]; nn[k] = name ?: @""; }
                 m[@"members"] = mem; m[@"names"] = nn;
                 return m;
             });
@@ -264,7 +270,7 @@ static void CLDFolderPick(NSString *key, NSString *name) {
             CLDTell([NSString stringWithFormat:@"%@%@»", in ? CLDL(@"Убрано из папки «") : CLDL(@"Добавлено в папку «"), fname]);
         }];
     }
-    [panel item:@"folder.badge.plus" title:CLDL(@"Новая папка") detail:nil tap:^{ CLDNewFolderWith(nil, nil, key, name); }];
+    [panel item:@"folder.badge.plus" title:CLDL(@"Новая папка") detail:nil tap:^{ CLDNewFolderWith(nil, nil, joined, name); }];
     [panel quiet:CLDL(@"Закрыть") tap:nil];
     [panel show];
 }
@@ -423,6 +429,10 @@ static void CLDLayoutChips(UIView *bar) {
             NSIndexPath *ip = [cv indexPathForCell:cell];
             BOOL listChose = ip && [picked containsObject:ip];
             if (gOpenFolder && cell.isSelected) cell.selected = NO;
+            // 2.1.58 (owner: «вкладка, на которой ты был до папки, горит цветом»): TikTok paints its chosen tab by its own
+            // state, not the cell's; while a folder is open all of TikTok's tabs are dimmed, so only the folder reads chosen
+            CGFloat wantA = gOpenFolder ? 0.45 : 1;
+            if (fabs(cell.contentView.alpha - wantA) > 0.01) cell.contentView.alpha = wantA;
             else if (!gOpenFolder && listChose && !cell.isSelected) cell.selected = YES;
         }
     }
@@ -706,10 +716,11 @@ static void CLDAddFolderToTUX(UIViewController *menu, BOOL reload) {
 - (id)menuActionsFor:(id)chat {
     id orig = %orig;
     @try {
-        NSString *key = CLDChatKey(chat);
+        NSArray<NSString *> *allKeys = CLDChatKeys(chat);
+        NSString *key = allKeys.count ? [allKeys componentsJoinedByString:@"\n"] : nil;   // every key, one per line
         if (![orig isKindOfClass:NSArray.class] || ![(NSArray *)orig count] || !key) return orig;
         id u = CLDSafeKV(chat, @"peerUser");
-        NSString *name = [CLDSafeKV(u, @"nickname") description] ?: gChats[key][@"name"];
+        NSString *name = [CLDSafeKV(u, @"nickname") description] ?: gChats[allKeys.firstObject][@"name"];
         NSString *handle = nil;
         for (NSString *k in @[@"uniqueID", @"customID", @"uniqueId"]) {
             id h = CLDSafeKV(u, k);

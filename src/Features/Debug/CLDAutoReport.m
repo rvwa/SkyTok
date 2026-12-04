@@ -23,8 +23,8 @@ NSString *CLDSocialServerBase(void);
 BOOL CLDModDisabled(void);
 
 static BOOL CLDAutoReportsOn(void) {
-    // 2.1.54: nothing leaves the phone before the user answered the question (CLDReportConsent.m)
-    if (![CLDSettings.shared boolForKey:@"reports.asked"]) return NO;
+    // 2.1.58 (owner: «сделай нормальный детектор зависаний, который сам на сервер мгновенно всё отправляет»): on until the
+    // user says «Не отправлять» (the first-start question, or the switch in «Диагностика»).
     id v = [CLDSettings.shared objectForKey:@"privacy.autoReports"];
     return !v || [v boolValue];
 }
@@ -202,12 +202,71 @@ static NSString *CLDSampleMain(void) {
 #endif
 }
 
+// 2.1.58: a freeze is sent from the watchdog's own thread while the main thread is still stuck (a frozen app is
+// usually closed by the user or killed by iOS before it comes back). Everything it needs is read on the main thread
+// beforehand (gHangInfo, refreshed every minute); the log's last lines are taken only if they come within 0.3 s.
+static NSDictionary *gHangInfo;
+static void CLDRefreshHangInfo(void) {
+    NSMutableDictionary *d = [@{
+        @"install": CLDInstallID(), @"ver": CLD_VERSION, @"build": @(CLD_BUILD),
+        @"tiktok": [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
+        @"ios": UIDevice.currentDevice.systemVersion ?: @"?", @"device": CLDDeviceModel(),
+        @"screen": CLDTopScreen(), @"on": @(CLDAutoReportsOn()),
+    } mutableCopy];
+    NSString *base = CLDSocialServerBase();
+    if (base) d[@"base"] = base;
+    NSString *uid = [CLDRegistry.shared currentUID];
+    if (uid.length) d[@"uid"] = uid;
+    gHangInfo = d;
+}
+static void CLDSendHangNow(NSString *stacks, double wait, BOOL still) {
+    NSDictionary *info = gHangInfo;
+    if (![info[@"on"] boolValue] || !info[@"base"]) return;
+    static int sentThisRun;
+    if (sentThisRun >= 6) return;
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;   // thread-safe, no lock of ours
+    NSString *day = [NSString stringWithFormat:@"%ld", (long)(NSDate.date.timeIntervalSince1970 / 86400)];
+    NSInteger n = [[ud stringForKey:@"skytok.hangDay"] isEqualToString:day] ? [ud integerForKey:@"skytok.hangCount"] : 0;
+    if (n >= 12) return;
+    [ud setObject:day forKey:@"skytok.hangDay"];
+    [ud setInteger:n + 1 forKey:@"skytok.hangCount"];
+    sentThisRun++;
+    __block NSString *log = @"";
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSString *all = [CLDLogger dump] ?: @"";
+        NSArray *lines = [all componentsSeparatedByString:@"\n"];
+        if (lines.count > 120) all = [[lines subarrayWithRange:NSMakeRange(lines.count - 120, 120)] componentsJoinedByString:@"\n"];
+        log = all;
+        dispatch_semaphore_signal(sem);
+    });
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)));
+    NSMutableDictionary *b = [info mutableCopy];
+    [b removeObjectForKey:@"base"]; [b removeObjectForKey:@"on"]; [b removeObjectForKey:@"screen"];
+    b[@"kind"] = @"hang";
+    b[@"at"] = @((long long)NSDate.date.timeIntervalSince1970);
+    b[@"mb"] = @(round(CLDFootprintMB()));
+    b[@"text"] = [NSString stringWithFormat:@"main thread silent %.1f s%@ on %@ (sent from the watchdog)\n%@\n-- log --\n%@",
+                  wait, still ? @", still frozen" : @"", info[@"screen"] ?: @"?", stacks ?: @"", log];
+    NSData *body = [NSJSONSerialization dataWithJSONObject:b options:0 error:nil];
+    if (body.length > 60000) {
+        b[@"text"] = [b[@"text"] substringToIndex:MIN([b[@"text"] length], (NSUInteger)50000)];
+        body = [NSJSONSerialization dataWithJSONObject:b options:0 error:nil];
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[info[@"base"] stringByAppendingString:@"/logs"]]];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 20;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = body;
+    [[NSURLSession.sharedSession dataTaskWithRequest:req] resume];
+}
+
 // The watchdog: a utility thread pings the main thread every 0.5 s.
 static volatile double gPingAt, gPongAt;
 static void CLDWatchdog(void) {
     dispatch_queue_t q = dispatch_queue_create("skytok.reports", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
     dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
-    dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), NSEC_PER_SEC / 2, NSEC_PER_SEC / 10);
+    dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), NSEC_PER_SEC / 2, NSEC_PER_SEC / 10);
     static NSMutableArray<NSNumber *> *late;
     static double hangSince, lastReport;
     late = [NSMutableArray array];
@@ -228,6 +287,7 @@ static void CLDWatchdog(void) {
                     [NSFileManager.defaultManager createDirectoryAtPath:CLDHangDir() withIntermediateDirectories:YES attributes:nil error:nil];
                     [[NSString stringWithFormat:@"%@ (%d) main thread silent %.1f s\n%@", CLD_VERSION, CLD_BUILD, wait, stacks]
                         writeToFile:hangFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                    CLDSendHangNow(stacks, wait, samples == 2);   // at once, without waiting for the main thread
                 }
             }
             if (wait > 1.5 && !hangSince) {
@@ -240,6 +300,7 @@ static void CLDWatchdog(void) {
                     CLDLog(@"reports: main thread blocked %.1f s on %@%@", took, CLDTopScreen(), file ? @" (stack kept)" : @"");
                     if (!CLDAutoReportsOn()) { CLDTrimHangFiles(); return; }   // kept on the phone for the report
                     if (file) [NSFileManager.defaultManager removeItemAtPath:file error:nil];
+                    if (text.length) return;   // its stack already went from the watchdog (CLDSendHangNow)
                     if (took > 2.5 || CACurrentMediaTime() - lastReport > 300) {
                         lastReport = CACurrentMediaTime();
                         CLDSendReport(@"hang", [NSString stringWithFormat:@"main thread blocked %.1f s on %@\n%@", took, CLDTopScreen(), text ?: @""]);
@@ -270,7 +331,10 @@ static void CLDWatchdog(void) {
 __attribute__((constructor)) static void CLDAutoReportInit(void) {
     if (CLDModDisabled()) return;
     if (NSThread.isMainThread) gMainThread = mach_thread_self();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CLDRefreshHangInfo();
+        NSTimer *ti = [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(__unused NSTimer *x) { CLDRefreshHangInfo(); }];   // the screen on top stays fresh
+        ti.tolerance = 1;
         // 2.1.55 (owner: «найди точную причину зависаний»): the watchdog runs always and keeps the frozen stacks on the
         // phone (they go into «Отчёт для разработчика»); only sending waits for the user's yes.
         CLDWatchdog();

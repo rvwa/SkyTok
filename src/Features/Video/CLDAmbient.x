@@ -437,6 +437,18 @@ static void CLDAmbientTick(void) {
     if (!e || CLDInMotion(host) || gSampling) return;
     if (CLDCommentsOpen(host.window) || CLDPlayerAnimating(pv, host)) { CLDAmbientOff(host); return; }
     BOOL zoomed = CLDZoomed(pv, host);
+    // 2.1.58 (owner: «после выхода из комментариев такой эффект», photo; «отнесись к эмбиенту серьёзно»): the glow is drawn
+    // only when the player lies where it always lies — over the whole page, in place — or when the video is zoomed by hand.
+    // Any other state (the player still shrunk after the comments, moved, half on screen) gets no glow at all: a guess
+    // there covered the picture.
+    if (!zoomed) {
+        CGRect pf = [pv convertRect:pv.bounds toView:host], hb0 = host.bounds;
+        CGRect df = [pv convertRect:CLDDrawingRect(pv) toView:host];
+        BOOL inPlace = fabs(pf.size.width - hb0.size.width) <= 4 && fabs(CGRectGetMinX(pf)) <= 4
+                    && pf.size.height >= hb0.size.height - 90 && fabs(CGRectGetMinY(pf)) <= 60
+                    && fabs(df.size.width - pf.size.width) <= 4 && fabs(df.size.height - pf.size.height) <= 4;
+        if (!inPlace) { CLDAmbientOff(host); CLDAmbientWhy(@"player not in its place"); return; }
+    }
     // 2.1.8: a FILLED video (-[TTVideoEngine scaleMode] 2, cropped by TikTok) has no bars and gets no glow — except while it
     // is zoomed by hand, when the glow stays round what is shown
     double mode = CLDNumberFrom(e, NSSelectorFromString(@"scaleMode"));

@@ -986,8 +986,9 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
     id raw = e[@"badges"], perms = e[@"perms"];
     if ([raw isKindOfClass:NSArray.class] && [raw containsObject:@"nickgrad"]) return YES;
     if ([perms isKindOfClass:NSArray.class] && [perms containsObject:@"nickgrad"]) return YES;
+    // 2.1.58 (owner: «кастомный [градиент] может только овнер и кастом-бейдж поставить, но оставь возможность отдельно выдавать»)
     for (NSString *b in [self validIDsIn:e uid:uid])
-        if ([b isEqualToString:@"supporter"] || [b isEqualToString:@"developer"] || [b isEqualToString:@"owner"] || [self isCustomID:b]) return YES;
+        if ([b isEqualToString:@"owner"] || [self isCustomID:b]) return YES;
     return NO;
 }
 - (NSDictionary *)myOwnGradient {
@@ -1021,7 +1022,8 @@ static NSArray<NSNumber *> *CLDOwnGradStops(id g, double *flow) {
 - (CLDUserStyle *)styleForUser:(id)user {
     NSString *uid = [self uidFromUser:user];
     CLDUserStyle *s = [self styleForUID:uid handle:[self usernameFromUser:user]];
-    if (s) [self learnUser:user];
+    // 2.1.58: a frame alone (no badge, no colour) is learnt too — the frame is hung by its owner's picture (CLDAvatarHook)
+    if (s || (uid && ![[self frameIDForUID:uid] isEqualToString:@"none"] && [self frameIDForUID:uid].length)) [self learnUser:user];
     return s;
 }
 
@@ -1094,13 +1096,12 @@ static NSArray<NSNumber *> *CLDOwnGradStops(id g, double *flow) {
     // 2.1.54 (owner: «градиента нету ни у какого бейджа, кроме саппорта, девелопера, овнера, кастом»): only those badges
     // colour the nickname, and their holders (or a «nickgrad» grant) may set colours of their own instead.
     BOOL may = [self mayGradientUID:uid];
-    BOOL (^gives)(CLDBadgeDef *) = ^BOOL(CLDBadgeDef *d) {
-        return !d.external && ([d.bid isEqualToString:@"supporter"] || [d.bid isEqualToString:@"developer"] || [d.bid isEqualToString:@"owner"] || d.custom);
-    };
+    // 2.1.58 (owner: «верни полностью: у каждого бейджа свой градиент»): every badge of the mod colours the nickname again
+    BOOL (^gives)(CLDBadgeDef *) = ^BOOL(CLDBadgeDef *d) { return !d.external; };
     CLDBadgeDef *newest = nil;
     for (CLDBadgeDef *d in all)
         if (gives(d) && (!newest || [d.grantedAt ?: NSDate.distantPast compare:newest.grantedAt ?: NSDate.distantPast] != NSOrderedAscending)) newest = d;
-    CLDBadgeDef *grad = may ? newest : nil;
+    CLDBadgeDef *grad = newest;
     double ownFlow = 2.6;
     NSArray<NSNumber *> *ownStops = may ? CLDOwnGradStops(mine ? [self myOwnGradient] : me[@"ng"], &ownFlow) : nil;
     if (mine) {
@@ -1117,7 +1118,7 @@ static NSArray<NSNumber *> *CLDOwnGradStops(id g, double *flow) {
         // pick the holder published (me.json "gp", 2.1.42) was read by the patcher only; every other phone showed the newest
         // badge's gradient. Now it is the holder's pick everywhere.
         NSString *gp = [me[@"gp"] isKindOfClass:NSString.class] ? me[@"gp"] : nil;
-        for (CLDBadgeDef *d in all) if (may && gives(d) && gp.length && [d.bid isEqualToString:gp]) { grad = d; break; }
+        for (CLDBadgeDef *d in all) if (gives(d) && gp.length && [d.bid isEqualToString:gp]) { grad = d; break; }
     }
     s.nickFlow = -1;
     if (grad) { s.hasNickColor = YES; s.nickHex = grad.c1; s.nickHex2 = grad.c2; s.nickGradient = grad.c1 != grad.c2; }
