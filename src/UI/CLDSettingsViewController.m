@@ -2858,11 +2858,16 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     head.clipsToBounds = YES;
     hc.constant = [head preferredHeight];
     UIView *body = head.below;
-    [UIView animateWithDuration:0.32 delay:0 usingSpringWithDamping:0.92 initialSpringVelocity:0
+    // 2.1.59 (owner: «когда разворачиваешь вкладку, она должна в стиле Material 3 открываться»; M3 Expressive's spatial
+    // spring): the row grows on a soft spring, what opens slides in from just above and fades in, what closes slides up
+    body.transform = CGAffineTransformMakeTranslation(0, -12);
+    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0
                         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
         head.expanded = open;
         body.alpha = 1;
+        body.transform = CGAffineTransformIdentity;
         gone.alpha = 0;
+        gone.transform = CGAffineTransformMakeTranslation(0, -12);
         [self.view layoutIfNeeded];
     } completion:^(__unused BOOL f) {
         [gone removeFromSuperview];
@@ -3043,16 +3048,16 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     UIView *nameBox = [UIView new];
     NSArray<NSNumber *> *stops = st.nickStops.count >= 2 ? st.nickStops : st.nickGradient ? @[@(st.nickHex), @(st.nickHex2)] : nil;
     if (stops && CLDRegistry.shared.nickGradientOn) {
-        CAGradientLayer *g = [CAGradientLayer layer];
-        NSMutableArray *cs = [NSMutableArray array];
-        for (NSNumber *h in stops) [cs addObject:(id)[CLDTheme colorFromHex:(uint32_t)h.unsignedIntValue].CGColor];
-        g.colors = cs;
-        g.startPoint = CGPointMake(0, 0.5);
-        g.endPoint = CGPointMake(1, 0.5);
-        name.textColor = UIColor.blackColor;
-        [nameBox.layer addSublayer:g];
-        g.mask = name.layer;
-        objc_setAssociatedObject(nameBox, "cld.grad", g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // 2.1.59: the same endless flow the real nicknames have (the old gradient layer never got a size: an empty preview)
+        name.textColor = [CLDTheme colorFromHex:(uint32_t)stops.firstObject.unsignedIntValue];
+        [nameBox addSubview:name];
+        __weak UILabel *wn = name;
+        double flow = st.nickFlow;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            void CLDNickSheenSpeed(UIView *label, BOOL want, NSArray<NSNumber *> *s2, double secs);
+            if (wn.window) CLDNickSheenSpeed(wn, YES, stops, flow);
+            else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (wn) CLDNickSheenSpeed(wn, YES, stops, flow); });
+        });
     } else if (st.hasNickColor) {
         name.textColor = [CLDTheme colorFromHex:st.nickHex];
         [nameBox addSubview:name];
@@ -3298,16 +3303,24 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         // 2.1.58 (owner: «убери кнопку «Градиент бейджа создателя», она не нужна, оставь только «Свой градиент»»)
         CLDRowView *ownerRow = nil; (void)hasOwner;
         CLDRowView *ownGradRow = [self ownGradientRow];
-        [self addSection:CLDL(@"Мои бейджи") rows:[[badgeRows arrayByAddingObjectsFromArray:@[
-            [self valueRow:@"star.circle" title:CLDL(@"Порядок и показ")
-                     value:[NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)shown, (unsigned long)myDefs.count]
-                       tap:^{ [ws pickMyOrder]; }],
-            [self toggleRow:@"circle.grid.2x2" title:CLDL(@"Точки вместо значков") subtitle:CLDL(@"после двух значков остальные сворачиваются в точки их цветов") key:@"badges.fold"],
-            gradToggle,
-            [self valueRow:@"paintbrush" title:CLDL(@"Градиент") value:[self myGradientName] tap:^{ [ws pickMyGradient]; }],
-            // 2.1.19: no device codes any more, the server takes the account's own writes from any device.
-        ]] arrayByAddingObjectsFromArray:[[(customRow ? @[customRow] : @[]) arrayByAddingObjectsFromArray:ownerRow ? @[ownerRow] : @[]]
-                                          arrayByAddingObjectsFromArray:ownGradRow ? @[ownGradRow] : @[]]]];
+        // 2.1.59 (owner: «переделай раздел «Мои бейджи», убери лишнее, сделай удобнее, не в одной куче»): two groups — the
+        // nickname (its colour, the badge gradient on or off, which one, the own gradient) and the badges (which and in what
+        // order, the dots, the custom badge).
+        (void)ownerRow;
+        NSMutableArray *nickGroup = [NSMutableArray arrayWithObject:[self groupRow:CLDL(@"Ник")]];
+        [nickGroup addObjectsFromArray:badgeRows];
+        [nickGroup addObject:gradToggle];
+        if (CLDRegistry.shared.nickGradientOn)
+            [nickGroup addObject:[self valueRow:@"paintbrush" title:CLDL(@"Градиент") value:[self myGradientName] tap:^{ [ws pickMyGradient]; }]];
+        if (ownGradRow) [nickGroup addObject:ownGradRow];
+        NSMutableArray *badgeGroup = [NSMutableArray arrayWithObject:[self groupRow:CLDL(@"Значки")]];
+        [badgeGroup addObject:[self valueRow:@"star.circle" title:CLDL(@"Порядок и показ")
+                                       value:[NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)shown, (unsigned long)myDefs.count]
+                                         tap:^{ [ws pickMyOrder]; }]];
+        [badgeGroup addObject:[self toggleRow:@"circle.grid.2x2" title:CLDL(@"Точки вместо значков") subtitle:CLDL(@"после двух значков остальные сворачиваются в точки их цветов") key:@"badges.fold"]];
+        if (customRow) [badgeGroup addObject:customRow];
+        [self addSection:CLDL(@"Мои бейджи") rows:nickGroup];
+        [self addSection:CLDL(@"Мои бейджи") rows:badgeGroup];
     }
     // 2.1.47 (owner: «сделай что вкладка «Мои значки» в меню мода у всех, но если значков у тебя нету, то там отображается
     // только то, как их получить»): the tile is there for everyone; with no badges the page holds only «Получить».

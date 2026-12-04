@@ -1104,7 +1104,10 @@ static const CGFloat kLensMagnify = 0.15;   // 2.1.44: what the reference's vide
     _barLens.fade = self.hidden ? 0 : self.alpha;
     [self syncTwin];
     [_barLens placeOverBar:self rect:r magnify:1 + kLensMagnify * _mHold strength:_mHold];
-    [self cutLens:_barLens.hidden ? CGRectNull : r];
+    // 2.1.59 (owner: «после перехода на вкладку со стеклянным таббаром её иконка на чуть-чуть пропадает»): while the lens is
+    // still the size of the resting drop (the start and the end of a switch) the bar's own icons are not cut out — the
+    // lens's copy of a just-changed icon could lag a frame behind, and the tab showed nothing.
+    [self cutLens:_barLens.hidden || _mHold < 0.25 ? CGRectNull : r];
     [CATransaction commit];
 }
 // The tabs (and the resting drop) under the lens are cut out of the bar: the lens shows its own copy, larger.
