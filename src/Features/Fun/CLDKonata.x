@@ -78,7 +78,8 @@ static CGFloat CLDKonataWaveY(CGFloat x, CGFloat lambda, CGFloat A) {
     // 0.76 (owner: «верни, чтобы волны были просто волны, всегда на одном уровне, только волна на
     // несколько пикселей больше/меньше»): one plain sine at a fixed level; each crest only ±1.5 pt.
     // 2.1.54 (owner: «волны для конат — менее частые взлёты, всё плавно, как на фото»): the crests barely differ (±0.4 pt)
-    CGFloat amp = A + 0.4 * sin(2 * M_PI * x / L) * (A > 0 ? 1 : 0);
+    CGFloat amp = A;   // 2.1.58: every crest the same, as on the owner's video 2
+    (void)L;
     return amp * sin(x / lambda * 2 * M_PI);
 }
 
@@ -450,7 +451,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     CAShapeLayer *w = [CAShapeLayer layer];
     w.name = @"cld.wave";
     w.fillColor = UIColor.clearColor.CGColor;
-    w.lineWidth = 3.0;
+    w.lineWidth = 2.0;   // 2.1.58 (owner, video 2): a thin line
     w.lineCap = kCALineCapRound;
     w.lineJoin = kCALineJoinRound;
     w.lineCap = kCALineCapRound;
@@ -498,7 +499,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     // slowly breathing taller and flatter — livelier, same cost (one path, two animations).
     // 2.1.52 (owner: «волна для конат должна быть прям 1 в 1 как на фото 2, такая толстая»): the photo's line, measured on
     // it: a crest every ~36 pt, ~3.5 pt high, ~3 pt thick, round ends
-    const CGFloat lambda = 64, A = 4, L = lambda * 4, H = A * 1.6;   // 2.1.54: a crest every 64 pt, smooth
+    const CGFloat lambda = 110, A = 3.5, L = lambda * 4, H = A * 1.6;   // 2.1.58 (owner, video 2): long, low, thin and even
     UIBezierPath *p = [UIBezierPath bezierPath];
     [p moveToPoint:CGPointMake(0, H)];
     for (CGFloat x = 0; x <= width + L; x += 2) [p addLineToPoint:CGPointMake(x, H + CLDKonataWaveY(x, lambda, A))];
@@ -710,7 +711,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
                 if (now >= k.wakeAt) {
                     // 0.69 (owner: «чтобы конаты иногда высоко подпрыгивали и сальто крутили быстренько»):
                     // about one hop in ten is a high one with a full flip that lands right side up.
-                    if (arc4random_uniform(100) < 10) {
+                    if (arc4random_uniform(100) < 18) {   // 2.1.58 (owner: «иногда прыгают выше и делают сальто»): about one in six
                         CGFloat hh = MIN(k.hopMax * CLDRand(2.4, 3.2), MAX(k.hopMax, G - k.side - 40));
                         [self hop:k height:hh run:CLDRand(k.runMin, k.runMax) * 0.6];
                         CGFloat gg = 2200 * k.speed, T = 2 * sqrt(2 * gg * hh) / gg;
@@ -753,7 +754,8 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
                         k.vy = 0; k.vx = 0;
                         k.state = CLDKIdle;
                         // Bouncy runs: often a quick next hop, sometimes a rest.
-                        CGFloat wait = arc4random_uniform(10) < 6 ? CLDRand(0.06, 0.22) : CLDRand(0.6, 2.2);
+                        // 2.1.58 (owner: «чтобы конаты почаще прыгали»): mostly straight on, a short rest now and then
+                        CGFloat wait = arc4random_uniform(10) < 8 ? CLDRand(0.05, 0.15) : CLDRand(0.4, 1.2);
                         k.wakeAt = now + wait / k.speed;
                     }
                 }
@@ -804,6 +806,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft] impactOccurred];
     if ((NSInteger)arc4random_uniform(100) < CLDKonataPhraseChance()) [self bubbleOver:k];
     [self heartsOver:k];
+    [self blush:k];
     UIImage *alt = CLDKonataTapImage();
     if (alt) {
         k.image = alt;
@@ -812,6 +815,44 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.38 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ wk.image = CLDKonataImage(); });
     }
     if (k.state == CLDKIdle) [self hop:k height:20 run:0];
+}
+
+// 2.1.58 (owner: «при нажатии у них на время румянец чуть появляется»): two soft pink ovals on the cheeks, for 1.5 s
+- (void)blush:(CLDKonataView *)k {
+    static const void *kBlushKey = &kBlushKey;
+    CALayer *b = objc_getAssociatedObject(k, kBlushKey);
+    CGFloat s = k.bounds.size.width;
+    if (!b) {
+        b = [CALayer layer];
+        b.name = @"cld.blush";
+        for (int i = 0; i < 2; i++) {
+            CAGradientLayer *c = [CAGradientLayer layer];
+            c.type = kCAGradientLayerRadial;
+            c.colors = @[(id)[UIColor colorWithRed:1 green:0.42 blue:0.55 alpha:0.75].CGColor, (id)[UIColor colorWithRed:1 green:0.42 blue:0.55 alpha:0].CGColor];
+            c.startPoint = CGPointMake(0.5, 0.5);
+            c.endPoint = CGPointMake(1, 1);
+            [b addSublayer:c];
+        }
+        b.opacity = 0;
+        [k.layer addSublayer:b];
+        objc_setAssociatedObject(k, kBlushKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    b.frame = k.bounds;
+    CGFloat w = s * 0.24, h = s * 0.14;
+    CGPoint cs[2] = { CGPointMake(s * 0.28, s * 0.62), CGPointMake(s * 0.72, s * 0.62) };
+    for (int i = 0; i < 2 && i < (int)b.sublayers.count; i++) {
+        CALayer *c = b.sublayers[(NSUInteger)i];
+        c.bounds = CGRectMake(0, 0, w, h);
+        c.position = cs[i];
+    }
+    [CATransaction commit];
+    CAKeyframeAnimation *a = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    a.values = @[@0, @1, @1, @0];
+    a.keyTimes = @[@0, @0.12, @0.7, @1];
+    a.duration = 1.5;
+    [b addAnimation:a forKey:@"cld.blush"];
 }
 
 - (void)pan:(UIPanGestureRecognizer *)g {
@@ -1464,7 +1505,7 @@ static const CGFloat kRealH = 300;   // the preview shows the bottom 300 pt of t
     _bar.layer.cornerRadius = 27 * s;
     CGFloat ground = (barTop + 20 + _offset) * s;
     UIBezierPath *p = [UIBezierPath bezierPath];
-    CGFloat A = 4, lambda = 64;   // the menu preview, as the real wave
+    CGFloat A = 3.5, lambda = 110;   // the menu preview, as the real wave
     [p moveToPoint:CGPointMake(0, ground)];
     for (CGFloat x = 0; x <= w; x += 2) [p addLineToPoint:CGPointMake(x, ground + CLDKonataWaveY(x, lambda, A))];
     CLDKonataPaintWave(_wave, 0.6);

@@ -303,6 +303,26 @@ void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *ms
     });
 }
 
+// 2.1.59 (owner: «в админ-меню могу создавать промокоды»): an admin call with the admin token (the one PUT /badges.json
+// takes), the answer as JSON — for the promo codes' screen (CLDPromoAdmin.m).
+void CLDSocialAdmin(NSString *method, NSString *path, NSDictionary *body, void (^done)(NSInteger code, id json)) {
+    NSString *base = CLDSocialBase();
+    NSString *admin = [CLDSettings.shared objectForKey:@"badges.ghToken"];
+    if (!base || ![admin isKindOfClass:NSString.class] || ![admin length]) { if (done) done(0, @{@"error": @"no admin token"}); return; }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[base stringByAppendingString:path]]];
+    req.HTTPMethod = method;
+    req.timeoutInterval = 20;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [req setValue:[@"Bearer " stringByAppendingString:admin] forHTTPHeaderField:@"Authorization"];
+    if (body) req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, __unused NSError *e) {
+        NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+        id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        CLDLog(@"social: admin %@ %@ → %ld", method, path, (long)code);
+        dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(code, j); });
+    }] resume];
+}
+
 // Admin: recommend `uid` (reason may be empty) or take it back.
 // 2.1.17 (owner: «помимо «рекомендовано» добавь «не рекомендовано», тоже через админку, противоположность»): the same
 // record with kind «bad» — an account is recommended or not recommended, never both.

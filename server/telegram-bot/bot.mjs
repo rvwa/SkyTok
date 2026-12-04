@@ -767,6 +767,7 @@ async function badgesApi(method, pathname, body) {
 const PROMO_KIND = { "обычный": "promocoder", "секретный": "promocoder_secret", "без": null };
 const dateRu = (t) => new Date(t * 1000).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 function promoBadgesText(p) {
+  if (p.fake) return p.fake.kind === "screamer" ? "фейк: скример" : `фейк: текст «${String(p.fake.text || "").slice(0, 60)}»`;
   const list = [...p.badges, ...(p.promoBadge ? [p.promoBadge] : [])].map((b) => TITLES[b] || b);
   return list.join(", ") || "нет";
 }
@@ -1219,7 +1220,7 @@ async function pollPromo() {
     if (first) continue;
     for (const r of rs.slice(seen)) {
       const left = p.uses ? `осталось ${Math.max(0, p.uses - rs.indexOf(r) - 1)} из ${p.uses}` : "без лимита";
-      const gave = r.gave?.length ? r.gave.map((b) => TITLES[b] || b).join(", ") : "ничего нового (значки уже были)";
+      const gave = p.fake ? promoBadgesText(p) : r.gave?.length ? r.gave.map((b) => TITLES[b] || b).join(", ") : "ничего нового (значки уже были)";
       await send(OWNER_ID, `🎟 Промокод <code>${code}</code> активировал ${r.name ? "@" + esc(r.name) : "аккаунт"} (uid <code>${r.uid}</code>)\n` +
         `Выдано: ${esc(gave)}\nАктиваций: ${left}`).catch((err) => console.error("promo notify:", err.message));
     }

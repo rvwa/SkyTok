@@ -55,6 +55,62 @@ static NSString *CLDPromoError(NSInteger status, NSString *err) {
     return CLDL(@"Не получилось активировать код. Попробуй позже.");
 }
 
+// 2.1.59 (owner: «фейк-промокоды: либо на весь экран скример конаты, очень громкий, либо любой текст и картинка на весь
+// экран»): the server answers such a code with {fake:{kind, text?, img?}} and grants nothing.
+void CLDScreamerShowNow(void);   // CLDPranks.x
+static void CLDPromoFake(NSDictionary *fake) {
+    NSString *kind = [fake[@"kind"] isKindOfClass:NSString.class] ? fake[@"kind"] : @"";
+    if ([kind isEqualToString:@"screamer"]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDScreamerShowNow(); });
+        return;
+    }
+    if (![kind isEqualToString:@"text"]) return;
+    UIWindow *key = nil;
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes)
+        if ([sc isKindOfClass:UIWindowScene.class]) for (UIWindow *w in ((UIWindowScene *)sc).windows) if (w.isKeyWindow) key = w;
+    if (!key) return;
+    UIView *v = [[UIView alloc] initWithFrame:key.bounds];
+    v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    v.backgroundColor = UIColor.blackColor;
+    v.alpha = 0;
+    UIImageView *iv = [[UIImageView alloc] initWithFrame:v.bounds];
+    iv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    iv.contentMode = UIViewContentModeScaleAspectFill;
+    iv.clipsToBounds = YES;
+    iv.alpha = 0.55;
+    [v addSubview:iv];
+    UILabel *l = [UILabel new];
+    l.text = [fake[@"text"] isKindOfClass:NSString.class] ? fake[@"text"] : @"";
+    l.textColor = UIColor.whiteColor;
+    l.font = [UIFont systemFontOfSize:34 weight:UIFontWeightHeavy];
+    l.numberOfLines = 0;
+    l.textAlignment = NSTextAlignmentCenter;
+    l.adjustsFontSizeToFitWidth = YES;
+    l.minimumScaleFactor = 0.4;
+    l.layer.shadowColor = UIColor.blackColor.CGColor;
+    l.layer.shadowOpacity = 0.8;
+    l.layer.shadowRadius = 6;
+    l.frame = CGRectInset(v.bounds, 24, 120);
+    l.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [v addSubview:l];
+    [v addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:v action:@selector(removeFromSuperview)]];
+    [key addSubview:v];
+    [UIView animateWithDuration:0.25 animations:^{ v.alpha = 1; }];
+    [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeWarning];
+    NSString *img = [fake[@"img"] isKindOfClass:NSString.class] ? fake[@"img"] : nil;
+    if ([img hasPrefix:@"https://"]) {
+        __weak UIImageView *wiv = iv;
+        [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:img] completionHandler:^(NSData *d, __unused NSURLResponse *r, __unused NSError *e) {
+            UIImage *im = d.length < 15 * 1024 * 1024 ? [UIImage imageWithData:d] : nil;
+            if (im) dispatch_async(dispatch_get_main_queue(), ^{ wiv.image = im; });
+        }] resume];
+    }
+    __weak UIView *wv = v;   // gone by itself after 8 s, or on a tap
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [UIView animateWithDuration:0.3 animations:^{ wv.alpha = 0; } completion:^(__unused BOOL f) { [wv removeFromSuperview]; }];
+    });
+}
+
 static void CLDPromoRedeem(NSString *code, void (^done)(NSArray<NSString *> *badges, NSString *error)) {
     NSString *uid = [CLDRegistry.shared currentUID], *base = CLDSocialServerBase(), *token = CLDVerifyToken(uid);
     if (!uid.length) { done(nil, CLDL(@"Сначала войди в аккаунт TikTok.")); return; }
@@ -73,7 +129,9 @@ static void CLDPromoRedeem(NSString *code, void (^done)(NSArray<NSString *> *bad
         NSString *err = [jd[@"error"] isKindOfClass:NSString.class] ? jd[@"error"] : nil;
         CLDLog(@"promo: redeem → %ld %@", (long)status, err ?: @"");
         NSArray *badges = status == 200 && [jd[@"badges"] isKindOfClass:NSArray.class] ? jd[@"badges"] : nil;
+        NSDictionary *fake = status == 200 && [jd[@"fake"] isKindOfClass:NSDictionary.class] ? jd[@"fake"] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (fake) { done(@[], nil); CLDPromoFake(fake); return; }   // 2.1.59: a joke code
             if (status == 200) done(badges ?: @[], nil);
             else done(nil, CLDPromoError(status, err));
         });

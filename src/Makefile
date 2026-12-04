@@ -13,7 +13,7 @@ SkyTok_FILES = Tweak.x \
                   Features/Debug/CLDFollowLog.x \
                   Features/Fun/CLDParticles.x \
                   Core/CLDFiles.m \
-                  UI/CLDAdminViewController.m \
+                  UI/CLDAdminViewController.m UI/CLDPromoAdmin.m \
                   UI/Components/CLDTileGrid.m \
                   Features/Video/CLDExactDates.x \
                   Features/Video/CLDAdaptiveUI.x \

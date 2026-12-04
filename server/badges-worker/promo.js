@@ -4,7 +4,9 @@
 //                               until:epoch|null, note} → {code}
 //   GET  /promo.json            admins: {code: {badges, promoBadge, uses, used, until, created, by, note, revoked, redeemers:[{uid,name,at,gave}]}}
 //   POST /promo/<code>/revoke   admins: {takeBack:bool} → the code stops working; takeBack also removes what it granted
-//   POST /promo/redeem          the mod: x-skytok-verify + {uid, code} → {ok, badges}
+//   POST /promo/redeem          the mod: x-skytok-verify + {uid, code} → {ok, badges} (a fake code: {ok, fake})
+//   2.1.59 (owner 04.12): a fake code, {fake: {kind: "screamer"} | {kind: "text", text ≤300, img?: https}} with no badges,
+//   grants nothing; it counts as used and the mod shows the screamer / the text.
 //                               401 need_verify · 404 not_found · 410 expired|revoked · 409 used_up|already · 429 slow_down
 //   GET  /grantlog.json         admins: {uid: {bid: {src:"promo:<code>"|"bot:@admin"|"panel", at}}}
 //   PUT  /grantlog/<uid>        admins: {bid, src} records a grant; {bid, src:null} forgets it
@@ -55,10 +57,28 @@ async function create(request, env) {
   try { b = await request.json(); } catch { return json({ error: "bad json" }, 400); }
   if (!b || typeof b !== "object") return json({ error: "bad json" }, 400);
   const badges = Array.isArray(b.badges) ? [...new Set(b.badges.map(String))] : [];
+  let fake = null;
+  if (b.fake != null) {
+    const f = b.fake;
+    if (!f || typeof f !== "object" || !["screamer", "text"].includes(f.kind)) return json({ error: "bad fake" }, 400);
+    if (badges.length || (b.promoBadge != null && b.promoBadge !== "")) return json({ error: "fake with badges" }, 400);
+    fake = { kind: f.kind };
+    if (f.kind === "text") {
+      const text = String(f.text || "").trim();
+      if (!text || text.length > 300 || /[\p{Cc}\p{Cf}]/u.test(text.replace(/\n/g, ""))) return json({ error: "bad fake text" }, 400);
+      fake.text = text;
+      if (f.img != null && f.img !== "") {
+        let u;
+        try { u = new URL(String(f.img)); } catch { return json({ error: "bad fake img" }, 400); }
+        if (u.protocol !== "https:" || u.username || u.password || u.href.length > 500) return json({ error: "bad fake img" }, 400);
+        fake.img = u.href;
+      }
+    }
+  }
   const promoBadge = b.promoBadge == null || b.promoBadge === "" ? null : String(b.promoBadge);
   if (badges.length > 20 || badges.some((x) => !BID_RE.test(x) || x === "owner")) return json({ error: "bad badges" }, 400);
   if (promoBadge !== null && !PROMO_BADGES.includes(promoBadge)) return json({ error: "bad promoBadge" }, 400);
-  if (!badges.length && !promoBadge) return json({ error: "no badges" }, 400);
+  if (!badges.length && !promoBadge && !fake) return json({ error: "no badges" }, 400);
   const uses = Number(b.uses ?? 1);
   if (!Number.isInteger(uses) || uses < 0 || uses > 1_000_000) return json({ error: "bad uses" }, 400);
   const until = b.until == null || b.until === "" ? null : Number(b.until);
@@ -67,7 +87,7 @@ async function create(request, env) {
   if (Object.keys(promo).length >= MAX_CODES) return json({ error: "too many codes" }, 507);
   const code = newCode(promo);
   promo[code] = { badges, promoBadge, uses, used: 0, until, created: now(), by: String(b.by || "").slice(0, 40),
-    note: String(b.note || "").slice(0, 200), revoked: false, redeemers: [] };
+    note: String(b.note || "").slice(0, 200), revoked: false, redeemers: [], ...(fake ? { fake } : {}) };
   await env.BADGES.put("promo", JSON.stringify(promo));
   return json({ code });
 }
@@ -134,6 +154,14 @@ async function redeem(request, env) {
   if ((p.redeemers || []).some((r) => r.uid === uid)) return json({ error: "already" }, 409);
   if (p.uses > 0 && p.used >= p.uses) return json({ error: "used_up" }, 409);
 
+  if (p.fake) {   // grants nothing, only counts
+    const badgesDoc = await readDoc(env, "badges");
+    const name = String(badgesDoc[uid]?.name || b.name || "").toLowerCase().replace(/[^a-z0-9._]/g, "").slice(0, 40);
+    p.used = (p.used || 0) + 1;
+    (p.redeemers ||= []).push({ uid, name, at: now(), gave: [] });
+    await env.BADGES.put("promo", JSON.stringify(promo));
+    return json({ ok: true, fake: p.fake });
+  }
   const doc = await readDoc(env, "badges");
   const log = await readDoc(env, "grantlog");
   const owner = String(doc._owner || "");

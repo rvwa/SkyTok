@@ -487,7 +487,15 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
     UIBarButtonItem *sel = [[UIBarButtonItem alloc] initWithTitle:self.editing ? CLDL(@"Готово") : CLDL(@"Выбрать")
                                                             style:self.editing ? UIBarButtonItemStyleDone : UIBarButtonItemStylePlain
                                                            target:self action:@selector(toggleSelect)];
-    self.navigationItem.rightBarButtonItems = @[sel, sort];
+    // 2.1.59 (owner: «в админ-меню могу создавать промокоды»): the owner's codes
+    UIBarButtonItem *promo = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ticket"] style:UIBarButtonItemStylePlain
+                                                             target:self action:@selector(openPromos)];
+    promo.accessibilityLabel = CLDL(@"Промокоды");
+    self.navigationItem.rightBarButtonItems = CLDRegistry.shared.canCreateCustom ? @[sel, sort, promo] : @[sel, sort];
+}
+- (void)openPromos {
+    UIViewController *CLDPromoAdminController(void);
+    [self.navigationController pushViewController:CLDPromoAdminController() animated:YES];
 }
 
 - (void)toggleSelect {
