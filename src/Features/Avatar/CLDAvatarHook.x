@@ -190,14 +190,28 @@ static void CLDSetMask(UIView *v, BOOL on) {
 // For a wrapper that also holds other things (the profile "+" story button, a live
 // badge): only switch its round clip off instead of masking it, so those stay whole.
 static const void *kClipKey = &kClipKey;   // the wrapper's masksToBounds before we turned it off
+// 2.1.66 (owner's photo: a dark square behind a shaped avatar on a profile): such a wrapper often has a fill of its own
+// (TikTok's placeholder behind the picture) that its round clip used to cut to a circle; with the clip off it showed as a
+// square. While the clip is off the fill is off too (given back with the clip).
+static const void *kClipFillKey = &kClipFillKey;
 static void CLDSetUnclip(UIView *v, BOOL on) {
     NSNumber *was = objc_getAssociatedObject(v, kClipKey);
     if (on) {
         if (!was) objc_setAssociatedObject(v, kClipKey, @(v.layer.masksToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         v.layer.masksToBounds = NO;
+        BOOL squareish = v.bounds.size.width >= 16 && fabs(v.bounds.size.width - v.bounds.size.height) <= 4;
+        if (squareish && v.layer.cornerRadius >= v.bounds.size.width * 0.3 && !objc_getAssociatedObject(v, kClipFillKey)) {
+            CGColorRef bg = v.layer.backgroundColor;
+            if (bg && CGColorGetAlpha(bg) > 0.02) {
+                objc_setAssociatedObject(v, kClipFillKey, (__bridge id)bg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                v.layer.backgroundColor = NULL;
+            }
+        }
     } else if (was) {
         v.layer.masksToBounds = was.boolValue;
         objc_setAssociatedObject(v, kClipKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        id fill = objc_getAssociatedObject(v, kClipFillKey);
+        if (fill) { v.layer.backgroundColor = (__bridge CGColorRef)fill; objc_setAssociatedObject(v, kClipFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     }
 }
 
@@ -1421,6 +1435,17 @@ static void CLDAngelFollow(UIView *pic) {
         [g removeFromSuperlayer];
         [host.layer insertSublayer:g below:below];
         [g setValue:[NSValue valueWithNonretainedObject:block] forKey:@"cldBlock"];
+    }
+    // 2.1.66 (owner's photo: a dark square over the glow, round the shaped avatar): the glow lies under the avatar's block;
+    // a box in that block painted with a fill of its own (TikTok's dark placeholder), square and not much bigger than the
+    // picture, covered the glow as a square. Such fills are taken off (kept, and given back when the glow goes).
+    for (UIView *v = pic.superview; v && v != host; v = v.superview) {
+        CGSize vs = v.bounds.size;
+        if (vs.width > D * 1.7 || vs.height > D * 1.7 || objc_getAssociatedObject(v, kMaskKey)) continue;
+        CGColorRef bg = v.layer.backgroundColor;
+        if (!bg || CGColorGetAlpha(bg) < 0.3 || objc_getAssociatedObject(v, kClipFillKey)) continue;
+        objc_setAssociatedObject(v, kClipFillKey, (__bridge id)bg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        v.layer.backgroundColor = NULL;
     }
     if (fabs(g.position.x - c.x) > 0.1 || fabs(g.position.y - c.y) > 0.1) { g.position = c; gAngelMoved = YES; }
     if (fabs(g.opacity - alpha) > 0.01) { g.opacity = alpha; gAngelMoved = YES; }

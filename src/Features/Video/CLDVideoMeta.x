@@ -165,31 +165,15 @@ static UILabel *CLDOurLabel(id element, UIView *button) {
 // does not fit beside the date fades out over its last 24 pt instead of being cut with «…». The fade is a gradient mask
 // on the name's own label, laid out again whenever the name or its room changes; a name that fits has none.
 static const void *kFadeKey = &kFadeKey;   // on the name label: our mask layer
+// 2.1.66 (owner: «обрезку ников для вмещения даты и региона сделай, чтобы на конце было «...» просто»): no fade any more —
+// a name that does not fit beside the date ends in «…», as TikTok's own; an old fade mask is taken off.
 static void CLDNameFade(UIView *button) {
     UILabel *l = [button isKindOfClass:UIButton.class] ? ((UIButton *)button).titleLabel : nil;
     if (!l) return;
     CAGradientLayer *m = objc_getAssociatedObject(l, kFadeKey);
-    CGFloat have = l.bounds.size.width;
-    CGFloat need = [l sizeThatFits:CGSizeMake(CGFLOAT_MAX, l.bounds.size.height)].width;
-    if (!CLDMetaOn() || have < 30 || need <= have + 0.5) {
-        if (m) { if (l.layer.mask == m) l.layer.mask = nil; objc_setAssociatedObject(l, kFadeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-        if (l.lineBreakMode != NSLineBreakByTruncatingTail) l.lineBreakMode = NSLineBreakByTruncatingTail;
-        return;
-    }
-    if (!m) {
-        m = [CAGradientLayer layer];
-        m.startPoint = CGPointMake(0, 0.5);
-        m.endPoint = CGPointMake(1, 0.5);
-        m.colors = @[(id)UIColor.blackColor.CGColor, (id)UIColor.blackColor.CGColor, (id)UIColor.clearColor.CGColor];
-        objc_setAssociatedObject(l, kFadeKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (l.lineBreakMode != NSLineBreakByClipping) l.lineBreakMode = NSLineBreakByClipping;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    m.frame = l.bounds;
-    m.locations = @[@0, @(MAX(0, (have - 24) / have)), @1];
-    if (l.layer.mask != m) l.layer.mask = m;
-    [CATransaction commit];
+    if (m) { if (l.layer.mask == m) l.layer.mask = nil; objc_setAssociatedObject(l, kFadeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    if (l.lineBreakMode != NSLineBreakByTruncatingTail) l.lineBreakMode = NSLineBreakByTruncatingTail;
+    if ([button isKindOfClass:UIButton.class] && l.numberOfLines != 1) l.numberOfLines = 1;
 }
 
 static void CLDApplyMeta(id element) {

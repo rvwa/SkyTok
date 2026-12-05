@@ -2412,6 +2412,32 @@ static NSString *CLDConfiguredText(NSString *raw) {
     } @catch (NSException *e) { if (why) *why = e.reason ?: e.name; }
     return NO;
 }
+// 2.1.66 (owner: «автопрокачка должна искать у кого какие квесты на сегодня и выполнять их со своей стороны»): the streak
+// pet of each conversation (+[AWEStreakPetService getStreakPetModelWithConversationID:scene:] → AWEStreakPetBusinessModel)
+// lists today's tasks (description, reward, completed). The ones the mod can do from this side — a message, a sticker —
+// are done if not completed yet; the others (a video, a photo, a voice note) are written to the journal. With no pet
+// known, a text and a sticker go as before. (The reference keeps streaks alive only; it has no pet tasks.)
+static id CLDPetModelFor(NSString *cid) {
+    Class svc = NSClassFromString(@"AWEStreakPetService");
+    SEL sel = NSSelectorFromString(@"getStreakPetModelWithConversationID:scene:");
+    if (!svc || ![svc respondsToSelector:sel] || !cid.length) return nil;
+    for (long long scene = 0; scene <= 2; scene++) {
+        id m = nil;
+        @try { m = ((id (*)(id, SEL, id, long long))objc_msgSend)(svc, sel, cid, scene); } @catch (__unused NSException *e) {}
+        if (m) return m;
+    }
+    return nil;
+}
+typedef NS_ENUM(NSInteger, CLDPetTaskKind) { CLDPetTaskOther = 0, CLDPetTaskText, CLDPetTaskSticker };
+static CLDPetTaskKind CLDPetTaskKindOf(NSString *d) {
+    NSString *t = d.lowercaseString ?: @"";
+    if ([t containsString:@"стикер"] || [t containsString:@"sticker"]) return CLDPetTaskSticker;
+    for (NSString *w in @[@"видео", @"video", @"фото", @"photo", @"голос", @"voice", @"звон", @"call", @"snap", @"истори", @"story"])
+        if ([t containsString:w]) return CLDPetTaskOther;
+    for (NSString *w in @[@"сообщ", @"message", @"напиш", @"text", @"chat", @"чат", @"ответ", @"reply", @"say"])
+        if ([t containsString:w]) return CLDPetTaskText;
+    return CLDPetTaskOther;
+}
 - (void)levelUpPass:(NSArray<CLDStreakContactEntry *> *)entries {
     NSDateFormatter *f = [NSDateFormatter new];
     f.dateFormat = @"yyyy-MM-dd";
@@ -2434,21 +2460,52 @@ static NSString *CLDConfiguredText(NSString *raw) {
             CLDStreak *s = ws;
             if (!s || ![CLDSettings.shared boolForKey:@"streak.levelUp"]) return;
             if ([[s->_db stringForKey:[@"streak.lvl." stringByAppendingString:e.conversationID]] isEqualToString:today]) return;
-            NSString *text = s.customText.length ? s.customText : @"🔥";
-            NSString *why = nil;
-            BOOL okText = [s sendBuilt:[s plainTextMessage:text] toEntry:e why:&why];
-            [s journal:@"Автопрокачка → %@: текст %@%@", e.nickname ?: e.uid, okText ? @"отправлен" : @"не ушёл", why ? [@" — " stringByAppendingString:why] : @""];
             [s->_db setObject:today forKey:[@"streak.lvl." stringByAppendingString:e.conversationID]];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                CLDStreak *t = ws;
-                if (!t) return;
-                NSString *err = nil;
-                id sticker = [t buildStickerMessageWithError:&err];
-                if (!sticker) { [t journal:@"Автопрокачка → %@: стикер пропущен (%@)", e.nickname ?: e.uid, err ?: @"нет стикера"]; return; }
-                NSString *w2 = nil;
-                BOOL okSticker = [t sendBuilt:sticker toEntry:e why:&w2];
-                [t journal:@"Автопрокачка → %@: стикер %@%@", e.nickname ?: e.uid, okSticker ? @"отправлен" : @"не ушёл", w2 ? [@" — " stringByAppendingString:w2] : @""];
-            });
+            NSString *who = e.nickname ?: e.uid;
+            // today's tasks of this conversation's pet
+            BOOL wantText = NO, wantSticker = NO, knewTasks = NO;
+            id pet = CLDPetModelFor(e.conversationID);
+            id tasks = nil;
+            @try { tasks = [pet respondsToSelector:@selector(tasks)] ? [pet valueForKey:@"tasks"] : nil; } @catch (__unused NSException *x) {}
+            NSArray *list = [tasks isKindOfClass:NSArray.class] ? tasks : [tasks isKindOfClass:NSDictionary.class] ? [(NSDictionary *)tasks allValues] : nil;
+            NSMutableArray<NSString *> *skipped = [NSMutableArray array];
+            for (id t in list) {
+                NSString *d = nil; BOOL done = NO;
+                @try {
+                    id dv = [t isKindOfClass:NSDictionary.class] ? (t[@"description"] ?: t[@"description_p"]) : ([t respondsToSelector:NSSelectorFromString(@"description_p")] ? [t valueForKey:@"description_p"] : nil);
+                    id cv = [t isKindOfClass:NSDictionary.class] ? t[@"completed"] : ([t respondsToSelector:NSSelectorFromString(@"completed")] ? [t valueForKey:@"completed"] : nil);
+                    d = [dv isKindOfClass:NSString.class] ? dv : nil;
+                    done = [cv respondsToSelector:@selector(boolValue)] && [cv boolValue];
+                } @catch (__unused NSException *x) {}
+                if (!d.length) continue;
+                knewTasks = YES;
+                if (done) continue;
+                CLDPetTaskKind k = CLDPetTaskKindOf(d);
+                if (k == CLDPetTaskText) wantText = YES;
+                else if (k == CLDPetTaskSticker) wantSticker = YES;
+                else [skipped addObject:d];
+            }
+            if (!knewTasks) { wantText = YES; wantSticker = YES; }
+            [s journal:@"Автопрокачка → %@: %@%@%@", who, knewTasks ? @"задания питомца найдены" : @"заданий не видно, текст и стикер",
+             skipped.count ? @"; не по силам моду: " : @"", skipped.count ? [skipped componentsJoinedByString:@", "] : @""];
+            if (!wantText && !wantSticker) return;
+            if (wantText) {
+                NSString *why = nil;
+                BOOL ok = [s sendBuilt:[s plainTextMessage:s.customText.length ? s.customText : @"🔥"] toEntry:e why:&why];
+                [s journal:@"Автопрокачка → %@: сообщение %@%@", who, ok ? @"отправлено" : @"не ушло", why ? [@" — " stringByAppendingString:why] : @""];
+            }
+            if (wantSticker) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((wantText ? 3.5 : 0.1) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    CLDStreak *t = ws;
+                    if (!t) return;
+                    NSString *err = nil;
+                    id sticker = [t buildStickerMessageWithError:&err];
+                    if (!sticker) { [t journal:@"Автопрокачка → %@: стикер пропущен (%@)", who, err ?: @"нет стикера"]; return; }
+                    NSString *w2 = nil;
+                    BOOL ok2 = [t sendBuilt:sticker toEntry:e why:&w2];
+                    [t journal:@"Автопрокачка → %@: стикер %@%@", who, ok2 ? @"отправлен" : @"не ушёл", w2 ? [@" — " stringByAppendingString:w2] : @""];
+                });
+            }
         });
     }
 }
