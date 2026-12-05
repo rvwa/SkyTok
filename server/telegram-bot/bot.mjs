@@ -29,6 +29,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import dns from "node:dns";
+import zlib from "node:zlib";
 
 // The VPS's IPv6 route to api.telegram.org / tiktok.com drops now and then («fetch failed» in the log): IPv4 first.
 dns.setDefaultResultOrder("ipv4first");
@@ -1321,11 +1322,13 @@ async function pollPromo() {
     if (rs.length === seen) continue;
     promoSeen[code] = rs.length; changed = true;
     if (first) continue;
+    // 2.1.62 (owner 05.12: «уведомления о промокодах короче»): one line — who, the code's last 4, what it gave;
+    // several within 10 minutes merge into one message (news()).
     for (const r of rs.slice(seen)) {
-      const left = p.uses ? `осталось ${Math.max(0, p.uses - rs.indexOf(r) - 1)} из ${p.uses}` : "без лимита";
-      const gave = p.fake ? promoBadgesText(p) : r.gave?.length ? r.gave.map((b) => TITLES[b] || b).join(", ") : "ничего нового (значки уже были)";
-      await send(OWNER_ID, `🎟 Промокод <code>${code}</code> активировал ${r.name ? "@" + esc(r.name) : "аккаунт"} (uid <code>${r.uid}</code>)\n` +
-        `Выдано: ${esc(gave)}\nАктиваций: ${left}`).catch((err) => console.error("promo notify:", err.message));
+      const title = (b) => b.startsWith("frame:") ? ((FRAMES.find(([id]) => id === b.slice(6)) || [0, b.slice(6)])[1]) : (TITLES[b] || b);
+      const gave = p.fake ? (p.fake.kind === "screamer" ? "фейк-скример" : "фейк-текст")
+        : r.gave?.length ? r.gave.map(title).join(", ") : "уже всё было";
+      news("promo", `🎟 ${r.name ? "@" + r.name : r.uid} — ${code.slice(-4)} → ${gave}`);
     }
   }
   if (changed) save("promo-seen.json", promoSeen);
@@ -1390,6 +1393,38 @@ function pollEvents() {
       if (e && e.key && e.text) news(e.key, e.text, photo);
     } catch {}
   }
+}
+
+// 2.1.62 (owner 05.12: «убери сообщение на каждый отчёт, максимум сводка раз в сутки»): one message a day (after 09:00
+// Moscow) about yesterday's reports in logs-in: how many of each kind, the top three screens and versions.
+let reportsDay = load("reports-day.json", { done: "" });
+function pollReportsDigest() {
+  const now = new Date(Date.now() + 3 * 3600_000);   // Moscow time
+  if (now.getUTCHours() < 9) return;
+  const yesterday = new Date(now.getTime() - 86400_000).toISOString().slice(0, 10);
+  if (reportsDay.done === yesterday) return;
+  reportsDay = { done: yesterday };
+  save("reports-day.json", reportsDay);
+  const dir = path.join(process.env.SKYTOK_DATA || "/var/lib/skytok", "logs-in", yesterday);
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".json.gz")); } catch { return; }
+  if (!names.length) return;
+  const kinds = {}, screens = {}, vers = {};
+  const KIND = { crash: "вылетов", hang: "зависаний", lag: "подтормаживаний", memory: "нехваток памяти", feature: "сбоев функций", ui: "сбоев интерфейса" };
+  for (const n of names) {
+    try {
+      const j = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(dir, n)), { maxOutputLength: 1 << 20 }).toString("utf8"));
+      kinds[j.kind] = (kinds[j.kind] || 0) + 1;
+      if (j.screen) screens[j.screen] = (screens[j.screen] || 0) + 1;
+      if (j.ver) vers[j.ver] = (vers[j.ver] || 0) + 1;
+    } catch {}
+  }
+  const top = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k} (${v})`).join(", ");
+  const lines = [`Отчёты за ${yesterday.split("-").reverse().join(".")}: ${names.length}.`,
+    Object.entries(kinds).map(([k, v]) => `${KIND[k] || k}: ${v}`).join(", ")];
+  if (Object.keys(screens).length) lines.push(`Экраны: ${top(screens)}.`);
+  if (Object.keys(vers).length) lines.push(`Версии: ${top(vers)}.`);
+  news(`reports:${yesterday}`, lines.join("\n"));
 }
 
 let downSince = 0, downTold = false;
@@ -1507,6 +1542,7 @@ async function main() {
   setInterval(() => pollPromo().catch((err) => console.error("promo poll:", err.message)), 30e3);
   setInterval(() => { try { pollEvents(); } catch (err) { console.error("events:", err.message); } }, 15e3);
   setInterval(() => pollHealth().catch((err) => console.error("health:", err.message)), 60e3);
+  setInterval(() => { try { pollReportsDigest(); } catch (err) { console.error("reports digest:", err.message); } }, 10 * 60e3);
   setInterval(() => pollReleases().catch((err) => console.error("news releases:", err.message)), 60e3);
   setInterval(() => pollBadges().catch((err) => console.error("news badges:", err.message)), 60e3);
   pollEvents();

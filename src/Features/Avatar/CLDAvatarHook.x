@@ -1699,6 +1699,14 @@ static void CLDEarsFollow(UIView *pic) {
     [CATransaction setDisableActions:YES];
     if (!pic.window) { e.opacity = 0; [CATransaction commit]; return; }
     UIView *block = nil, *host = CLDAngelHost(pic, &block);
+    // 2.1.64 (owner's photo: in the inbox's row of stories the walker was cut where the next story begins): in a narrow cell
+    // of a row of avatars the frame lies in the row itself, over every cell (zPosition 900), not in its own cell, which the
+    // next cell is drawn over.
+    for (UIView *v = pic.superview; v; v = v.superview) {
+        if (![v isKindOfClass:UICollectionViewCell.class] && ![v isKindOfClass:UITableViewCell.class]) continue;
+        if (v.bounds.size.width < pic.bounds.size.width * 3 && [v.superview isKindOfClass:UIScrollView.class]) { block = v; host = v.superview; }
+        break;
+    }
     if (!host || !block) { [CATransaction commit]; CLDEarsOff(pic); return; }
     CGFloat D = pic.bounds.size.width;
     CGPoint c = [pic convertPoint:CGPointMake(CGRectGetMidX(pic.bounds), CGRectGetMidY(pic.bounds)) toView:host];

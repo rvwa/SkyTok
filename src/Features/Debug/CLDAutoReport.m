@@ -231,6 +231,7 @@ static void CLDRefreshHangInfo(void) {
     if (uid.length) d[@"uid"] = uid;
     gHangInfo = d;
 }
+static NSString *gHangHeadline;   // 2.1.64: set by the busy detector for its own words (watchdog queue only)
 static void CLDSendHangNow(NSString *stacks, double wait, BOOL still) {
     NSDictionary *info = gHangInfo;
     if (![info[@"on"] boolValue] || !info[@"base"]) return;
@@ -258,8 +259,9 @@ static void CLDSendHangNow(NSString *stacks, double wait, BOOL still) {
     b[@"kind"] = @"hang";
     b[@"at"] = @((long long)NSDate.date.timeIntervalSince1970);
     b[@"mb"] = @(round(CLDFootprintMB()));
-    b[@"text"] = [NSString stringWithFormat:@"main thread silent %.1f s%@ on %@ (sent from the watchdog)\n%@\n-- log --\n%@",
-                  wait, still ? @", still frozen" : @"", info[@"screen"] ?: @"?", stacks ?: @"", log];
+    NSString *head = gHangHeadline ?: [NSString stringWithFormat:@"main thread silent %.1f s%@", wait, still ? @", still frozen" : @""];
+    b[@"text"] = [NSString stringWithFormat:@"%@ on %@ (sent from the watchdog)\n%@\n-- log --\n%@",
+                  head, info[@"screen"] ?: @"?", stacks ?: @"", log];
     NSData *body = [NSJSONSerialization dataWithJSONObject:b options:0 error:nil];
     if (body.length > 60000) {
         b[@"text"] = [b[@"text"] substringToIndex:MIN([b[@"text"] length], (NSUInteger)50000)];
@@ -331,6 +333,7 @@ void CLDAutoReportTouches(NSString *text) {
 
 // The watchdog: a utility thread pings the main thread every 0.5 s.
 static volatile double gPingAt, gPongAt;
+static volatile BOOL gAppActive = YES;   // 2.1.64: read by the watchdog thread (UIApplication may not be asked there)
 static void CLDWatchdog(void) {
     dispatch_queue_t q = dispatch_queue_create("skytok.reports", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
     dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
@@ -345,7 +348,10 @@ static void CLDWatchdog(void) {
             static int samples;
             static NSString *hangFile;
             static NSMutableString *stacks;
-            if ((wait > 2.5 && samples == 0) || (wait > 6 && samples == 1)) {
+            // 2.1.64 (owner: «сделай прям очень сильный автодетект зависаний»): a stack at 1 s too — a short freeze that ends
+            // before 2.5 s goes with it once the thread is back (see below); 2.5 s and 6 s go at once as before.
+            static BOOL sentNow;
+            if ((wait > 1.0 && samples == 0) || (wait > 2.5 && samples == 1) || (wait > 6 && samples == 2)) {
                 samples++;
                 NSString *st = CLDSampleMain();
                 // 2.1.61: a freeze goes even when its stack could not be read
@@ -357,7 +363,7 @@ static void CLDWatchdog(void) {
                     [NSFileManager.defaultManager createDirectoryAtPath:CLDHangDir() withIntermediateDirectories:YES attributes:nil error:nil];
                     [[NSString stringWithFormat:@"%@ (%d) main thread silent %.1f s\n%@", CLD_VERSION, CLD_BUILD, wait, stacks]
                         writeToFile:hangFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
-                    CLDSendHangNow(stacks, wait, samples == 2);   // at once, without waiting for the main thread
+                    if (samples >= 2) { CLDSendHangNow(stacks, wait, samples == 3); sentNow = YES; }   // at once, without waiting for the main thread
                 }
             }
             if (wait > 1.5 && !hangSince) {
@@ -366,11 +372,19 @@ static void CLDWatchdog(void) {
                 dispatch_async(dispatch_get_main_queue(), ^{   // reported once the main thread is back
                     double took = CACurrentMediaTime() - since;
                     __block NSString *file = nil, *text = nil;
-                    dispatch_sync(q, ^{ file = hangFile; text = [stacks copy]; hangFile = nil; stacks = nil; samples = 0; });
+                    __block BOOL wentAlready = NO;
+                    dispatch_sync(q, ^{ file = hangFile; text = [stacks copy]; hangFile = nil; stacks = nil; samples = 0; wentAlready = sentNow; sentNow = NO; });
                     CLDLog(@"reports: main thread blocked %.1f s on %@%@", took, CLDTopScreen(), file ? @" (stack kept)" : @"");
                     if (!CLDAutoReportsOn()) { CLDTrimHangFiles(); return; }   // kept on the phone for the report
                     if (file) [NSFileManager.defaultManager removeItemAtPath:file error:nil];
-                    if (text.length) return;   // its stack already went from the watchdog (CLDSendHangNow)
+                    if (text.length && wentAlready) return;   // its stack already went from the watchdog (CLDSendHangNow)
+                    if (text.length) {   // 2.1.64: a short freeze (1–2.5 s) with its 1 s stack, at most one in two minutes
+                        static double lastShort;
+                        if (CACurrentMediaTime() - lastShort < 120) return;
+                        lastShort = CACurrentMediaTime();
+                        CLDSendReport(@"hang", [NSString stringWithFormat:@"main thread blocked %.1f s on %@\n%@", took, CLDTopScreen(), text]);
+                        return;
+                    }
                     if (took > 2.5 || CACurrentMediaTime() - lastReport > 300) {
                         lastReport = CACurrentMediaTime();
                         CLDSendReport(@"hang", [NSString stringWithFormat:@"main thread blocked %.1f s on %@\n%@", took, CLDTopScreen(), text ?: @""]);
@@ -380,6 +394,33 @@ static void CLDWatchdog(void) {
             return;
         }
         hangSince = 0;
+        // 2.1.64: the main thread answering yet busy — a layout that never settles, a heavy timer — freezes every touch
+        // without ever being «silent». Its CPU is read every half second; 85 % or more for 6 s in a row while the app is in
+        // front: four stacks a quarter of a second apart go at once (once in 10 minutes).
+#if defined(__arm64__)
+        {
+            static int busy;
+            static double lastBusy;
+            thread_basic_info_data_t bi;
+            mach_msg_type_number_t bc = THREAD_BASIC_INFO_COUNT;
+            if (gMainThread && gAppActive && thread_info(gMainThread, THREAD_BASIC_INFO, (thread_info_t)&bi, &bc) == KERN_SUCCESS) {
+                busy = bi.cpu_usage >= TH_USAGE_SCALE * 85 / 100 ? busy + 1 : 0;
+                if (busy >= 12 && now - lastBusy > 600) {
+                    busy = 0;
+                    lastBusy = now;
+                    NSMutableString *st = [NSMutableString string];
+                    for (int i = 0; i < 4; i++) {
+                        NSString *one = CLDSampleMain();
+                        [st appendFormat:@"-- main thread, sample %d --\n%@", i + 1, one.length ? one : @"(not readable)\n"];
+                        usleep(250000);
+                    }
+                    gHangHeadline = [NSString stringWithFormat:@"main thread busy (CPU %d%%) for 6 s while answering", bi.cpu_usage * 100 / TH_USAGE_SCALE];
+                    CLDSendHangNow(st, 6, NO);
+                    gHangHeadline = nil;
+                }
+            } else busy = 0;
+        }
+#endif
         double sent = now;
         gPingAt = sent;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -408,6 +449,10 @@ __attribute__((constructor)) static void CLDAutoReportInit(void) {
         // 2.1.55 (owner: «найди точную причину зависаний»): the watchdog runs always and keeps the frozen stacks on the
         // phone (they go into «Отчёт для разработчика»); only sending waits for the user's yes.
         CLDWatchdog();
+        for (NSString *n in @[UIApplicationDidBecomeActiveNotification, UIApplicationWillResignActiveNotification])
+            [NSNotificationCenter.defaultCenter addObserverForName:n object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) {
+                gAppActive = [x.name isEqualToString:UIApplicationDidBecomeActiveNotification];
+            }];
         if (!CLDAutoReportsOn()) return;
         CLDSendOldCrashes();
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil

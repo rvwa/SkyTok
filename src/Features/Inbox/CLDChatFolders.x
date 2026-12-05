@@ -84,6 +84,43 @@ static BOOL CLDFolderHolds(NSString *fid, NSArray<NSString *> *keys) {
     for (NSString *k in keys) if ([m containsObject:k]) return YES;
     return NO;
 }
+// 2.1.64 (owner: «люди в папку не добавляются», photo: an empty folder): like the reference, a row is also known by the
+// name written on it when its ids are not the ones the long-press menu gave (the menu's chat and the list's row are
+// different objects in TikTok 48, with different ids). A name as compared: no direction marks, no blanks round it.
+static NSString *CLDNameKey(NSString *n) {
+    if (![n isKindOfClass:NSString.class]) return nil;
+    NSMutableString *m = [NSMutableString string];
+    [n enumerateSubstringsInRange:NSMakeRange(0, n.length) options:NSStringEnumerationByComposedCharacterSequences
+                       usingBlock:^(NSString *sub, __unused NSRange r, __unused NSRange e, __unused BOOL *stop) {
+        unichar c = [sub characterAtIndex:0];
+        if (c == 0x200E || c == 0x200F || c == 0x202A || c == 0x202B || c == 0x202C || c == 0x2066 || c == 0x2067 || c == 0x2068 || c == 0x2069 || c == 0xFEFF) return;
+        [m appendString:sub];
+    }];
+    NSString *t = [[m stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    return t.length >= 2 ? t : nil;
+}
+static NSString *CLDRowName(id model) {
+    id user = CLDSafeKV(model, @"peerUser");
+    for (NSString *k in @[@"customName", @"imDisplayName", @"nickname", @"contactName"]) {
+        id n = CLDSafeKV(user, k);
+        if ([n isKindOfClass:NSString.class] && [n length]) return n;
+    }
+    id conv = CLDSafeKV(model, @"conversation");
+    for (NSString *k in @[@"name", @"title", @"displayName"]) {
+        id n = CLDSafeKV(conv, k);
+        if ([n isKindOfClass:NSString.class] && [n length]) return n;
+    }
+    return nil;
+}
+static BOOL CLDFolderHoldsRow(NSString *fid, NSArray<NSString *> *keys, NSString *name) {
+    if (CLDFolderHolds(fid, keys)) return YES;
+    NSString *nk = CLDNameKey(name);
+    if (!nk) return NO;
+    id names = CLDFolder(fid)[@"names"];
+    if (![names isKindOfClass:NSDictionary.class]) return NO;
+    for (id v in [(NSDictionary *)names allValues]) if ([nk isEqualToString:CLDNameKey(v) ?: @""]) return YES;
+    return NO;
+}
 static void CLDNoteChat(id model, NSString *key) {
     if (!key) return;
     if (!gChats) { gChats = [NSMutableDictionary dictionary]; gChatOrder = [NSMutableArray array]; }
@@ -115,9 +152,17 @@ static void CLDRefreshInbox(void) {
     if (sc && [sc respondsToSelector:rel]) {
         @try { ((void (*)(id, SEL, BOOL, id))objc_msgSend)(sc, rel, YES, nil); } @catch (__unused NSException *e) {}
     }
+    // 2.1.64 (owner's photo: in a folder a chat row lay over «Рекомендуемые аккаунты»): the chats' count changes with the
+    // folder, and only the layout was asked again — the list kept the old rows. The whole list is reloaded now (its data
+    // source asks every section again, the chats' section answering with the folder's part).
     UIView *bar = gBar;
     for (UIView *v = bar.superview; v; v = v.superview) {
-        if ([v isKindOfClass:UICollectionView.class]) { [((UICollectionView *)v).collectionViewLayout invalidateLayout]; break; }
+        if ([v isKindOfClass:UICollectionView.class]) {
+            UICollectionView *cv = (UICollectionView *)v;
+            [UIView performWithoutAnimation:^{ [cv reloadData]; [cv layoutIfNeeded]; }];
+            [cv setContentOffset:CGPointMake(cv.contentOffset.x, -cv.adjustedContentInset.top) animated:NO];
+            break;
+        }
     }
     [bar setNeedsLayout];
 }
@@ -143,7 +188,12 @@ static const void *kFolderMapKey = &kFolderMapKey;
             id m = ((id (*)(id, SEL, NSInteger))objc_msgSend)(self, NSSelectorFromString(@"modelAtIndex:"), i);
             NSArray<NSString *> *keys = CLDChatKeys(m);
             CLDNoteChat(m, keys.firstObject);
-            if (!keys.count || CLDFolderHolds(gOpenFolder, keys)) [map addObject:@(i)];   // a row with no chat in it stays
+            NSString *nm = CLDRowName(m);
+            if ((!keys.count && !nm) || CLDFolderHoldsRow(gOpenFolder, keys, nm)) [map addObject:@(i)];   // a row with no chat in it stays
+            static int told;
+            if (i == 0 && told++ < 3) CLDLog(@"chat folders: first row %@ keys %@ name «%@»; folder has %lu ids, %lu names", NSStringFromClass([m class]),
+                                           [keys componentsJoinedByString:@","], nm ?: @"", (unsigned long)CLDMembers(gOpenFolder).count,
+                                           (unsigned long)[CLDFolder(gOpenFolder)[@"names"] count]);
         }
     } @catch (__unused NSException *e) { gRawIndex = NO; return n; }
     gRawIndex = NO;
@@ -164,7 +214,7 @@ static const void *kFolderMapKey = &kFolderMapKey;
         NSArray<NSString *> *keys = CLDChatKeys(model);
         CLDNoteChat(model, keys.firstObject);
         // only when the section could not be narrowed (no map): the old way, a row squeezed to nothing
-        if (gOpenFolder && !objc_getAssociatedObject(self, kFolderMapKey) && !CLDFolderHolds(gOpenFolder, keys)) r.height = 0.01;
+        if (gOpenFolder && !objc_getAssociatedObject(self, kFolderMapKey) && !CLDFolderHoldsRow(gOpenFolder, keys, CLDRowName(model))) r.height = 0.01;
     } @catch (__unused NSException *e) {}
     return r;
 }
@@ -431,7 +481,7 @@ static void CLDLayoutChips(UIView *bar) {
             if (gOpenFolder && cell.isSelected) cell.selected = NO;
             // 2.1.58 (owner: «вкладка, на которой ты был до папки, горит цветом»): TikTok paints its chosen tab by its own
             // state, not the cell's; while a folder is open all of TikTok's tabs are dimmed, so only the folder reads chosen
-            CGFloat wantA = gOpenFolder ? 0.45 : 1;
+            CGFloat wantA = gOpenFolder && !plainLook.fg ? 0.45 : 1;   // 2.1.64: dimmed only when TikTok's plain look is unknown
             if (fabs(cell.contentView.alpha - wantA) > 0.01) cell.contentView.alpha = wantA;
             else if (!gOpenFolder && listChose && !cell.isSelected) cell.selected = YES;
         }
@@ -498,8 +548,10 @@ static void CLDLayoutChips(UIView *bar) {
         c.titleLabel.font = font;
         // 2.1.55 (owner: «папка часто цвета, как будто ты в ней находишься»): the plain look read from TikTok's chips could
         // come from its chosen one. A folder is plain (neutral) unless it is the open one (the accent's tone).
-        (void)chosenLook; (void)plainLook;
-        UIColor *fg = on ? acc : UIColor.labelColor, *bg = on ? [acc colorWithAlphaComponent:0.2] : [UIColor colorWithWhite:0.5 alpha:0.12];
+        // 2.1.64 (owner: «цвета папок TikTok странные, возьми у эталона»): like the reference, a folder wears exactly TikTok's
+        // own looks — the chosen one when it is open, the plain one when it is not; the accent only when TikTok's are unknown.
+        UIColor *fg = on ? (chosenLook.fg ?: acc) : (plainLook.fg ?: UIColor.labelColor);
+        UIColor *bg = on ? (chosenLook.fg ? chosenLook.bg : [acc colorWithAlphaComponent:0.2]) : (plainLook.fg ? plainLook.bg : [UIColor colorWithWhite:0.5 alpha:0.12]);
         [c setTitleColor:fg forState:UIControlStateNormal];
         c.backgroundColor = bg;
         c.layer.cornerRadius = radius > 0 ? radius : h / 2;

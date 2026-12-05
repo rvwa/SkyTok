@@ -126,7 +126,7 @@ async function sendStatic(req, res, s) {
     ? { "content-type": s.type, "cache-control": "no-store", "access-control-allow-origin": "*" }
     : {
       "content-type": s.type, "accept-ranges": "bytes",
-      "cache-control": "public, max-age=86400",
+      "cache-control": s.noCache ? "no-store" : "public, max-age=86400",
       "content-disposition": `attachment; filename="${s.name}"`,
       "last-modified": st.mtime.toUTCString(),
     };
@@ -143,6 +143,13 @@ async function sendStatic(req, res, s) {
   headers["content-length"] = String(end - start + 1);
   res.writeHead(status, headers);
   if (req.method === "HEAD") { res.end(); return true; }
+  // 2.1.62: every IPA download goes to the audit log with whether it reached its end (a broken import is then traceable).
+  if (s.name.endsWith(".ipa") || s.name.endsWith(".zip")) {
+    const t0 = Date.now();
+    res.on("close", () => audit({ ip: String(req.headers["cf-connecting-ip"] || ""), m: req.method, p: new URL(req.url, "http://x").pathname,
+      s: status, file: s.name, range: req.headers.range || undefined, bytes: end - start + 1, done: res.writableFinished,
+      ms: Date.now() - t0, ua: String(req.headers["user-agent"] || "").slice(0, 80) }));
+  }
   fs.createReadStream(s.file, { start, end }).pipe(res);
   return true;
 }
@@ -183,8 +190,10 @@ async function sendPatcherLink(req, res, p) {
     res.end(req.method === "HEAD" ? undefined : body);
     return;
   }
-  res.writeHead(302, { location: `/files/${best.name}`, "cache-control": "no-store" });
-  res.end();
+  // 2.1.62 (owner 05.12, Feather: «Zip error: invalid Zip archive: Could not find EOCD»): the short links answered a
+  // 302 with an empty body, and a downloader that does not follow it saves that empty body as the IPA. They now send the
+  // file itself (200, the versioned name in Content-Disposition); not cached, so they always give the newest build.
+  await sendStatic(req, res, { file: RELEASES.file(`files/${best.name}`), name: best.name, type: TYPES.ipa, noCache: true });
 }
 
 // ---- 2.1.8: abuse limits and an audit log (security report: «практически нет защиты от спама запросами и нормального
@@ -315,13 +324,7 @@ async function takeLog(req, res) {
     return reply(429, { error: "limit" });
   const gz = String(req.headers["content-encoding"] || "").includes("gzip") ? raw : zlib.gzipSync(raw);
   await fsp.writeFile(path.join(dir, `${body.install}-${Date.now()}.json.gz`), gz, { mode: 0o600 });
-  // 2.1.60: the owner hears about it (the same kind and version merge for 10 minutes in the bot).
-  const KIND_RU = { crash: "вылете", hang: "зависании", lag: "подтормаживании", memory: "нехватке памяти", feature: "сбое функции" };
-  const clean = (x, n) => String(x ?? "").replace(/[\u0000-\u001f<>]/g, "").slice(0, n);
-  const where = [body.ver && `SkyTok ${clean(body.ver, 16)}${body.build ? ` (${clean(body.build, 8)})` : ""}`, body.ios && `iOS ${clean(body.ios, 12)}`,
-                 clean(body.device, 24), body.screen && `экран ${clean(body.screen, 40)}`].filter(Boolean).join(", ");
-  const firstLine = body.kind === "feature" ? clean(String(body.text || "").split("\n")[0], 120) : "";
-  event("log", `log:${body.kind}:${clean(body.ver, 16)}`, `Отчёт о ${KIND_RU[body.kind]}: ${where || "без данных об устройстве"}${firstLine ? `. ${firstLine}` : ""}.`);
+  // 2.1.62 (owner 05.12): no message per report any more; the bot sends one digest a day from logs-in.
   if (logsPruned !== day) {   // once a day: days older than LOGS_KEEP_DAYS go
     logsPruned = day;
     const cut = new Date(Date.now() - LOGS_KEEP_DAYS * 86400_000).toISOString().slice(0, 10);

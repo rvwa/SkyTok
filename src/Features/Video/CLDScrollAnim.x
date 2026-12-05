@@ -86,50 +86,49 @@ static BOOL CLDIsFeed(UIScrollView *sv) {
     return feed;
 }
 
+// 2.1.64 (owner's video: «анимация листания ломается»: black gaps, half pages, pages jumping): two mistakes. A page's place
+// was read from its frame — for a bent page that is the box of the bent layer, so each frame fed on the last one's bend.
+// And the page step was the feed's height, while a page of TikTok 48 is shorter (the tab bar's room): at rest a page was
+// never quite at 0 and stayed bent, a black band beside it. Now the place comes from the page's centre and its own
+// height (a transform does not move either), and a feed that has stopped is always flat.
 static void CLDScrollApply(UIScrollView *tv) {
     NSInteger mode = CLDScrollMode();
-    CGFloat H = tv.bounds.size.height;
-    if (H < 100) return;
-    // 2.1.16 (owner: «куб в конце дёргается», «анимация «стопка» не работает»): after the finger is lifted TikTok glides the
-    // feed to the page with an animation of its own, which never calls -setContentOffset: on the way — the pages stood
-    // still there and jumped flat at the end, and the stack (most of it happens in that glide) was not seen at all. The
-    // offset is read from what is on screen now (the layer's presentation), every frame while the feed moves.
-    // 2.1.52 (owner: «стопка очень лаганная, всё дёргается»): under a finger (and in the free deceleration) the offset is
-    // set every frame through -setContentOffset:, and the presentation layer is still the previous frame's: the held page
-    // lagged one frame and shook. The presentation is read only for TikTok's own animated glide.
+    if (tv.bounds.size.height < 100) return;
     CALayer *shown = tv.layer.presentationLayer;
     BOOL glide = !tv.isTracking && !tv.isDecelerating && tv.layer.animationKeys.count > 0;
+    BOOL moving = tv.isTracking || tv.isDecelerating || glide;
     CGFloat y = glide && shown ? shown.bounds.origin.y : tv.contentOffset.y;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     for (UIView *cell in CLDPages(tv)) {
-        if (mode == 0 || NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) { CLDFlat(cell); continue; }
-        CGFloat p = (cell.frame.origin.y - y) / H;
-        if (fabs(p) < 0.001 || fabs(p) >= 1) { CLDFlat(cell); continue; }
+        CGFloat ph = cell.bounds.size.height;
+        if (mode == 0 || !moving || ph < tv.bounds.size.height * 0.5) { CLDFlat(cell); continue; }
+        CGFloat top = cell.center.y - ph * cell.layer.anchorPoint.y;
+        CGFloat p = (top - y) / ph;
+        if (fabs(p) < 0.002 || fabs(p) >= 1) { CLDFlat(cell); continue; }
         if (mode == 1) {
-            // Stack: the page above (p < 0) is the one being covered — held in place, sinking and dimming.
+            // Stack: the page above (p < 0) is the one being covered — held in place, sinking and dimming; the page below
+            // slides over it.
             if (p < 0) {
                 CGFloat k = -p;
-                CATransform3D t = CATransform3DMakeTranslation(0, k * H, 0);
+                CATransform3D t = CATransform3DMakeTranslation(0, k * ph, 0);
                 t = CATransform3DScale(t, 1 - 0.08 * k, 1 - 0.08 * k, 1);
                 cell.layer.transform = t;
                 cell.layer.zPosition = -1;
                 CLDShade(cell).opacity = 0.55 * k;
             } else {
-                cell.layer.transform = CATransform3DIdentity;
+                if (!CATransform3DIsIdentity(cell.layer.transform)) cell.layer.transform = CATransform3DIdentity;
                 cell.layer.zPosition = 1;
                 CLDShade(cell).opacity = 0;
             }
         } else {
             // Cube: each page turns about the edge it shares with its neighbour; the turning-away face darkens.
-            CGFloat pivot = p < 0 ? H / 2 : -H / 2;
+            CGFloat pivot = p < 0 ? ph / 2 : -ph / 2;
             CATransform3D t = CATransform3DIdentity;
-            t.m34 = -1.0 / (H * 2.2);
+            t.m34 = -1.0 / (ph * 2.2);
             t = CATransform3DTranslate(t, 0, pivot, 0);
             t = CATransform3DRotate(t, -p * M_PI_2, 1, 0, 0);
             t = CATransform3DTranslate(t, 0, -pivot, 0);
-            // 2.1.52 (owner: «куб дёргается, какие-то полосы появляются»): the two faces met edge to edge and the seam showed
-            // as a line; each face is a hair bigger (they overlap at the edge) and its edges are smoothed.
             t = CATransform3DScale(t, 1.004, 1.004, 1);
             cell.layer.allowsEdgeAntialiasing = YES;
             cell.layer.transform = t;

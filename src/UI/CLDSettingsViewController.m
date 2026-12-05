@@ -775,6 +775,24 @@ static NSMutableSet<NSString *> *gFnOpen;   // functions whose settings are open
     else if (!self.page && [CLDTileGrid editingNow]) [CLDTileGrid resetEditing];
 }
 
+// 2.1.64 (owner: «меню мода остаётся в разделе «Входящие», если открыть его там, а потом выйти в другую вкладку»): the
+// floating tab bar stays above the menu; a tab chosen meanwhile hid the menu with the tab, and it waited there. A menu
+// page that leaves the screen while it is still the top of its own stack, with nothing of its own over it and its stack
+// not on its way out, was taken away by something else: the whole menu closes.
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    UINavigationController *nav = self.navigationController;
+    if (!nav || nav.topViewController != self || nav.isBeingDismissed || nav.isMovingFromParentViewController || self.isMovingFromParentViewController) return;
+    if (self.presentedViewController || nav.presentedViewController || !nav.presentingViewController) return;
+    __weak UINavigationController *wn = nav;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UINavigationController *n = wn;
+        if (!n || n.view.window || n.presentedViewController || !n.presentingViewController) return;
+        CLDLog(@"settings: the menu was hidden by a tab switch, closing it");
+        [n.presentingViewController dismissViewControllerAnimated:NO completion:nil];
+    });
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     // 2.1.40 «Верификация аккаунта»: «Мои бейджи» (nick colour, gradients, badges) is where the account's own look is
@@ -2840,10 +2858,27 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
 // 2.1.54 (owner: «при развороте чего-либо текст багается иногда»): a disclosure opens in place. The row grows with its
 // settings under it in one animation; their words are laid out before they show. The page is no longer rebuilt (the
 // rebuild's crossfade showed the new rows mid-layout).
+static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it opens with
 - (void)toggleDisclosure:(CLDRowView *)head key:(NSString *)openKey rows:(NSArray<CLDRowView *> *)inner {
     [[UISelectionFeedbackGenerator new] selectionChanged];
     if (!gFnOpen) gFnOpen = [NSMutableSet set];
     BOOL open = ![gFnOpen containsObject:openKey];
+    objc_setAssociatedObject(head, kDiscKeyKey, openKey, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    // 2.1.64 (owner: «возьми у эталона логику сворачивания»): like the reference, one section is open at a time — opening
+    // one folds the one that was open (an inline choice inside it is left alone).
+    if (open && ![openKey hasPrefix:@"choice:"]) {
+        NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:self.view];
+        NSMutableArray<CLDRowView *> *others = [NSMutableArray array];
+        for (int n = 0; q.count && n < 3000; n++) {
+            UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+            if ([v isKindOfClass:CLDRowView.class] && v != head && ((CLDRowView *)v).below) {
+                NSString *k = objc_getAssociatedObject(v, kDiscKeyKey);
+                if (k && ![k hasPrefix:@"choice:"] && [gFnOpen containsObject:k] && ![head isDescendantOfView:v]) { [others addObject:(CLDRowView *)v]; continue; }
+            }
+            [q addObjectsFromArray:v.subviews];
+        }
+        for (CLDRowView *o in others) [self toggleDisclosure:o key:objc_getAssociatedObject(o, kDiscKeyKey) rows:@[]];
+    }
     if (open) [gFnOpen addObject:openKey]; else [gFnOpen removeObject:openKey];
     NSLayoutConstraint *hc = nil;
     for (NSLayoutConstraint *c in head.constraints)
