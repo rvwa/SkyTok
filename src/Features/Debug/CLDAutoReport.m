@@ -18,6 +18,7 @@
 #import "CLDLogger.h"
 #import "CLDVersion.h"
 #import "CLDRegistry.h"
+#import "CLDLoc.h"
 
 NSString *CLDSocialServerBase(void);
 BOOL CLDModDisabled(void);

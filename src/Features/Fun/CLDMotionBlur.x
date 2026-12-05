@@ -149,6 +149,10 @@ static BOOL CLDBlurPlace(UIScrollView *sv) {
         BOOL scrollsY = sv.contentSize.height > sv.bounds.size.height * 1.2;
         BOOL scrollsX = sv.contentSize.width > sv.bounds.size.width * 1.2;
         if ((scrollsY || scrollsX || sv.pagingEnabled) && sv.bounds.size.height >= H * 0.3 && sv.bounds.size.width >= W * 0.6) ok = YES;
+        // 2.1.63 (owner's video: switching «Подписки» ↔ «Рекомендации» by a swipe, everything jerks): a pager of whole
+        // pages sideways (the feed's top tabs, a profile's tabs) got a live blur over the whole screen, made and dropped on
+        // every switch. Only lists blur; a full-screen pager does not.
+        if (ok && sv.pagingEnabled && scrollsX && !scrollsY && sv.bounds.size.height >= H * 0.6) ok = NO;
     }
     if (sv.window) objc_setAssociatedObject(sv, kPlaceKey, ok ? @1 : @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return ok;

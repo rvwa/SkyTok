@@ -3095,7 +3095,63 @@ static const void *kSaveBtnKey = &kSaveBtnKey;
 %end
 
 BOOL CLDModDisabled(void);
+// 2.1.63 (owner, video: «при выходе из истории аватарки становятся квадратные, несмотря на форму, а потом обратно — после
+// анимации выхода, где аватарка обратно летит в человека»): the flight is not the avatar itself but copies TikTok makes
+// for it — the avatar's snapshot, an offscreen snapshot of the ring-only badge, the inner border placeholder. Our avatar
+// has TikTok's round clip off (the mask gives the shape), and a copy without that mask is a bare square. Each copy gets
+// the avatar's shape as it is made, and the real avatars get their mask again when the flight ends.
+static void CLDShapeFlying(id x) {
+    if (![x isKindOfClass:UIView.class] || !CLDActive() || gShape == 0) return;
+    UIView *v = x;
+    CGSize s = v.bounds.size;
+    if (s.width < 12 || fabs(s.width - s.height) > 3) return;
+    CLDSetMask(v, YES);
+}
+static void CLDReshapeUnder(id x) {
+    if (![x isKindOfClass:UIView.class] || !CLDActive() || gShape == 0) return;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:x];
+    for (int n = 0; q.count && n < 200; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if (objc_getAssociatedObject(v, kMaskKey)) CLDSetMask(v, YES);
+        [q addObjectsFromArray:v.subviews];
+    }
+}
+%group StoryFly
+%hook AWEStoryEntranceInteractiveShrinkTransition
+- (void)setAvatarStartSnapShot:(UIView *)v { %orig; @try { CLDShapeFlying(v); } @catch (__unused NSException *e) {} }
+- (void)installRingOnlyAvatarInnerBorderPlaceholderForView:(UIView *)v {
+    %orig;
+    @try { CLDShapeFlying(CLDSafeKV(self, @"ringOnlyAvatarBorderPlaceholder")); } @catch (__unused NSException *e) {}
+}
+- (void)finishAnimationWithCompletionBlock:(id)block {
+    %orig;
+    @try { CLDReshapeUnder(CLDSafeKV(self, @"avatarTargetView")); } @catch (__unused NSException *e) {}
+}
+- (void)cancelAnimationWithCompletionBlock:(id)block {
+    %orig;
+    @try { CLDReshapeUnder(CLDSafeKV(self, @"avatarTargetView")); } @catch (__unused NSException *e) {}
+}
+%end
+%end
+%group StoryFlyOffscreen
+%hook AWEStoryEntranceShrinkTransition
+- (id)ringOnlyOffscreenSnapshotForView:(UIView *)v {
+    id r = %orig;
+    @try { CLDShapeFlying(r); } @catch (__unused NSException *e) {}
+    return r;
+}
+%end
+%end
+%group StoryFlySkylight
+%hook TTKStorySkylightInteractiveShrinkTransition
+- (void)setAvatarSnapshot:(UIView *)v { %orig; @try { CLDShapeFlying(v); } @catch (__unused NSException *e) {} }
+%end
+%end
+
 %ctor {
     if (CLDModDisabled()) return;
     %init;
+    if (objc_getClass("AWEStoryEntranceInteractiveShrinkTransition")) %init(StoryFly);
+    if (objc_getClass("AWEStoryEntranceShrinkTransition")) %init(StoryFlyOffscreen);
+    if (objc_getClass("TTKStorySkylightInteractiveShrinkTransition")) %init(StoryFlySkylight);
 }
