@@ -1170,6 +1170,7 @@ static void CLDFileUIDSaveSoon(void) {
 static NSString * const kSharedFile = @"*";
 static NSString *CLDFileUIDGet(NSString *file) {
     if (!file || !NSThread.isMainThread) return nil;
+    if ([file hasPrefix:@"1594805258216454"]) return nil;   // 2.1.65: TikTok's picture for «no photo» — shared by everybody
     CLDFileUIDLoad();
     NSString *uid = gFileUIDStore[file];
     return [uid isEqualToString:kSharedFile] ? nil : uid;
@@ -1212,6 +1213,37 @@ void CLDAvatarLearnUser(id user, NSString *uid) {
         }
     } @catch (__unused NSException *e) {}
     if (learned && (gFrame > 0 || gSocialFrames) && CLDFrameKindForUID(uid) > 0) CLDRelayoutAllSoon();
+}
+
+// 2.1.65: the image loader (BDWebImage) is handed an avatar's address: whose picture it is is decided now, for this view.
+// A picture that names nobody takes a frame off at once (before the new picture has even arrived); one that names a
+// frame's wearer asks for the frame on the next layout. Main thread only (the loader is called from the UI).
+static const void *kLoadUIDKey = &kLoadUIDKey;   // on an image view: the uid its last load named, @"" = nobody
+static void CLDAngelSet(UIView *pic, BOOL on);
+static void CLDEarsOff(UIView *pic);
+static void CLDFrameAtLoad(UIImageView *iv, NSURL *url, NSArray *alts) {
+    if (!NSThread.isMainThread || ![iv isKindOfClass:UIImageView.class]) return;
+    NSMutableArray *all = [NSMutableArray array];
+    if ([url isKindOfClass:NSURL.class]) [all addObject:url];
+    if ([alts isKindOfClass:NSArray.class]) [all addObjectsFromArray:alts];
+    BOOL known = NO;
+    NSString *uid = nil;
+    for (id u in all) {
+        NSString *s = [u isKindOfClass:NSURL.class] ? [(NSURL *)u absoluteString] : [u isKindOfClass:NSString.class] ? u : nil;
+        NSString *f = s ? CLDFileOfURL(s) : nil;
+        if (!f) continue;
+        known = YES;
+        uid = CLDFileUIDGet(f);
+        if (!uid && [CLDMyAvatarFiles() containsObject:f]) uid = CLDRegistry.shared.currentUID;
+        if (uid) break;
+    }
+    if (!known) return;
+    NSString *was = objc_getAssociatedObject(iv, kLoadUIDKey);
+    objc_setAssociatedObject(iv, kLoadUIDKey, uid ?: @"", OBJC_ASSOCIATION_COPY_NONATOMIC);
+    if (!uid || CLDFrameKindForUID(uid) == 0) {
+        CLDAngelSet(iv, NO);
+        CLDEarsOff(iv);
+    } else if (![was isEqualToString:uid]) [iv.superview setNeedsLayout];
 }
 
 #pragma mark - «Ангельское свечение» (2.1.6)
@@ -1794,6 +1826,14 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             // profile's header, where the page itself is that person's.
             NSString *passed = uid;
             uid = file ? CLDFileUIDGet(file) : nil;
+            // 2.1.65 (owner: «рамки путаются, накладываются на других, пропадают; посмотри, как в эталоне»): the reference
+            // decides when the image loader is handed a picture for a view, with that very address. Here too: what the
+            // last load into this view named (CLDFrameAtLoad, below) wins over the address read now, which may still be
+            // the previous person's while a reused row loads its new picture.
+            NSString *atLoad = objc_getAssociatedObject(target, kLoadUIDKey);
+            // a load that named nobody is not final: the picture's owner may be learned a moment later (then the address
+            // read now finds them)
+            if (atLoad.length) uid = atLoad;
             BOOL onProfile = NO;
             for (UIView *v = target; v; v = v.superview) if ([NSStringFromClass(v.class) containsString:@"ProfileHeader"]) { onProfile = YES; break; }
             if (!uid && onProfile) uid = passed;
@@ -2195,6 +2235,8 @@ static BOOL CLDShareSheetAvatar(UIImageView *iv) {
         CGSize sz = iv.bounds.size;   // zero before first layout: decide by URL, layout applies it
         if (sz.width >= 1 && (sz.width < 16 || fabs(sz.width - sz.height) > 2)) return;   // avatars are square
         int avatar = CLDURLIsAvatar(iv);
+        // 2.1.65: whose picture is being shown is decided now, from the address the loader is showing (see CLDFrameAtLoad)
+        if (avatar == 1 && (gFrame > 0 || gSocialFrames)) CLDFrameAtLoad(iv, CLDImageURLOf(iv), nil);
         BOOL was = objc_getAssociatedObject(iv, kMineImgKey) != nil;
         // 2.1.54 (owner: «стикеры в комментах обрезаются под округлые маски иногда»): a reused picture that showed an avatar
         // and now shows something else (a sticker, whose address is not known yet or never is) kept the avatar's shape

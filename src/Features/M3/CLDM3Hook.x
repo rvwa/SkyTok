@@ -2726,7 +2726,7 @@ static CGFloat CLDPxDist(const uint8_t *a, const uint8_t *b) {
 // header), the two columns never agreed and the old 3 pt sample (the band itself) was used. Two columns close to one edge
 // are read now, the left edge first, then the right one; the page is where the pair settles in its lower half.
 static UIColor *CLDBannerPageUnder(UIWindow *win, CGRect pic, CGFloat bottom, CGFloat *strip) {
-    enum { N = 56 };
+    enum { N = 110 };   // 2.1.65 (owner's photo: the fade went into a dark band, the page was the colour below it): deeper
     uint8_t A[N * 4], B[N * 4];
     if (bottom + N > win.bounds.size.height - 2) return nil;
     const CGFloat sides[2][2] = { { 0.010, 0.026 }, { 0.990, 0.974 } };   // inside the 15 pt margin TikTok keeps its text in
@@ -2739,7 +2739,7 @@ static UIColor *CLDBannerPageUnder(UIWindow *win, CGRect pic, CGFloat bottom, CG
         for (int i = N - 1; i >= N / 2 && !g; i--) {
             if (A[i * 4 + 3] < 200 || B[i * 4 + 3] < 200 || CLDPxDist(A + i * 4, B + i * 4) > 0.05) continue;
             BOOL steady = YES;
-            for (int k = 1; k <= 3 && steady; k++) steady = CLDPxDist(A + i * 4, A + (i - k) * 4) < 0.04;
+            for (int k = 1; k <= 5 && steady; k++) steady = CLDPxDist(A + i * 4, A + (i - k) * 4) < 0.04;
             if (steady) g = A + i * 4;
         }
         if (!g) continue;
@@ -2893,7 +2893,7 @@ static void CLDBannerFade(UIView *banner, UIImageView *pic) {
     // the band below the banner: a fill right above the banner in its superview (the header's content stays on top)
     CGFloat below = strip - (low - CGRectGetMaxY(b));
     UIView *sup = banner.superview;
-    if (below > 0.5 && below <= 48 && sup) {
+    if (below > 0.5 && below <= 96 && sup) {
         if (!fill) {
             fill = [CALayer layer];
             fill.name = @"cld.bannerStrip";

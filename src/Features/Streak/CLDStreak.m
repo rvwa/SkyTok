@@ -2045,6 +2045,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
         for (NSDictionary *task in toQueue) {
             [self enqueueSendTask:task];
         }
+        if (!dryRun && [CLDSettings.shared boolForKey:@"streak.levelUp"]) [self levelUpPass:entries];
 
         if (completion) {
             completion(@{
@@ -2386,6 +2387,70 @@ static NSString *CLDConfiguredText(NSString *raw) {
         if (why) *why = e.reason ?: e.name;
     }
     return NO;
+}
+
+// 2.1.65 «Автопрокачка огонька» (streak.levelUp): once a day, to everyone the person ticked in «Кому продлевать» with whom
+// a streak already runs, a short text and a sticker (the streak pet's daily tasks), a few seconds apart, one person after
+// another. The same safety as the streak itself: only a real streak (days > 0) in the exact conversation, only consented
+// people, never twice a day (a mark per conversation and day).
+- (BOOL)sendBuilt:(id)msg toEntry:(CLDStreakContactEntry *)entry why:(NSString * _Nullable * _Nullable)why {
+    id conv = CLDResolveConversation(entry.conversationID);
+    if (!conv) { if (why) *why = @"диалог не найден"; return NO; }
+    NSString *convID = CLDStr(conv, @"conversationID") ?: CLDStr(conv, @"conversationId");
+    if (convID.length && ![convID isEqualToString:entry.conversationID]) { if (why) *why = @"диалог не совпал"; return NO; }
+    id ctrl = CLDSendController();
+    SEL sendSel = NSSelectorFromString(@"sendMessage:conversation:");
+    SEL altSel = NSSelectorFromString(@"p_sendMessage:toConversation:sentMessageDict:");
+    BOOL hasPrimary = CLDSig(ctrl, sendSel, 0, "@@");
+    BOOL hasAlt = !hasPrimary && CLDSig(ctrl, altSel, 'v', "@@@");
+    if (!ctrl || (!hasPrimary && !hasAlt) || !msg) { if (why) *why = @"API отправки недоступен"; return NO; }
+    [self setFirst:@[@"clientMessageID", @"identifier", @"localMessageID"] on:msg to:NSUUID.UUID.UUIDString];
+    @try {
+        if (hasPrimary) return ((id(*)(id, SEL, id, id))objc_msgSend)(ctrl, sendSel, msg, conv) != nil;
+        ((void(*)(id, SEL, id, id, id))objc_msgSend)(ctrl, altSel, msg, conv, nil);
+        return YES;
+    } @catch (NSException *e) { if (why) *why = e.reason ?: e.name; }
+    return NO;
+}
+- (void)levelUpPass:(NSArray<CLDStreakContactEntry *> *)entries {
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.dateFormat = @"yyyy-MM-dd";
+    NSString *today = [f stringFromDate:NSDate.date];
+    NSMutableArray<CLDStreakContactEntry *> *todo = [NSMutableArray array];
+    for (CLDStreakContactEntry *e in entries) {
+        if (e.days <= 0 || !e.conversationID.length || !e.uid.length) continue;
+        if (e.status == CLDStreakDialogStatusExcluded || e.status == CLDStreakDialogStatusError || e.status == CLDStreakDialogStatusUnknownState) continue;
+        if (![self isConsented:e.uid] || ![self shouldSendToUID:e.uid]) continue;
+        if ([[_db stringForKey:[@"streak.lvl." stringByAppendingString:e.conversationID]] isEqualToString:today]) continue;
+        [todo addObject:e];
+    }
+    if (!todo.count) return;
+    [self journal:@"Автопрокачка: %lu собеседник(ов) сегодня", (unsigned long)todo.count];
+    __weak typeof(self) ws = self;
+    for (NSUInteger i = 0; i < todo.count; i++) {
+        CLDStreakContactEntry *e = todo[i];
+        double at = 6.0 + i * 9.0;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(at * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            CLDStreak *s = ws;
+            if (!s || ![CLDSettings.shared boolForKey:@"streak.levelUp"]) return;
+            if ([[s->_db stringForKey:[@"streak.lvl." stringByAppendingString:e.conversationID]] isEqualToString:today]) return;
+            NSString *text = s.customText.length ? s.customText : @"🔥";
+            NSString *why = nil;
+            BOOL okText = [s sendBuilt:[s plainTextMessage:text] toEntry:e why:&why];
+            [s journal:@"Автопрокачка → %@: текст %@%@", e.nickname ?: e.uid, okText ? @"отправлен" : @"не ушёл", why ? [@" — " stringByAppendingString:why] : @""];
+            [s->_db setObject:today forKey:[@"streak.lvl." stringByAppendingString:e.conversationID]];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                CLDStreak *t = ws;
+                if (!t) return;
+                NSString *err = nil;
+                id sticker = [t buildStickerMessageWithError:&err];
+                if (!sticker) { [t journal:@"Автопрокачка → %@: стикер пропущен (%@)", e.nickname ?: e.uid, err ?: @"нет стикера"]; return; }
+                NSString *w2 = nil;
+                BOOL okSticker = [t sendBuilt:sticker toEntry:e why:&w2];
+                [t journal:@"Автопрокачка → %@: стикер %@%@", e.nickname ?: e.uid, okSticker ? @"отправлен" : @"не ушёл", w2 ? [@" — " stringByAppendingString:w2] : @""];
+            });
+        });
+    }
 }
 
 - (void)sendTestMessageFrom:(UIViewController *)presenter {

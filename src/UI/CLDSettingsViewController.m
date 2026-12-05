@@ -3746,6 +3746,13 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
         }],
         // 0.106 (owner: «добавь возможность свои стикеры для продления ставить»): text or one of your own stickers.
         [self valueRow:@"face.smiling.inverse" title:CLDL(@"Что отправлять") value:[self streakContentName] tap:^{ [ws pickStreakContent]; }],
+        // 2.1.65 (owner: «автопрокачка огонька: все задания огонька выполняются автоматически; мод сам отправляет друзьям разные
+        // сообщения, если функция включена»): only to the people in «Кому продлевать», only where a streak already runs
+        ({
+            CLDRowView *lv = [self toggleRow:@"chart.line.uptrend.xyaxis" title:CLDL(@"Автопрокачка огонька") subtitle:CLDL(@"раз в день текст и стикер, чтобы питомец рос") key:@"streak.levelUp"];
+            lv.detail = CLDL(@"Раз в день мод сам отправляет каждому, кто отмечен в «Кому продлевать» и с кем уже идёт огонёк, короткое сообщение и стикер: так выполняются ежедневные задания питомца огонька. Другим людям ничего не уходит.");
+            lv;
+        }),
         // 2.1.48 (owner: «в авто огоньке убери надпись «текст»: текст вписываешь, когда выбираешь вместо стикеров текст»): the text
         // is typed in the picker, on its «Аа» tile.
         // 0.98 (owner): a short test message to everyone with a streak — asks first, then one by one.

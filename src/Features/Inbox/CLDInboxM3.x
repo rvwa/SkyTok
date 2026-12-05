@@ -164,6 +164,46 @@ static void CLDPlaceFAB(UIViewController *vc) {
 // The page is found from a chat row (its controller, up to the one under the navigation / tab bar); the button lives in
 // that page's view, so it leaves with the page.
 static void CLDPlaceFAB(UIViewController *vc);
+// 2.1.65 (owner's photo: the «Общайтесь со знакомыми» card over the row of stories): with a bigger font (font.scalePct) the
+// names under the stories need more room than the height TikTok gives the row, and the next card lies over them. A name
+// that runs past its story's cell is made smaller, just enough to fit (marked as already scaled, so the font hook leaves it).
+static void CLDFitStoryNames(UIView *root) {
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
+    CGFloat H = root.window.bounds.size.height;
+    for (int n = 0; q.count && n < 2500; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if (v.hidden) continue;
+        if ([v isKindOfClass:UICollectionView.class]) {
+            UICollectionView *cv = (UICollectionView *)v;
+            CGRect r = [cv convertRect:cv.bounds toView:nil];
+            BOOL row = cv.bounds.size.height >= 60 && cv.bounds.size.height <= 220 && cv.contentSize.width > cv.bounds.size.width + 1 && CGRectGetMinY(r) < H * 0.5;
+            if (row) {
+                for (UICollectionViewCell *cell in cv.visibleCells) {
+                    NSMutableArray<UIView *> *lq = [NSMutableArray arrayWithObject:cell.contentView];
+                    for (int m = 0; lq.count && m < 60; m++) {
+                        UIView *x = lq.firstObject; [lq removeObjectAtIndex:0];
+                        if ([x isKindOfClass:UILabel.class]) {
+                            UILabel *l = (UILabel *)x;
+                            CGRect lr = [l convertRect:l.bounds toView:cell];
+                            CGFloat over = CGRectGetMaxY(lr) - cell.bounds.size.height;
+                            if (over > 1 && l.font.pointSize > 9 && l.bounds.size.height > over + 4) {
+                                CGFloat k = (l.bounds.size.height - over) / l.bounds.size.height;
+                                CGFloat size = MAX(9, floor(l.font.pointSize * k * 100) / 100) + 0.003;
+                                l.font = [l.font fontWithSize:size];
+                                static int told;
+                                if (told++ < 3) CLDLog(@"inbox: a story name ran %.0f pt past its cell, font %.1f", over, size);
+                            }
+                            continue;
+                        }
+                        [lq addObjectsFromArray:x.subviews];
+                    }
+                }
+                continue;
+            }
+        }
+        [q addObjectsFromArray:v.subviews];
+    }
+}
 %hook AWEIMInboxChatCollectionViewCell
 - (void)layoutSubviews {
     %orig;
@@ -178,6 +218,7 @@ static void CLDPlaceFAB(UIViewController *vc);
             UIViewController *vc = (UIViewController *)r;
             while (vc.parentViewController && ![vc.parentViewController isKindOfClass:UINavigationController.class] && ![vc.parentViewController isKindOfClass:UITabBarController.class]) vc = vc.parentViewController;
             if (vc) CLDPlaceFAB(vc);
+            if (vc.view.window) CLDFitStoryNames(vc.view);
         }
     } @catch (__unused NSException *e) {}
 }
