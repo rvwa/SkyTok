@@ -12,6 +12,16 @@
 #import "CLDLogger.h"
 
 void CLDSocialAdmin(NSString *method, NSString *path, NSDictionary *body, void (^done)(NSInteger code, id json));
+void CLDSocialUploadPromoImage(UIImage *img, void (^done)(NSString *url, NSString *err));
+void CLDPickPhoto(UIViewController *host, void (^done)(UIImage *img));
+// 2.1.62: the server's refusals in words
+static NSString *CLDPromoError(NSInteger code, id json) {
+    NSString *err = [json isKindOfClass:NSDictionary.class] ? json[@"error"] : nil;
+    if ([err isEqualToString:@"owner_only"]) return CLDL(@"Этот значок выдаёт только владелец. Возьми токен в боте («токен админки») и вставь его в «Токен сервера».");
+    if ([err isEqualToString:@"no admin token"]) return CLDL(@"Нет токена сервера");
+    if (code == 0) return CLDL(@"Нет связи с сервером");
+    return [NSString stringWithFormat:@"%ld %@", (long)code, err ?: @""];
+}
 
 @interface CLDPromoAdminViewController : UITableViewController
 @end
@@ -175,11 +185,26 @@ void CLDSocialAdmin(NSString *method, NSString *path, NSDictionary *body, void (
         if (!tx.length) return;
         if (tx.length > 300) tx = [tx substringToIndex:300];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [CLDSheet showTextFieldFrom:ws title:CLDL(@"Картинка (https-ссылка)") placeholder:CLDL(@"можно оставить пустым") text:nil onDone:^(NSString *img) {
-                NSString *u = [img stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            // 2.1.62: the picture from the gallery (uploaded), by a link, or none
+            [CLDSheet showActionsFrom:ws title:CLDL(@"Картинка") subtitle:nil actions:@[CLDL(@"Из галереи"), CLDL(@"По ссылке"), CLDL(@"Без картинки")]
+                              symbols:@[@"photo", @"link", @"text.alignleft"] destructive:-1 onPick:^(NSInteger k) {
                 NSMutableDictionary *fake = [@{ @"kind": @"text", @"text": tx } mutableCopy];
-                if ([u hasPrefix:@"https://"]) fake[@"img"] = u;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws askUses:@{ @"fake": fake }]; });
+                if (k == 0) {
+                    CLDPickPhoto(ws, ^(UIImage *img) {
+                        if (!img) return;
+                        CLDSocialUploadPromoImage(img, ^(NSString *url, NSString *err) {
+                            if (!url) { [CLDSheet showActionsFrom:ws title:CLDL(@"Не получилось") subtitle:err actions:@[CLDL(@"Ок")] symbols:@[@"xmark"] destructive:-1 onPick:^(__unused NSInteger q) {}]; return; }
+                            fake[@"img"] = url;
+                            [ws askUses:@{ @"fake": fake }];
+                        });
+                    });
+                } else if (k == 1) {
+                    [CLDSheet showTextFieldFrom:ws title:CLDL(@"Картинка (https-ссылка)") placeholder:@"https://…" text:nil onDone:^(NSString *img) {
+                        NSString *u = [img stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                        if ([u hasPrefix:@"https://"]) fake[@"img"] = u;
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws askUses:@{ @"fake": fake }]; });
+                    }];
+                } else [ws askUses:@{ @"fake": fake }];
             }];
         });
     }];
@@ -187,11 +212,40 @@ void CLDSocialAdmin(NSString *method, NSString *path, NSDictionary *body, void (
 
 - (void)askUses:(NSDictionary *)what {
     __weak typeof(self) ws = self;
+    if (what[@"_uses"]) {   // a number typed by hand: straight to the server
+        NSMutableDictionary *body = [what mutableCopy];
+        body[@"uses"] = what[@"_uses"];
+        [body removeObjectForKey:@"_uses"];
+        [self createCode:body];
+        return;
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [CLDSheet showOptionsFrom:ws title:CLDL(@"Сколько активаций") options:@[@"1", @"5", @"10", @"50", CLDL(@"без ограничения")] swatches:nil selected:0 onPick:^(NSInteger i) {
-            NSArray *n = @[@1, @5, @10, @50, @0];
+        // 2.1.62 (owner: «дай выставление кастом кол-во активаций»): any number, typed
+        [CLDSheet showOptionsFrom:ws title:CLDL(@"Сколько активаций") options:@[@"1", @"5", @"10", @"50", @"100", CLDL(@"Своё число…"), CLDL(@"без ограничения")] swatches:nil selected:0 onPick:^(NSInteger i) {
+            if (i == 5) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    [CLDSheet showTextFieldFrom:ws title:CLDL(@"Сколько активаций") placeholder:CLDL(@"число, например 250") text:nil onDone:^(NSString *t) {
+                        NSInteger n = [[t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] integerValue];
+                        if (n < 1 || n > 1000000) return;
+                        NSMutableDictionary *w2 = [what mutableCopy];
+                        w2[@"_uses"] = @(n);
+                        [ws askUses:w2];
+                    }];
+                });
+                return;
+            }
+            NSArray *n = @[@1, @5, @10, @50, @100, @0, @0];
             NSMutableDictionary *body = [what mutableCopy];
             body[@"uses"] = n[(NSUInteger)i];
+            [ws createCode:body];
+        }];
+    });
+}
+- (void)createCode:(NSMutableDictionary *)body {
+    __weak typeof(self) ws = self;
+    {
+        {
+            if (!body[@"uses"]) body[@"uses"] = @1;
             body[@"promoBadge"] = NSNull.null;
             body[@"note"] = @"mod";
             CLDSocialAdmin(@"POST", @"/promo", body, ^(NSInteger code, id json) {
@@ -201,13 +255,12 @@ void CLDSocialAdmin(NSString *method, NSString *path, NSDictionary *body, void (
                     [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
                     [CLDSheet showActionsFrom:ws title:c subtitle:CLDL(@"Код создан и скопирован.") actions:@[CLDL(@"Понятно")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger k) {}];
                 } else {
-                    NSString *err = [json isKindOfClass:NSDictionary.class] ? json[@"error"] : nil;
-                    [CLDSheet showActionsFrom:ws title:CLDL(@"Не получилось") subtitle:[NSString stringWithFormat:@"%ld %@", (long)code, err ?: @""] actions:@[CLDL(@"Ок")] symbols:@[@"xmark"] destructive:-1 onPick:^(__unused NSInteger k) {}];
+                    [CLDSheet showActionsFrom:ws title:CLDL(@"Не получилось") subtitle:CLDPromoError(code, json) actions:@[CLDL(@"Ок")] symbols:@[@"xmark"] destructive:-1 onPick:^(__unused NSInteger k) {}];
                 }
                 [ws load];
             });
-        }];
-    });
+        }
+    }
 }
 @end
 

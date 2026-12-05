@@ -27,6 +27,9 @@
 //   GET  /reviews/<product>.json        {summary:{avg,count,dist}, items:[…]}
 //   POST /reviews/<product>             session: {stars 1–5, text} one per account (a second post edits it)
 //   DELETE /reviews/<product>[?uid=]    session: own review; the owner may remove anyone's
+//   POST /reviews/<product>/react       session: {uid, vote: "like"|"dislike"|null} (2.1.61) one vote per account and review
+//   POST /reviews/<product>/owner       the owner: {uid, pin?: bool, reply?: text|null, liked?: bool} (2.1.61)
+//   GET /reviews/<product>.json items also carry {likes, dislikes, mine (with a session), pinned, reply{text,at}, liked}
 //   GET  /u/<uid>.json                  public profile {uid, handle, nick, avatar, style, tg}
 //   GET  /tg.json                       {uid: tg username} of accounts that show their Telegram (the mod's profile button)
 //   GET  /account/avatar/<file>
@@ -286,23 +289,28 @@ function summary(doc) {
   return { avg: count ? Math.round((sum / count) * 10) / 10 : 0, count, dist };
 }
 
-async function reviewsList(env, pid) {
+async function reviewsList(env, pid, viewer) {
   const doc = await readDoc(env, `reviews/${pid}`);
   const docs = await badgeDocs(env);
   const items = [];
   for (const [uid, r] of Object.entries(doc)) {
     const u = await getUser(env, uid);
     if (!u) continue;
-    items.push({ uid, stars: r.stars, text: r.text, at: r.at, edited: r.edited || null, user: publicUser(u, docs) });
+    const likes = Array.isArray(r.likes) ? r.likes : [], dislikes = Array.isArray(r.dislikes) ? r.dislikes : [];
+    items.push({ uid, stars: r.stars, text: r.text, at: r.at, edited: r.edited || null, user: publicUser(u, docs),
+                 likes: likes.length, dislikes: dislikes.length,
+                 mine: viewer ? (likes.includes(viewer) ? "like" : dislikes.includes(viewer) ? "dislike" : null) : null,
+                 pinned: !!r.pinned, reply: r.reply || null, liked: !!r.liked });
   }
-  items.sort((a, b) => String(b.edited || b.at).localeCompare(String(a.edited || a.at)));
+  // 2.1.61: pinned first, then the newest
+  items.sort((a, b) => (b.pinned - a.pinned) || String(b.edited || b.at).localeCompare(String(a.edited || a.at)));
   return { summary: summary(doc), items: items.slice(0, 300) };
 }
 
 // ---- sweep: expired login / link codes -----------------------------------------------------------------------------
 export async function sweep(env) {
   const now = Date.now();
-  for (const prefix of ["login/", "tglink/"]) {
+  for (const prefix of ["login/", "tglink/", "sc/"]) {
     const ttl = prefix === "login/" ? LOGIN_TTL : TGLINK_TTL;
     const page = await env.ACCOUNTS.list({ prefix });
     for (const k of page.keys) {
@@ -356,14 +364,58 @@ export async function handle(request, env, { local }) {
   }
 
   // reviews
-  const rv = p.match(/^\/reviews\/([a-z0-9-]{1,32})(\.json)?$/);
+  const rv = p.match(/^\/reviews\/([a-z0-9-]{1,32})(\.json|\/react|\/owner)?$/);
   if (rv) {
     const pid = rv[1];
     if (!(await products()).some((x) => x.id === pid)) return json({ error: "no_product" }, 404);
-    if (m === "GET" && rv[2]) return json(await reviewsList(env, pid));
-    if (rv[2]) return json({ error: "not_found" }, 404);
+    if (m === "GET" && rv[2] === ".json") {
+      const viewer = await session(request, env).catch(() => null);
+      return json(await reviewsList(env, pid, viewer ? viewer.user.uid : null));
+    }
+    if (rv[2] === ".json") return json({ error: "not_found" }, 404);
     const s = await session(request, env);
     if (!s) return json({ error: "login_required" }, 401);
+    if (rv[2] === "/react" && m === "POST") {
+      const b = await body();
+      const target = String(b.uid || "");
+      if (!UID_RE.test(target) || ![null, "like", "dislike"].includes(b.vote ?? null)) return json({ error: "bad_request" }, 400);
+      return serialized(async () => {
+        const doc = await readDoc(env, `reviews/${pid}`);
+        const r = doc[target];
+        if (!r) return json({ error: "not_found" }, 404);
+        const me = s.user.uid;
+        r.likes = (Array.isArray(r.likes) ? r.likes : []).filter((x) => x !== me);
+        r.dislikes = (Array.isArray(r.dislikes) ? r.dislikes : []).filter((x) => x !== me);
+        if (b.vote === "like") r.likes.push(me);
+        if (b.vote === "dislike") r.dislikes.push(me);
+        await env.ACCOUNTS.put(`reviews/${pid}`, JSON.stringify(doc));
+        return json({ ok: true, likes: r.likes.length, dislikes: r.dislikes.length, mine: b.vote ?? null });
+      });
+    }
+    if (rv[2] === "/owner" && m === "POST") {
+      const docs = await badgeDocs(env);
+      if (String(docs.badges._owner || "") !== s.user.uid) return json({ error: "forbidden" }, 403);
+      const b = await body();
+      const target = String(b.uid || "");
+      if (!UID_RE.test(target)) return json({ error: "bad_request" }, 400);
+      return serialized(async () => {
+        const doc = await readDoc(env, `reviews/${pid}`);
+        const r = doc[target];
+        if (!r) return json({ error: "not_found" }, 404);
+        if ("pin" in b) {
+          if (b.pin) for (const x of Object.values(doc)) x.pinned = false;   // one pinned review per product
+          r.pinned = !!b.pin;
+        }
+        if ("liked" in b) r.liked = !!b.liked;
+        if ("reply" in b) {
+          const text = b.reply === null ? "" : cleanText(b.reply, REVIEW_MAX);
+          if (text) r.reply = { text, at: new Date().toISOString() }; else delete r.reply;
+        }
+        await env.ACCOUNTS.put(`reviews/${pid}`, JSON.stringify(doc));
+        return json({ ok: true });
+      });
+    }
+    if (rv[2]) return json({ error: "method" }, 405);
     if (m === "POST") {
       const b = await body();
       const stars = Number(b.stars);
@@ -497,6 +549,20 @@ export async function handle(request, env, { local }) {
   // ---- the Telegram bot ----
   if (sub.startsWith("bot/")) {
     if (!local || !tokenOK(request, env)) return json({ error: "forbidden" }, 403);
+    // 2.1.61: the bot spends a supporters' chat pass (once): {tg_id} → {uid, handle}; the account must still have the beta.
+    const sc = sub.match(/^bot\/sc\/([a-z0-9]{16})$/);
+    if (sc && m === "POST") {
+      const b = await body();
+      return serialized(async () => {
+        const rec = await env.ACCOUNTS.get(`sc/${sc[1]}`, "json");
+        if (!rec || Date.now() - rec.at > TGLINK_TTL) return json({ error: "expired" }, 410);
+        if (rec.tg && rec.tg !== String(b.tg_id || "")) return json({ error: "used" }, 409);
+        if (!roleFor(rec.uid, await badgeDocs(env))) return json({ error: "no_beta" }, 403);
+        rec.tg = String(b.tg_id || "");
+        await env.ACCOUNTS.put(`sc/${sc[1]}`, JSON.stringify(rec));
+        return json({ ok: true, uid: rec.uid, handle: rec.handle });
+      });
+    }
     const lk = sub.match(/^bot\/tglink\/([a-z0-9]{16})$/);
     if (lk) {
       const rec = await env.ACCOUNTS.get(`tglink/${lk[1]}`, "json");
@@ -519,7 +585,7 @@ export async function handle(request, env, { local }) {
         if (/^[a-z0-9_]{3,40}$/.test(uname)) idx[`u:${uname}`] = u.uid;
         await env.ACCOUNTS.put("tgindex", JSON.stringify(idx));
         u.tg = { id, username: /^[a-z0-9_]{3,40}$/.test(uname) ? String(b.tg_username).replace(/^@+/, "") : null,
-                 name: clean(b.tg_name, 64) || null, at: new Date().toISOString() };
+                 name: clean(b.tg_name, 64) || null, at: new Date().toISOString(), proof: !!rec.proof };
         await putUser(env, u);
         await env.ACCOUNTS.delete(`tglink/${lk[1]}`);
         return json({ ok: true, uid: u.uid, handle: u.handle });
@@ -559,9 +625,24 @@ export async function handle(request, env, { local }) {
       return json({ ok: true, user: privateUser(cur, await badgeDocs(env)) });
     });
   }
+  // 2.1.61 (owner 05.12: «чат поддержавших»): a one-time pass for the supporters' Telegram chat, only for an account that
+  // has the beta right now (verified, supporter / developer / owner). The bot takes it once, binds it to the Telegram user
+  // who sent it and gives that user a join-request link; it approves only that user's request (telegram-bot).
+  //   POST /account/support-chat → {url}   403 {error: "no_beta"}
+  if (sub === "support-chat" && m === "POST") {
+    const docs = await badgeDocs(env);
+    const verified = await verifyKnown(env, u.uid, s.rec.vh);
+    if (!verified || !roleFor(u.uid, docs)) return json({ error: "no_beta" }, 403);
+    const c = code();
+    await env.ACCOUNTS.put(`sc/${c}`, JSON.stringify({ uid: u.uid, handle: u.handle, at: Date.now() }));
+    return json({ url: `https://t.me/${BOT_USERNAME}?start=sc_${c}`, expires: TGLINK_TTL / 1000 });
+  }
   if (sub === "tg/start" && m === "POST") {
     const c = code();
-    await env.ACCOUNTS.put(`tglink/${c}`, JSON.stringify({ uid: u.uid, at: Date.now() }));
+    // 2.1.61: a Telegram linked from a session that proved the TikTok account (verification token) can later verify that
+    // account again through the bot (verify.js «tg» way); one linked from an unproven session cannot.
+    const proof = await verifyKnown(env, u.uid, s.rec.vh);
+    await env.ACCOUNTS.put(`tglink/${c}`, JSON.stringify({ uid: u.uid, at: Date.now(), proof }));
     return json({ url: `https://t.me/${BOT_USERNAME}?start=link_${c}`, expires: TGLINK_TTL / 1000 });
   }
   if (sub === "tg" && m === "DELETE") {

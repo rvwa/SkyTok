@@ -224,37 +224,16 @@ static void CLDChatLookApply(UIViewController *vc) {
     // few points under the call · menu group beside it. The circle is now as tall as that group (a plate behind the
     // arrow, centred on it; the button and its hit area stay TikTok's).
     // 2.1.48: as tall as the group's plates (kHeadPlate), smaller than the button when the button is bigger
+    // 2.1.62 (owner: «в новом виде чата убери подложку круглую под стрелочкой назад»): the arrow stands on its own — no
+    // plate, no glass, and TikTok's own dark circle in the button is cleared too.
     if (backBtn) {
-        CGFloat own = MIN(backBtn.bounds.size.width, backBtn.bounds.size.height), D = kHeadPlate;
-        for (UIView *h in headRight) D = MIN(D, h.bounds.size.height);
-        if (!headRight.count) D = MIN(own, kHeadPlate);
+        CGFloat own = MIN(backBtn.bounds.size.width, backBtn.bounds.size.height);
         static const void *kPlateKey = &kPlateKey;
         CALayer *plate = objc_getAssociatedObject(backBtn, kPlateKey);
-        if (fabs(D - own) < 1) {
-            [plate removeFromSuperlayer];
-            objc_setAssociatedObject(backBtn, kPlateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            CLDRestyle(backBtn, plain, own / 2);
-        } else {
-            CLDRestyle(backBtn, UIColor.clearColor, own / 2);
-            if (!plate) {
-                plate = [CALayer layer];
-                plate.name = @"cld.backPlate";
-                plate.cornerCurve = kCACornerCurveContinuous;
-                objc_setAssociatedObject(backBtn, kPlateKey, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            if (plate.superlayer != backBtn.layer || backBtn.layer.sublayers.firstObject != plate) [backBtn.layer insertSublayer:plate atIndex:0];
-            CGRect b = backBtn.bounds;
-            plate.frame = CGRectMake(CGRectGetMidX(b) - D / 2, CGRectGetMidY(b) - D / 2, D, D);
-            plate.cornerRadius = D / 2;
-            plate.backgroundColor = glass ? UIColor.clearColor.CGColor : plain.CGColor;
-            if (backBtn.layer.masksToBounds) backBtn.layer.masksToBounds = NO;
-            [CATransaction commit];
-        }
-        CGRect bb = backBtn.bounds;
-        CLDChatGlass(backBtn, glass, CGRectMake(CGRectGetMidX(bb) - D / 2, CGRectGetMidY(bb) - D / 2, D, D), nil, D / 2, !dark);
-        if (glass && fabs(D - own) < 1) CLDRestyle(backBtn, UIColor.clearColor, own / 2);
+        if (plate) { [plate removeFromSuperlayer]; objc_setAssociatedObject(backBtn, kPlateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        CLDRestyle(backBtn, UIColor.clearColor, own / 2);
+        CLDChatGlass(backBtn, NO, backBtn.bounds, nil, own / 2, !dark);
+        CLDClearPlates(backBtn);
     }
     for (UIView *v in bottom) {
         if (inputBox && [v isDescendantOfView:inputBox]) continue;   // the mic inside the input stays plain

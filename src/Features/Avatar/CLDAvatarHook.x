@@ -1629,6 +1629,25 @@ static UIImage *CLDLaceImage(NSInteger shape, BOOL spin, BOOL dark) {
     if (out) cache[key] = out;
     return out;
 }
+// 2.1.62 (owner: «новые рамки не отображаются в предпросмотре», «подгони все рамки под форму аватарки»): the menu's avatar
+// preview shows the frame worn, whatever it is, in the avatar's shape: the picture and its side in avatar diameters.
+UIImage *CLDFramePreviewImage(NSString *fid, NSInteger shape, BOOL spin, BOOL dark, CGFloat *span) {
+    if (span) *span = 1;
+    if (!fid.length || [fid isEqualToString:@"none"]) return nil;
+    if ([fid isEqualToString:@"rays"]) { if (span) *span = 2; return CLDAvatarFramePreview(200); }
+    if ([fid isEqualToString:@"lace"]) { if (span) *span = kLaceSpan; return CLDLaceImage(shape, spin, dark); }
+    NSInteger kind = [fid isEqualToString:@"catears"] ? kEarsKind : [fid isEqualToString:@"catears2"] ? kEars2Kind : [fid isEqualToString:@"tilkayo"] ? kTilkayoKind : 0;
+    UIImage *img = kind ? CLDEarsImage(kind) : nil;
+    if (!img) return nil;
+    if (kind != kTilkayoKind) { if (span) *span = 1.2; return img; }
+    // the walker stands on the avatar's top edge: drawn into a square 1.6 diameters wide
+    const CGFloat D = 100, side = D * 1.6;
+    CGFloat h = D * 0.62 * 0.97, w = h / 0.97;
+    if (span) *span = 1.6;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side)] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
+        [img drawInRect:CGRectMake((side - w) / 2, (side - D) / 2 + D * 0.16 - h, w, h)];
+    }];
+}
 UIImage *CLDFramePictureFor(NSString *fid) {   // menu / profile capsule previews
     if ([fid isEqualToString:@"catears"]) return CLDEarsImage(kEarsKind);
     if ([fid isEqualToString:@"catears2"]) return CLDEarsImage(kEars2Kind);

@@ -932,7 +932,11 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
     __weak typeof(self) ws = self;
     [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        id ej = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        BOOL ownerOnly = code == 403 && [ej isKindOfClass:NSDictionary.class] && [ej[@"error"] isEqual:@"owner_only"];
+        // 2.1.62: the badges that open the beta (and the own-gradient right, custom badges) take the owner's token only
         NSString *status = code == 200 ? CLDL(@"опубликовано")
+            : ownerOnly ? CLDL(@"этот значок выдаёт только владелец: возьми токен в боте («токен админки»)")
             : code == 401 ? CLDL(@"ошибка: токен не подходит")
             : [NSString stringWithFormat:CLDL(@"ошибка %ld"), (long)code];
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -1122,7 +1126,10 @@ static NSArray<NSNumber *> *CLDOwnGradStops(id g, double *flow) {
     }
     s.nickFlow = -1;
     if (grad) { s.hasNickColor = YES; s.nickHex = grad.c1; s.nickHex2 = grad.c2; s.nickGradient = grad.c1 != grad.c2; }
-    if (ownStops.count >= 2 && !(mine && ![self nickGradientOn])) {
+    // 2.1.62 (owner: «цвет ника не меняется, если градиент уже есть, а он должен вырубать градиент»): a gradient its owner
+    // turned off (by picking a colour) is off on every phone, the own gradient too.
+    BOOL gradOff0 = mine ? ![self nickGradientOn] : [me[@"grad"] isKindOfClass:NSNumber.class] && ![me[@"grad"] boolValue];
+    if (ownStops.count >= 2 && !gradOff0) {
         s.hasNickColor = YES;
         s.nickHex = ownStops.firstObject.unsignedIntValue;
         s.nickHex2 = ownStops.lastObject.unsignedIntValue;

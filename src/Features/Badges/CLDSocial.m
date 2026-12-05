@@ -327,6 +327,37 @@ void CLDSocialAdmin(NSString *method, NSString *path, NSDictionary *body, void (
     }] resume];
 }
 
+// 2.1.62 (owner: «добавь возможность из галереи для промо фото делать»): a picture for a joke code goes to the server
+// (POST /promo/img, the raw JPEG with the admin token) and comes back as its https address.
+void CLDSocialUploadPromoImage(UIImage *img, void (^done)(NSString *url, NSString *err)) {
+    NSString *base = CLDSocialBase();
+    NSString *admin = [CLDSettings.shared objectForKey:@"badges.ghToken"];
+    if (!base || ![admin isKindOfClass:NSString.class] || ![admin length]) { done(nil, CLDL(@"Нет токена сервера")); return; }
+    CGFloat k = MIN(1.0, 1600 / MAX(img.size.width, img.size.height));
+    UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
+    f.scale = 1; f.opaque = YES;
+    UIImage *small = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(img.size.width * k, img.size.height * k) format:f]
+                      imageWithActions:^(__unused UIGraphicsImageRendererContext *c) { [img drawInRect:CGRectMake(0, 0, img.size.width * k, img.size.height * k)]; }];
+    NSData *jpg = UIImageJPEGRepresentation(small, 0.82);
+    for (CGFloat q = 0.7; jpg.length > 2000000 && q > 0.2; q -= 0.15) jpg = UIImageJPEGRepresentation(small, q);
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[base stringByAppendingString:@"/promo/img"]]];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 40;
+    [req setValue:@"image/jpeg" forHTTPHeaderField:@"Content-Type"];
+    [req setValue:[@"Bearer " stringByAppendingString:admin] forHTTPHeaderField:@"Authorization"];
+    req.HTTPBody = jpg;
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+        id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        NSString *url = [j isKindOfClass:NSDictionary.class] && [j[@"url"] isKindOfClass:NSString.class] ? j[@"url"] : nil;
+        CLDLog(@"social: promo picture → %ld", (long)code);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (code == 200 && [url hasPrefix:@"https://"]) done(url, nil);
+            else done(nil, code == 413 ? CLDL(@"Картинка слишком большая") : (e.localizedDescription ?: [NSString stringWithFormat:@"%ld", (long)code]));
+        });
+    }] resume];
+}
+
 // Admin: recommend `uid` (reason may be empty) or take it back.
 // 2.1.17 (owner: «помимо «рекомендовано» добавь «не рекомендовано», тоже через админку, противоположность»): the same
 // record with kind «bad» — an account is recommended or not recommended, never both.

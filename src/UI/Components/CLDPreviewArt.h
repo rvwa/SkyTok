@@ -16,5 +16,6 @@
 @interface CLDAvatarArt : UIView
 @property (nonatomic, strong) UIImage *picture;
 @property (nonatomic) BOOL framed;   // the «Ангельское свечение» frame around it
+@property (nonatomic, copy) NSString *frameID;   // 2.1.62: any frame worn («rays», «catears», «tilkayo», «lace»…)
 + (instancetype)art;
 @end

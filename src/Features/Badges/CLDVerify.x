@@ -196,8 +196,8 @@ static NSString *CLDVerifyPostAllowed(void) {
     NSArray *was = [CLDSettings.shared objectForKey:@"verify.posts"];
     NSMutableArray *recent = [NSMutableArray array];
     for (id t in [was isKindOfClass:NSArray.class] ? was : @[]) if ([t respondsToSelector:@selector(doubleValue)] && now - [t doubleValue] < 86400) [recent addObject:t];
-    if (recent.count >= 5) return CLDL(@"Сегодня мод уже отправил пять комментариев с кодом. Чтобы TikTok не принял это за спам, попробуй завтра или напиши код вручную.");
-    if (recent.count && now - [recent.lastObject doubleValue] < 60) return CLDL(@"Комментарий с кодом уже отправлялся меньше минуты назад. Подожди немного.");
+    // 2.1.62 (owner: «убери ограничение на одно сообщение в день»): no daily cap; only two posts are kept 10 s apart
+    if (recent.count && now - [recent.lastObject doubleValue] < 10) return CLDL(@"Комментарий с кодом только что отправлен. Подожди пару секунд.");
     return nil;
 }
 static void CLDVerifyNotePost(void) {
@@ -407,7 +407,7 @@ typedef NS_ENUM(NSInteger, CLDStepState) { CLDStepWaiting, CLDStepRunning, CLDSt
     UIView *_dim, *_card, *_grip, *_bar;
     UILabel *_titleL, *_subL, *_codeL;
     CLDVerifyStep *_sCode, *_sPost, *_sSeen, *_sGone;
-    UIButton *_primary, *_manual, *_close;
+    UIButton *_primary, *_manual, *_tg, *_close;
     BOOL _running, _verified;
     int _tries;
 }
@@ -470,9 +470,11 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
         [_primary addTarget:self action:@selector(primaryTap) forControlEvents:UIControlEventTouchUpInside];
         _manual = CLDVButton(CLDL(@"Вручную"), NO);
         [_manual addTarget:self action:@selector(manualTap) forControlEvents:UIControlEventTouchUpInside];
+        _tg = CLDVButton(CLDL(@"Через Telegram"), NO);
+        [_tg addTarget:self action:@selector(tgTap) forControlEvents:UIControlEventTouchUpInside];
         _close = CLDVButton(CLDL(@"Закрыть"), NO);
         [_close addTarget:self action:@selector(dismiss) forControlEvents:UIControlEventTouchUpInside];
-        for (UIView *v in @[_grip, _bar, _titleL, _subL, _codeL, _sCode, _sPost, _sSeen, _sGone, _primary, _manual, _close]) [_card addSubview:v];
+        for (UIView *v in @[_grip, _bar, _titleL, _subL, _codeL, _sCode, _sPost, _sSeen, _sGone, _primary, _manual, _tg, _close]) [_card addSubview:v];
     }
     return self;
 }
@@ -494,6 +496,7 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
     y += 10;
     _primary.frame = CGRectMake(in, y, w, 48); y += 56;
     CGFloat half = (w - 8) / 2;
+    if (!_tg.hidden) { _tg.frame = CGRectMake(in, y, w, 44); y += 52; }
     _manual.frame = CGRectMake(in, y, half, 44);
     _close.frame = CGRectMake(in + half + 8, y, half, 44); y += 44;
     CGFloat bottom = MAX(self.safeAreaInsets.bottom, 8);
@@ -543,6 +546,7 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
     _subL.text = CLDL(@"Теперь можно менять цвет ника, бейджи и градиенты.");
     [_primary setTitle:CLDL(@"Готово") forState:UIControlStateNormal];
     _manual.hidden = YES;
+    _tg.hidden = YES;
     [self setProgress:1];
     [self relayout];
 }
@@ -584,8 +588,10 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
 - (void)post:(NSString *)code {
     NSString *why = CLDVerifyPostAllowed();
     if (why) { [self fail:_sPost message:why]; return; }
-    NSArray *vids = CLDVerifyVideos();
-    NSString *aweme = vids[arc4random_uniform((uint32_t)vids.count)];
+    // 2.1.62 (the server's advice): always the one video /verify.json names — the server scans that one every 12 s;
+    // each other video was a scan of its own
+    NSString *aweme = [CLDSettings.shared objectForKey:@"verify.aweme"];
+    if (![aweme isKindOfClass:NSString.class] || !aweme.length) aweme = CLDVerifyVideos().firstObject;
     _sPost.state = CLDStepRunning;
     _sPost.detail.text = CLDL(@"под одним из видео автора SkyTok");
     [self relayout];
@@ -610,7 +616,7 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
         CLDVerifyWindow *s = ws;
         if (!s || s->_verified) return;
         s->_tries++;
-        s->_sSeen.detail.text = [NSString stringWithFormat:CLDL(@"проверка %d из 10"), s->_tries];
+        s->_sSeen.detail.text = [NSString stringWithFormat:CLDL(@"проверка %d из 40"), s->_tries];
         [s relayout];
         CLDVerifyCheck(^(NSInteger result, NSString *msg) {
             CLDVerifyWindow *t = ws;
@@ -628,8 +634,42 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
                 });
                 return;
             }
-            if (result == 0 && t->_tries < 10) { [t checkSoon:2.5]; return; }
+            if (result == 0 && t->_tries < 40) { [t checkSoon:2.0]; return; }   // 2.1.62: the server scans every 12 s; up to ~80 s
             [t fail:t->_sSeen message:msg ?: CLDL(@"Сервер пока не видит комментарий. Если TikTok скрыл его, напиши код вручную.")];
+        });
+    });
+}
+// 2.1.62 (owner: «сделай второй вариант верификации через нашего ТГ-бота»): the server gives a one-time link to
+// @SkyTok_Robot; the bot confirms only if this Telegram is the one bound to this TikTok account in SkyStore (bound from a
+// verified session). Meanwhile the window asks the server as with a comment.
+- (void)tgTap {
+    if (_running) return;
+    _running = YES;
+    __weak typeof(self) ws = self;
+    CLDVerifyAsk(NO, ^(NSString *code, NSString *err) {
+        CLDVerifyWindow *s = ws;
+        if (!s) return;
+        if (!code) { [s fail:s->_sCode message:err]; return; }
+        s->_sCode.state = CLDStepDone;
+        NSString *uid = [CLDRegistry.shared currentUID];
+        CLDVPost([NSString stringWithFormat:@"/verify/%@/tg", uid], @{ @"holder": CLDVGet(@"holder", uid) ?: @"" }, ^(NSInteger status, NSDictionary *j) {
+            CLDVerifyWindow *t = ws;
+            if (!t) return;
+            NSString *link = [j[@"link"] isKindOfClass:NSString.class] ? j[@"link"] : nil;
+            if (status != 200 || ![link hasPrefix:@"https://t.me/"]) {
+                NSString *why = status == 409 ? CLDL(@"К твоему аккаунту SkyStore не привязан Telegram. Войди в SkyStore через мод, привяжи Telegram и попробуй снова.")
+                                              : CLDL(@"Сервер не дал ссылку. Попробуй ещё раз или подтверди комментарием.");
+                [t fail:t->_sPost message:why];
+                return;
+            }
+            t->_sPost.state = CLDStepDone;
+            t->_sPost.detail.text = CLDL(@"нажми «Старт» в боте");
+            t->_sSeen.state = CLDStepRunning;
+            t->_tries = 0;
+            [t setProgress:0.55];
+            [t relayout];
+            [UIApplication.sharedApplication openURL:[NSURL URLWithString:link] options:@{} completionHandler:nil];
+            [t checkSoon:3.0];
         });
     });
 }
@@ -668,7 +708,7 @@ void CLDVerifyPresent(__unused UIViewController *from, void (^done)(BOOL verifie
 
 // Posted: looked for a few times while the comment reaches TikTok's public list.
 static void CLDVerifyAutoCheck(int attempt) {
-    static const double waits[] = { 2, 4, 6, 10, 15 };
+    static const double waits[] = { 2, 3, 4, 6, 8, 10, 12, 15, 20, 30 };
     if (attempt >= (int)(sizeof waits / sizeof waits[0]) || CLDVerifyIsVerified()) return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(waits[attempt] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (CLDVerifyIsVerified()) return;

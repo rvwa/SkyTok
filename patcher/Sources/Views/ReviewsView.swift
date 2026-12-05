@@ -9,6 +9,7 @@ struct ReviewsSection: View {
     @State private var viewing: PublicUser?
     @State private var deleting: Review?
     @State private var showAll = false
+    @State private var replying: Review?
 
     private var page: ReviewsPage? { account.reviews[product.id] }
 
@@ -29,6 +30,11 @@ struct ReviewsSection: View {
             ReviewEditor(product: product, existing: account.myReview(product.id)).environmentObject(account)
         }
         .sheet(item: $viewing) { ProfileSheet(user: $0) }
+        .sheet(item: $replying) { r in
+            OwnerReplySheet(review: r) { text in
+                Task { await account.ownerAction(product.id, r, ["reply": text.isEmpty ? NSNull() : text]) }
+            }
+        }
         .alert(T("Удалить отзыв?"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                presenting: deleting) { r in
             Button(T("Отмена"), role: .cancel) {}
@@ -113,10 +119,15 @@ struct ReviewsSection: View {
                     Button { writing = true } label: { Image(systemName: "pencil").frame(width: 44, height: 44) }
                         .foregroundColor(Palette.sky).accessibilityLabel(T("Изменить"))
                 }
-                if own || account.isOwner {
+                if account.isOwner {
+                    ownerMenu(r)
+                } else if own {
                     Button { deleting = r } label: { Image(systemName: "trash").frame(width: 44, height: 44) }
                         .foregroundColor(Palette.danger).accessibilityLabel(T("Удалить"))
                 }
+            }
+            if r.pinned == true {
+                Label(T("Закреплён"), systemImage: "pin.fill").font(Font2.rounded(12, .semibold)).foregroundColor(Palette.sky)
             }
             HStack(spacing: 8) {
                 Stars(value: Double(r.stars), size: 12)
@@ -128,8 +139,111 @@ struct ReviewsSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
+            if let reply = r.reply {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(T("Ответ разработчика")).font(Font2.rounded(12, .semibold)).foregroundColor(Palette.sky)
+                    Text(reply.text).font(Font2.rounded(14)).foregroundColor(Palette.text)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: Shape3.small, style: .continuous).fill(Palette.surface2))
+            }
+            HStack(spacing: 8) {
+                vote(r, "like", icon: "hand.thumbsup", count: r.likes ?? 0, own: own)
+                vote(r, "dislike", icon: "hand.thumbsdown", count: r.dislikes ?? 0, own: own)
+                if r.liked == true {
+                    Label(T("Небесному понравилось"), systemImage: "heart.fill")
+                        .font(Font2.rounded(12, .semibold)).foregroundColor(Palette.danger)
+                        .padding(.leading, 4)
+                }
+                Spacer(minLength: 0)
+            }
         }
-        .card(padding: 14)
+        .card(padding: 14, fill: r.pinned == true ? Palette.accent.opacity(0.16) : Palette.surface)
+    }
+
+    /// 1.4.1: like / dislike; the selected one is filled. Your own review shows the counts only.
+    private func vote(_ r: Review, _ v: String, icon: String, count: Int, own: Bool) -> some View {
+        let on = r.mine == v
+        return Button {
+            Task { await account.react(product.id, r, v) }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: on ? icon + ".fill" : icon).font(.system(size: 14, weight: .semibold))
+                if count > 0 { Text("\(count)").font(Font2.rounded(13, .semibold)) }
+            }
+            .foregroundColor(on ? Palette.onSky : Palette.text)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 36)
+            .background(RoundedRectangle(cornerRadius: on ? 18 : 12, style: .continuous).fill(on ? Palette.sky : Palette.surface2))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(minHeight: 44)
+        .disabled(own || account.user == nil)
+        .accessibilityLabel(v == "like" ? T("Нравится, %@", String(count)) : T("Не нравится, %@", String(count)))
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func ownerMenu(_ r: Review) -> some View {
+        Menu {
+            Button { Task { await account.ownerAction(product.id, r, ["pin": !(r.pinned ?? false)]) } } label: {
+                Label(r.pinned == true ? T("Открепить") : T("Закрепить"), systemImage: r.pinned == true ? "pin.slash" : "pin")
+            }
+            Button { replying = r } label: { Label(r.reply == nil ? T("Ответить") : T("Изменить ответ"), systemImage: "arrowshape.turn.up.left") }
+            Button { Task { await account.ownerAction(product.id, r, ["liked": !(r.liked ?? false)]) } } label: {
+                Label(r.liked == true ? T("Убрать «понравилось»") : T("Небесному понравилось"), systemImage: r.liked == true ? "heart.slash" : "heart")
+            }
+            Button(role: .destructive) { deleting = r } label: { Label(T("Удалить"), systemImage: "trash") }
+        } label: {
+            Image(systemName: "ellipsis.circle").font(.system(size: 20, weight: .semibold)).foregroundColor(Palette.sky)
+                .frame(width: 44, height: 44)
+        }
+        .accessibilityLabel(T("Действия владельца"))
+    }
+}
+
+/// 1.4.1: the owner's answer under a review (empty text removes it).
+struct OwnerReplySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let review: Review
+    let send: (String) -> Void
+    @State private var text = ""
+
+    var body: some View {
+        ZStack {
+            Palette.bg.ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text(T("Ответ @%@", review.user.handle)).font(Font2.rounded(22, .bold)).foregroundColor(Palette.text)
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark.circle.fill").font(.system(size: 26)).foregroundColor(Palette.muted).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(T("Закрыть"))
+                }
+                .padding(.top, 16)
+                TextEditor(text: $text)
+                    .font(Font2.rounded(16)).foregroundColor(Palette.text)
+                    .frame(minHeight: 140)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: Shape3.medium, style: .continuous).fill(Palette.surface))
+                    .accessibilityLabel(T("Текст ответа"))
+                Button(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? T("Убрать ответ") : T("Ответить")) {
+                    send(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                    dismiss()
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+        }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            UITextView.appearance().backgroundColor = .clear
+            text = review.reply?.text ?? ""
+        }
     }
 }
 

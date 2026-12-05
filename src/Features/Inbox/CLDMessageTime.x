@@ -210,9 +210,14 @@ static BOOL CLDSentByMe(id msg, UIView *cell, CGRect bubble) {
                 level = next;
             }
         }
+        // 2.1.62 (owner: «время в чатах иногда некорректно, налазит»): a row TikTok measured without the added line (a kind
+        // of message whose own measurement is not hooked: a sticker, a photo, a voice note) has no room under its content,
+        // and the time lay over it. There it is not shown.
         if (foot > H - kTimeLine + 2) {
             static int told;
-            if (told++ < 3) CLDLog(@"message time: the row's content reaches %.0f of %.0f, the time goes at the foot", foot, H);
+            if (told++ < 3) CLDLog(@"message time: no room under the content (%.0f of %.0f), not shown", foot, H);
+            l.hidden = YES;
+            return;
         }
         CGSize ts = [l sizeThatFits:CGSizeMake(200, kTimeLine)];
         BOOL mine = CLDSentByMe(msg, me, bubble);
@@ -221,7 +226,7 @@ static BOOL CLDSentByMe(id msg, UIView *cell, CGRect bubble) {
         CGFloat y = MIN(foot + kTimeLine - ts.height - 2, H - ts.height - 1);
         CGRect f = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
         if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
-        if (me.subviews.lastObject != l) [me bringSubviewToFront:l];
+        if (l.layer.zPosition != 50) l.layer.zPosition = 50;   // 2.1.62: on top without moving subviews on every layout
         // 2.1.55 (owner: «при зажатии на своё сообщение на четверть секунды «прочитано» налезает на время»): while the row's
         // parts are animating (the long-press lift, «Прочитано» appearing) the time steps aside and comes back after it.
         BOOL moving = NO;
@@ -230,16 +235,25 @@ static BOOL CLDSentByMe(id msg, UIView *cell, CGRect bubble) {
             NSMutableArray *next = [NSMutableArray array];
             for (UIView *v in lv) {
                 if (v == l) continue;
-                if (v.layer.animationKeys.count) { moving = YES; break; }
+                // 2.1.62 (owner: «в чатах время иногда пропадает»): a looping animation in the row (an animated sticker, a
+                // flowing nickname, a typing dot) counted as «moving» for ever. Only a short one-off animation does.
+                for (NSString *k in v.layer.animationKeys) {
+                    CAAnimation *a = [v.layer animationForKey:k];
+                    if (a && a.repeatCount < 2 && a.repeatDuration <= 0 && a.duration > 0 && a.duration <= 1.5) { moving = YES; break; }
+                }
+                if (moving) break;
                 [next addObjectsFromArray:v.subviews];
             }
             lv = next;
         }
-        if (moving) {
+        static const void *kWaitKey = &kWaitKey;
+        NSInteger waited = [objc_getAssociatedObject(me, kWaitKey) integerValue];
+        if (moving && waited < 4) {
+            objc_setAssociatedObject(me, kWaitKey, @(waited + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             l.alpha = 0;
             __weak UIView *wm = me;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [wm setNeedsLayout]; });
-        }
+        } else if (!moving && waited) objc_setAssociatedObject(me, kWaitKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } @catch (__unused NSException *e) {}
 }
 %end

@@ -198,10 +198,20 @@ void CLDNickSheenSpeed(UIView *label, BOOL want, NSArray<NSNumber *> *stops, dou
     objc_setAssociatedObject(label, kSheenSecsKey, secs > 0 ? @(secs) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CLDNickSheen(label, want, stops);
 }
+BOOL CLDLabelHasEmoji(UIView *label) {
+    NSString *t = CLDLabelText(label);
+    __block BOOL has = NO;
+    [t enumerateSubstringsInRange:NSMakeRange(0, t.length) options:NSStringEnumerationByComposedCharacterSequences
+                       usingBlock:^(NSString *sub, __unused NSRange r, __unused NSRange e, BOOL *stop) { if (CLDIsEmojiSeq(sub)) { has = YES; *stop = YES; } }];
+    return has;
+}
 void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops) {
     if (![label isKindOfClass:UIView.class]) return;
     CALayer *box = objc_getAssociatedObject(label, kSheenBoxKey);
     want = want && CLDFXKey(@"nick.shimmer");
+    // 2.1.62 (owner: «если градиент врублен, эмодзи в нике квадратом становится»): only a UILabel's emoji can be cut out of
+    // the flowing band; in any other label (TikTok's own text views) the band would cover them, so there it does not flow.
+    if (want && ![label isKindOfClass:UILabel.class] && CLDLabelHasEmoji(label)) want = NO;
     if (!want) {
         if (box) { [box removeFromSuperlayer]; objc_setAssociatedObject(label, kSheenBoxKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
         [gSheenLabels removeObject:label];

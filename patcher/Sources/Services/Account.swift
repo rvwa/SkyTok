@@ -66,6 +66,14 @@ struct Review: Codable, Equatable, Identifiable {
     let at: String
     let edited: String?
     let user: PublicUser
+    // 1.4.1 (owner 05.12): reactions for everyone, pin / reply / «небесному понравилось» from the owner.
+    var likes: Int? = 0
+    var dislikes: Int? = 0
+    var mine: String? = nil
+    var pinned: Bool? = false
+    var reply: OwnerReply? = nil
+    var liked: Bool? = false
+    struct OwnerReply: Codable, Equatable { let text: String; let at: String }
     var id: String { uid }
 
     var date: Date? {
@@ -168,7 +176,8 @@ enum AccountAPI {
     }
 
     static func reviews(_ product: String) async throws -> ReviewsPage {
-        let (d, _) = try await call("GET", "/reviews/\(product).json")
+        // 1.4.1: with the session, when there is one, so the page says which reviews this account liked
+        let (d, _) = try await call("GET", "/reviews/\(product).json", auth: session != nil)
         return try decode(ReviewsPage.self, d)
     }
 
@@ -259,6 +268,26 @@ final class AccountStore: ObservableObject {
             await loadReviews(product)
             return true
         } catch { fail(error); return false }
+    }
+
+    /// 1.4.1: like / dislike someone's review (the same tap again takes the vote back).
+    func react(_ product: String, _ r: Review, _ vote: String) async {
+        guard user != nil else { return fail(AccountError.loginRequired) }
+        let next: Any = r.mine == vote ? NSNull() : vote
+        do {
+            try await AccountAPI.call("POST", "/reviews/\(product)/react", body: ["uid": r.uid, "vote": next], auth: true)
+            Haptics.selection()
+            await loadReviews(product)
+        } catch { fail(error) }
+    }
+
+    /// 1.4.1: the owner pins a review, answers it or marks «небесному понравилось».
+    func ownerAction(_ product: String, _ r: Review, _ body: [String: Any]) async {
+        do {
+            try await AccountAPI.call("POST", "/reviews/\(product)/owner", body: ["uid": r.uid].merging(body) { $1 }, auth: true)
+            Haptics.success()
+            await loadReviews(product)
+        } catch { fail(error) }
     }
 
     func deleteReview(_ product: String, uid: String? = nil) async {

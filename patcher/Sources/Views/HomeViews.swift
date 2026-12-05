@@ -1,6 +1,7 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // 1.4.0 (owner 04.12): SkyStore's home is two sections — «Магазин» and «Бета» — switched by a floating toolbar
 // (Material 3 Expressive): the selected item grows into a filled pill with its label, the other stays an icon.
@@ -197,10 +198,6 @@ struct BetaLockedView: View {
                     .font(Font2.rounded(16)).foregroundColor(Palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 step
-                Link(destination: URL(string: "https://t.me/+H9GTkGeFLsRjYjgy")!) {
-                    Label(T("Чат поддержавших"), systemImage: "paperplane.fill")
-                }
-                .buttonStyle(SecondaryButtonStyle())
             }
             .padding(.horizontal, 20)
             .padding(.top, 16)
@@ -262,12 +259,14 @@ struct AppChips: View {
 
 /// The beta of one app: its newest beta build with the changelog and the install button.
 struct AppBetaView: View {
+    @EnvironmentObject var model: PatcherModel
     let product: Product
     @ObservedObject var installer: AppInstaller
 
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
+                if model.betaRole == .admin { AppAdminCard(product: product, installer: installer) }
                 if let err = installer.feedError {
                     Label(err, systemImage: "exclamationmark.icloud").font(Font2.rounded(13)).foregroundColor(Palette.warning)
                         .fixedSize(horizontal: false, vertical: true).card(padding: 14)
@@ -535,6 +534,100 @@ struct AppReleaseSection: View {
             Text(T("Версий пока нет.")).font(Font2.rounded(15)).foregroundColor(Palette.muted).frame(maxWidth: .infinity)
                 .padding(.vertical, 16)
                 .task { await installer.refresh(beta: false) }
+        }
+    }
+}
+
+/// 1.4.1 (owner 05.12: «нет возможности выставлять беты SkyClient и прочее — публиковать, продвигать, снимать»): the
+/// owner's controls for an app's channels. A new build comes from Files; the server makes the delta itself.
+struct AppAdminCard: View {
+    let product: Product
+    @ObservedObject var installer: AppInstaller
+    @State private var picking = false
+    @State private var channel = "beta"
+    @State private var notes = ""
+    @State private var busy: String?
+    @State private var error: String?
+    @State private var confirmRemove: (channel: String, release: AppRelease)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                SparkIcon(systemName: "shippingbox.fill", size: 34)
+                Text(T("Выпуск %@", product.name)).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
+                Spacer()
+                if busy != nil { ProgressView().tint(Palette.sky) }
+            }
+            ConnectedButtons(items: [(id: "beta", title: T("В бету")), (id: "public", title: T("В открытый"))], selection: $channel)
+            TextField(T("Что нового (по-русски, строки «- …»)"), text: $notes)
+                .font(Font2.rounded(15)).foregroundColor(Palette.text)
+                .padding(.horizontal, 14).frame(minHeight: 48)
+                .background(RoundedRectangle(cornerRadius: Shape3.medium, style: .continuous).fill(Palette.surface2))
+            Button { picking = true } label: { Label(T("Выложить IPA"), systemImage: "square.and.arrow.up") }
+                .buttonStyle(PrimaryButtonStyle(enabled: busy == nil))
+                .disabled(busy != nil)
+            if let b = installer.betaReleases.first {
+                HStack(spacing: 8) {
+                    Text(T("Бета %@ (%@)", b.version, String(b.build))).font(Font2.rounded(14, .medium)).foregroundColor(Palette.muted)
+                    Spacer(minLength: 4)
+                    Button(T("В открытый доступ")) { act(T("Продвигаю…")) { try await AppFeedAPI.promote(product.id, build: b.build) } }
+                        .buttonStyle(SecondaryButtonStyle(tint: Palette.success)).disabled(busy != nil)
+                    Button(T("Снять")) { confirmRemove = ("beta", b) }
+                        .buttonStyle(SecondaryButtonStyle(tint: Palette.danger)).disabled(busy != nil)
+                }
+            }
+            ForEach(installer.releases) { r in
+                HStack(spacing: 8) {
+                    Text(T("Открытая %@ (%@)", r.version, String(r.build))).font(Font2.rounded(14, .medium)).foregroundColor(Palette.muted)
+                    Spacer(minLength: 4)
+                    Button(T("Снять")) { confirmRemove = ("public", r) }
+                        .buttonStyle(SecondaryButtonStyle(tint: Palette.danger)).disabled(busy != nil)
+                }
+            }
+            if let busy { Text(busy).font(Font2.rounded(13)).foregroundColor(Palette.muted) }
+            if let error {
+                Label(error, systemImage: "exclamationmark.triangle.fill").font(Font2.rounded(13)).foregroundColor(Palette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .card()
+        .task { if installer.releases.isEmpty { await installer.refresh(beta: false) } }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [UTType(filenameExtension: "ipa") ?? .data]) { result in
+            guard case .success(let url) = result else { return }
+            let ch = channel, text = notes
+            act(T("Загружаю IPA…")) {
+                let ok = url.startAccessingSecurityScopedResource()
+                defer { if ok { url.stopAccessingSecurityScopedResource() } }
+                try await AppFeedAPI.upload(product.id, ipa: url, channel: ch, notes: text)
+                notes = ""
+            }
+        }
+        .alert(T("Снять версию?"), isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }),
+               presenting: confirmRemove) { c in
+            Button(T("Отмена"), role: .cancel) {}
+            Button(T("Снять"), role: .destructive) {
+                act(T("Снимаю…")) { try await AppFeedAPI.remove(product.id, channel: c.channel, build: c.release.build) }
+            }
+        } message: { c in
+            Text(T("%@ %@ пропадёт из %@. Установленные копии продолжат работать.", product.name, c.release.version,
+                   c.channel == "beta" ? T("беты") : T("открытого канала")))
+        }
+    }
+
+    private func act(_ what: String, _ job: @escaping () async throws -> Void) {
+        busy = what
+        error = nil
+        Task {
+            do {
+                try await job()
+                Haptics.success()
+                await installer.refresh(beta: true)
+                await installer.refresh(beta: false)
+            } catch {
+                self.error = error.localizedDescription
+                Haptics.error()
+            }
+            busy = nil
         }
     }
 }

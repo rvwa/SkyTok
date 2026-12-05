@@ -990,6 +990,25 @@ static void CLDLayoutCapsules(UIView *header) {
         if ([adv isKindOfClass:UIScrollView.class] && !adv.hidden && adv.bounds.size.height >= 24) {
             CGFloat h = MIN(28, adv.bounds.size.height - 4), y = (adv.bounds.size.height - h) / 2, x = 16, gap = 8;
             adv.clipsToBounds = YES;   // 2.1.54: never past the capsule
+            // 2.1.62 (owner's photo: the frame chip lay over «+ Добавить описание»): TikTok may put a chip of its own on the
+            // same line OUTSIDE this list (an empty bio's «Добавить описание»). The mod's chips start after it.
+            CGFloat start = 16;
+            {
+                CGRect band = [adv convertRect:CGRectMake(0, y, adv.bounds.size.width, h) toView:header];
+                NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:header.subviews];
+                for (int n = 0; q.count && n < 600; n++) {
+                    UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+                    if (v.hidden || v.alpha < 0.05 || v == adv || [v isDescendantOfView:adv] || [v isKindOfClass:CLDProfileCapsule.class]) continue;
+                    BOOL leaf = [v isKindOfClass:UIControl.class] || [v isKindOfClass:UILabel.class];
+                    if (!leaf) { [q addObjectsFromArray:v.subviews]; continue; }
+                    CGRect r = [v convertRect:v.bounds toView:header];
+                    if (r.size.width < 20 || r.size.width > band.size.width * 0.8) continue;
+                    if (CGRectGetMaxY(r) <= CGRectGetMinY(band) + 4 || CGRectGetMinY(r) >= CGRectGetMaxY(band) - 4) continue;
+                    CGFloat right = [header convertPoint:CGPointMake(CGRectGetMaxX(r), 0) toView:adv].x - adv.contentOffset.x;
+                    if (right > start && right < adv.bounds.size.width * 0.75) start = right + gap;
+                }
+            }
+            x = start;
             NSMutableArray<CLDProfileCapsule *> *placed = [NSMutableArray array];
             for (CLDProfileCapsule *c in caps) {
                 c.label.font = [CLDTheme.shared bodyFontOfSize:13 weight:UIFontWeightSemibold];
@@ -1000,7 +1019,7 @@ static void CLDLayoutCapsules(UIView *header) {
                 [placed addObject:c];
                 x += w + gap;
             }
-            CGFloat room = placed.count ? x - 16 : 0;
+            CGFloat room = placed.count ? x - 16 : 0;   // with the room before them (start > 16)
             CGFloat had = [objc_getAssociatedObject(adv, kAdvInsetKey) doubleValue];
             if (fabs(room - had) > 0.5) {
                 UIEdgeInsets in = adv.contentInset;
@@ -1010,7 +1029,7 @@ static void CLDLayoutCapsules(UIView *header) {
                 objc_setAssociatedObject(adv, kAdvInsetKey, @(room), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
             // in the list's content space: left of TikTok's first chip, which now starts after them
-            CGFloat cx = 16 - room;
+            CGFloat cx = start - room;
             for (CLDProfileCapsule *c in placed) { c.frame = CGRectMake(cx, y, c.bounds.size.width, h); cx += c.bounds.size.width + gap; }
             CLDFrontAll(adv, placed);
             CLDClipToCapsule(adv);

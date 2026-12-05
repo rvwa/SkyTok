@@ -6,6 +6,7 @@ import UIKit
 /// Testers see and build beta releases; the owner also moves a beta into the public patcher and manages tokens.
 struct BetaView: View {
     @EnvironmentObject var model: PatcherModel
+    @EnvironmentObject var account: AccountStore
     @State private var expanded: Set<String> = []
     @State private var promoting: GHRelease?
     /// 1.2.0: the version the owner is about to switch off / on (confirmation first).
@@ -46,11 +47,9 @@ struct BetaView: View {
                 case .builds: releasesCard
                 case .versions: versionsCard
                 }
-                // 1.3.4 (owner 27.11): «в разделе беты кнопка «перейти в чат поддержавших»».
-                Link(destination: URL(string: "https://t.me/+H9GTkGeFLsRjYjgy")!) {
-                    Label(T("Перейти в чат поддержавших"), systemImage: "paperplane.fill")
-                }
-                .buttonStyle(PrimaryButtonStyle())
+                // 1.4.1 (owner 05.12): a one-time pass from the server opens the bot, which lets this person (and nobody else
+                // with the link) into the supporters' chat. Only with a SkyStore account that has the beta.
+                if account.user != nil { SupportChatButton() }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 40)
@@ -261,4 +260,37 @@ private extension ISO8601DateFormatter {
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
+}
+
+struct SupportChatButton: View {
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                Haptics.tap()
+                busy = true
+                error = nil
+                Task {
+                    do {
+                        struct Pass: Decodable { let url: String }
+                        let (d, _) = try await AccountAPI.call("POST", "/account/support-chat", auth: true)
+                        if let u = URL(string: try JSONDecoder().decode(Pass.self, from: d).url) { await UIApplication.shared.open(u) }
+                    } catch {
+                        self.error = (error as? AccountError).map { e -> String in
+                            if case .server("no_beta") = e { return T("У аккаунта сейчас нет доступа к бете.") }
+                            return e.localizedDescription
+                        } ?? error.localizedDescription
+                    }
+                    busy = false
+                }
+            } label: {
+                if busy { ProgressView().tint(Palette.onSky) } else { Label(T("Чат поддержавших"), systemImage: "paperplane.fill") }
+            }
+            .buttonStyle(PrimaryButtonStyle())
+            .disabled(busy)
+            if let error { Text(error).font(Font2.rounded(13)).foregroundColor(Palette.danger) }
+        }
+    }
 }

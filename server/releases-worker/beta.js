@@ -254,6 +254,53 @@ export async function beta(request, env, url, sub) {
   if (!sub.startsWith("admin/")) return json({ error: "not_found" }, 404);
   if (!admin) return json({ error: "forbidden" }, 403);
 
+  // 1.4.1 (owner 05.12: «нет возможности выставлять беты SkyClient и прочее»): the owner runs an app's channels from
+  // SkyStore. The work is server/vps/app-release.py (delta from the channel's previous build, feed, old files).
+  //   POST admin/apps/<id>/upload?channel=beta|public   body = the IPA; header x-skytok-notes = base64 JSON {ru,en,uk,be}
+  //   POST admin/apps/<id>/promote                      {build, notes?}  the beta build goes public
+  //   POST admin/apps/<id>/remove                       {channel, build}
+  const aa = sub.match(/^admin\/apps\/([a-z0-9-]{1,32})\/(upload|promote|remove)$/);
+  if (aa && method === "POST") {
+    const { execFile } = await import("node:child_process");
+    const fsp = await import("node:fs/promises");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const script = new URL("../vps/app-release.py", import.meta.url).pathname;
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "app-"));
+    const run = (args) => new Promise((resolve) => execFile("python3", ["-I", script, ...args],
+      { timeout: 180_000, maxBuffer: 1 << 20, env: { ...process.env, SKYTOK_RELEASES: env.RELEASES.dir || process.env.SKYTOK_RELEASES || "" } },
+      (err, out, errOut) => {
+        let j = null;
+        try { j = JSON.parse(String(err ? errOut : out).trim().split("\n").pop()); } catch { j = { error: String(errOut || err || "failed").slice(0, 200) }; }
+        resolve(json(j, err ? 400 : 200));
+      }));
+    try {
+      const notesArg = async (n) => {
+        if (!n || typeof n !== "object") return [];
+        const f = path.join(tmp, "notes.json");
+        const clean = {};
+        for (const k of ["ru", "en", "uk", "be", "kk"]) if (typeof n[k] === "string" && n[k].trim()) clean[k] = n[k].slice(0, 4000);
+        if (!Object.keys(clean).length) return [];
+        await fsp.writeFile(f, JSON.stringify(clean));
+        return [f];
+      };
+      if (aa[2] === "upload") {
+        const channel = url.searchParams.get("channel") === "public" ? "public" : "beta";
+        const buf = Buffer.from(await request.arrayBuffer());
+        if (buf.length < 1000 || buf.length > 400 * 1024 * 1024) return json({ error: "bad_size" }, 400);
+        const ipa = path.join(tmp, "app.ipa");
+        await fsp.writeFile(ipa, buf);
+        let notes = null;
+        try { notes = JSON.parse(Buffer.from(request.headers.get("x-skytok-notes") || "", "base64").toString("utf8")); } catch { notes = null; }
+        return await run(["publish", aa[1], channel, ipa, ...(await notesArg(notes))]);
+      }
+      const body = await request.json().catch(() => ({}));
+      if (aa[2] === "promote") return await run(["promote", aa[1], String(Number(body.build) || 0), ...(await notesArg(body.notes))]);
+      return await run(["remove", aa[1], body.channel === "public" ? "public" : "beta", String(Number(body.build) || 0)]);
+    } finally {
+      fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
+    }
+  }
   if (sub === "admin/tokens" && method === "GET") {
     const tokens = [];
     let cursor;

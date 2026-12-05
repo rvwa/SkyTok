@@ -20,7 +20,9 @@ const CODE_RE = /^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/;
 const BID_RE = /^[a-z0-9_-]{1,40}$/;
 const FRAMES = ["catears", "catears2", "tilkayo", "lace"];   // the frames a code may give ("frame:<id>")
 const PROMO_BADGES = ["promocoder", "promocoder_secret"];
-const TRIES = 5, TRIES_WINDOW = 600;                  // redeem tries per uid
+// 2.1.61 (owner 05.12: «убери ошибку "слишком много попыток" при обычном вводе»): only WRONG codes count, 10 per 10 min
+// per account; typing the right code again and again (a slow network, a double tap) is never refused.
+const TRIES = 10, TRIES_WINDOW = 600;                 // wrong codes per uid
 const MAX_CODES = 5000;
 const BACKUPS = 20;
 
@@ -53,7 +55,7 @@ function newCode(taken) {
   }
 }
 
-async function create(request, env) {
+async function create(request, env, owner = true) {
   let b;
   try { b = await request.json(); } catch { return json({ error: "bad json" }, 400); }
   if (!b || typeof b !== "object") return json({ error: "bad json" }, 400);
@@ -80,6 +82,8 @@ async function create(request, env) {
   // 2.1.61 (owner: «рамку «кружево» выдавать через админ-панель, бота, промокоды»): "frame:<id>" gives a frame
   if (badges.length > 20 || badges.some((x) => x.startsWith("frame:") ? !FRAMES.includes(x.slice(6)) : (!BID_RE.test(x) || x === "owner")))
     return json({ error: "bad badges" }, 400);
+  // 2.1.61: a code that grants the beta (supporter / developer / beta) or the own gradient only from the owner's token.
+  if (!owner && badges.some((x) => ["developer", "supporter", "beta", "nickgrad"].includes(x) || /^c\d+$/.test(x))) return json({ error: "owner_only" }, 403);
   if (promoBadge !== null && !PROMO_BADGES.includes(promoBadge)) return json({ error: "bad promoBadge" }, 400);
   if (!badges.length && !promoBadge && !fake) return json({ error: "no badges" }, 400);
   const uses = Number(b.uses ?? 1);
@@ -134,15 +138,17 @@ async function revoke(request, env, code) {
   return json({ ok: true, taken });
 }
 
-const tries = new Map();   // uid -> [times]
+const tries = new Map();   // uid -> [times of wrong codes]
 function slowDown(uid) {
   const t = now();
   const list = (tries.get(uid) || []).filter((x) => t - x < TRIES_WINDOW);
-  if (list.length >= TRIES) { tries.set(uid, list); return true; }
-  list.push(t);
   tries.set(uid, list);
+  return list.length >= TRIES;
+}
+function miss(uid) {
+  const t = now();
+  tries.set(uid, [...(tries.get(uid) || []), t]);
   if (tries.size > 20000) for (const [k, v] of tries) if (!v.some((x) => t - x < TRIES_WINDOW)) tries.delete(k);
-  return false;
 }
 
 async function redeem(request, env) {
@@ -155,7 +161,7 @@ async function redeem(request, env) {
   const code = normCode(b.code);
   const promo = await readDoc(env, "promo");
   const p = CODE_RE.test(code) ? promo[code] : null;
-  if (!p) return json({ error: "not_found" }, 404);
+  if (!p) { miss(uid); return json({ error: "not_found" }, 404); }
   if (p.revoked) return json({ error: "revoked" }, 410);
   if (p.until && now() > p.until) return json({ error: "expired" }, 410);
   if ((p.redeemers || []).some((r) => r.uid === uid)) return json({ error: "already" }, 409);
@@ -225,16 +231,42 @@ async function grantlogPut(request, env, uid) {
   return json({ ok: true });
 }
 
-export const isPromoPath = (p) =>
+// 2.1.61: a picture for a fake code, from the admin's gallery. POST /promo/img (admins), body = the JPEG or PNG itself
+// (≤ 2 MB) → {url: "https://skytok.site/pimg/<sha>.jpg"}; GET /pimg/<name> serves it (public, cached for good).
+const PIMG_MAX = 2 * 1024 * 1024;
+const PIMG_RE = /^\/pimg\/([0-9a-f]{24}\.(jpg|png))$/;
+async function uploadImg(request, env) {
+  const buf = new Uint8Array(await request.arrayBuffer());
+  if (buf.length > PIMG_MAX) return json({ error: "too large" }, 413);
+  const png = buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  const jpg = buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if (!png && !jpg) return json({ error: "not an image" }, 400);
+  const d = await crypto.subtle.digest("SHA-256", buf);
+  const name = [...new Uint8Array(d)].slice(0, 12).map((b) => b.toString(16).padStart(2, "0")).join("") + (png ? ".png" : ".jpg");
+  await env.BADGES.put("pimg:" + name, buf);
+  const origin = new URL(request.url).origin.replace(/^http:/, "https:");
+  return json({ url: `${origin}/pimg/${name}` });
+}
+async function serveImg(env, name, head) {
+  const buf = await env.BADGES.get("pimg:" + name, "arrayBuffer");
+  if (!buf) return new Response("not found", { status: 404 });
+  return new Response(head ? null : buf, { headers: { "content-type": name.endsWith(".png") ? "image/png" : "image/jpeg",
+    "cache-control": "public, max-age=31536000, immutable", "access-control-allow-origin": "*" } });
+}
+
+export const isPromoPath = (p) => PIMG_RE.test(p) || p === "/promo/img" ||
   p === "/promo" || p === "/promo.json" || p === "/promo/redeem" || p === "/grantlog.json" ||
   /^\/promo\/[A-Za-z0-9-]{12,14}\/revoke$/.test(p) || /^\/grantlog\/\d{1,30}$/.test(p);
 
 // serialized: the worker's write queue (badges.json, promo and grantlog change under one lock).
-export async function handlePromo(request, env, p, isAdmin, serialized) {
+export async function handlePromo(request, env, p, isAdmin, serialized, ownerOK = () => true) {
   const m = request.method;
+  const pi = p.match(PIMG_RE);
+  if (pi && (m === "GET" || m === "HEAD")) return serveImg(env, pi[1], m === "HEAD");
   if (p === "/promo/redeem" && m === "POST") return serialized(() => redeem(request, env));
   if (!isAdmin(request)) return json({ error: "bad token" }, 401);
-  if (p === "/promo" && m === "POST") return serialized(() => create(request, env));
+  if (p === "/promo" && m === "POST") return serialized(() => create(request, env, ownerOK(request)));
+  if (p === "/promo/img" && m === "POST") return uploadImg(request, env);
   if (p === "/promo.json" && m === "GET") return new Response((await env.BADGES.get("promo")) || "{}", { headers: JSONH });
   if (p === "/grantlog.json" && m === "GET") return new Response((await env.BADGES.get("grantlog")) || "{}", { headers: JSONH });
   const rv = p.match(/^\/promo\/([A-Za-z0-9-]{12,14})\/revoke$/);

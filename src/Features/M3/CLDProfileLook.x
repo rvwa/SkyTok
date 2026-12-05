@@ -232,6 +232,28 @@ static void CLDBioPlate(id comp, UIView *header) {
     plate.backgroundColor = dark ? [UIColor colorWithRed:0.12 + r * 0.06 green:0.12 + g * 0.06 blue:0.14 + b * 0.06 alpha:0.9]
                                  : [UIColor colorWithRed:0.93 + r * 0.03 green:0.93 + g * 0.03 blue:0.95 + b * 0.03 alpha:1];
     plate.hidden = NO;
+    // 2.1.62 (owner's photo: a black box behind «+ Добавить колледж»): a container of TikTok's in the card painted with the
+    // page's own colour (opaque black / white) showed as a box on the card. Such page-coloured containers inside the card
+    // become clear; their chips keep their own colour.
+    {
+        static const void *kClearedKey = &kClearedKey;
+        NSMutableArray<UIView *> *q = [NSMutableArray array];
+        for (UIView *part in @[bio ?: (UIView *)NSNull.null, adv ?: (UIView *)NSNull.null])
+            if ([part isKindOfClass:UIView.class] && [part isDescendantOfView:header]) [q addObject:part];
+        for (int n = 0; q.count && n < 400; n++) {
+            UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+            if (v.hidden || [NSStringFromClass(v.class) hasPrefix:@"CLD"]) continue;
+            [q addObjectsFromArray:v.subviews];
+            UIColor *bg = v.backgroundColor;
+            CGFloat w = 0, al = 0;
+            if (!v.subviews.count || !bg || ![bg getWhite:&w alpha:&al] || al < 0.95) continue;
+            if (!((dark && w < 0.06) || (!dark && w > 0.97))) continue;
+            CGRect r = [v convertRect:v.bounds toView:header];
+            if (!CGRectContainsRect(CGRectInset(f, -2, -2), r)) continue;
+            v.backgroundColor = UIColor.clearColor;
+            objc_setAssociatedObject(v, kClearedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
     // 2.1.58 (owner's photo 2: «капсулы с тг, рекомендовано и т. д. при листании не должны выходить за капсулу»): the row of
     // chips (TikTok's own list, wider than the card) is cut at the card's sides, 10 pt in, like icons scrolled under a
     // folder's edge. The mask is on the component's container, which does not scroll.

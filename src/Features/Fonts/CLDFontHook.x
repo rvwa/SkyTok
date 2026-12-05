@@ -567,6 +567,16 @@ static id CLDRefontLayout(id layout) {
 }
 %end
 
+// 2.1.62 (owner: «так и не пропала штука, что комментарии просто обрезаются, при нажатии «ещё» коммент ещё меньше, при
+// повторном раскрывается, но обрезан»): comment text is in the chosen face from its fonts on (the logs: «already ours»), so
+// TikTok measures it in that face, but its fold («ещё» after a few lines) counts lines a wider face fills sooner, and the
+// opened state is measured again on a path that does not always agree. With the mod's font every comment is shown open
+// from the start: TikTok measures the whole text once, in the face it is drawn in, and there is nothing to fold or cut.
+%hook AWECommentModel
+- (BOOL)isDefaultExpandComment { return gEnabled ? YES : %orig; }
+- (BOOL)isManualExpandComment { return gEnabled ? YES : %orig; }
+%end
+
 // 2.1.1 version gate: a revoked version installs none of these hooks (explicit %ctor instead of Logos auto-init).
 BOOL CLDModDisabled(void);
 %ctor {

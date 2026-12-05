@@ -70,6 +70,41 @@ enum AppFeedAPI {
         return try decoder.decode([AppRelease].self, from: data).sorted { $0.build > $1.build }
     }
 
+    // 1.4.1 (owner 05.12): the owner runs an app's channels from SkyStore (beta.js admin/apps/…, app-release.py).
+    struct AdminFailure: Decodable { let error: String }
+
+    private static func admin(_ path: String, method: String = "POST", body: Data?, contentType: String, extra: [String: String] = [:]) async throws -> Data {
+        guard let t = BetaAccess.credential else { throw BetaError.loginRequired }
+        let url = URL(string: "\(ReleaseSource.base)/beta/admin/apps/\(path)")!
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 600)
+        req.httpMethod = method
+        req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        extra.forEach { req.setValue($1, forHTTPHeaderField: $0) }
+        (await BetaAccess.signedHeaders(t, method: method, url: url)).forEach { req.setValue($1, forHTTPHeaderField: $0) }
+        let (data, resp) = try await URLSession.shared.upload(for: req, from: body ?? Data())
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        guard code == 200 else {
+            throw BetaError.server((try? JSONDecoder().decode(AdminFailure.self, from: data).error) ?? String(code))
+        }
+        return data
+    }
+
+    static func upload(_ appID: String, ipa: URL, channel: String, notes: String) async throws {
+        let data = try Data(contentsOf: ipa)
+        let n = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        let header = n.isEmpty ? [:] : ["x-skytok-notes": (try? JSONSerialization.data(withJSONObject: ["ru": n]))?.base64EncodedString() ?? ""]
+        _ = try await admin("\(appID)/upload?channel=\(channel)", body: data, contentType: "application/octet-stream", extra: header)
+    }
+
+    static func promote(_ appID: String, build: Int) async throws {
+        _ = try await admin("\(appID)/promote", body: try JSONSerialization.data(withJSONObject: ["build": build]), contentType: "application/json")
+    }
+
+    static func remove(_ appID: String, channel: String, build: Int) async throws {
+        _ = try await admin("\(appID)/remove", body: try JSONSerialization.data(withJSONObject: ["channel": channel, "build": build]),
+                            contentType: "application/json")
+    }
+
     /// Beta files need the same headers as the beta feed.
     static func headers(for url: URL) async -> [String: String] {
         guard BetaAccess.isBetaURL(url), let t = BetaAccess.credential else { return [:] }
@@ -178,12 +213,21 @@ final class AppInstaller: ObservableObject, Identifiable {
         return (r.ipa.size, false)
     }
 
+    /// 1.4.1 (owner: «SkyClient не качается, пишет cancelled»): the feed was fetched inside the view's own task, which
+    /// SwiftUI cancels whenever the screen is redrawn or left — URLSession then failed with «cancelled» and the store
+    /// showed no version. The fetch now runs on its own, and a cancelled one is not an error.
     func refresh(beta: Bool) async {
         loading = true
         defer { loading = false }
+        let id = self.id
         do {
-            if beta { betaReleases = try await AppFeedAPI.releases(id, beta: true) } else { releases = try await AppFeedAPI.releases(id, beta: false) }
+            let list = try await Task.detached(priority: .userInitiated) { try await AppFeedAPI.releases(id, beta: beta) }.value
+            if beta { betaReleases = list } else { releases = list }
             feedError = nil
+        } catch let e as URLError where e.code == .cancelled {
+            return
+        } catch is CancellationError {
+            return
         } catch {
             feedError = T("Не удалось загрузить версии: %@", error.localizedDescription)
         }

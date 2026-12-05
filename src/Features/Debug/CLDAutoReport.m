@@ -81,7 +81,7 @@ static void CLDNoteSent(NSString *kind, NSInteger code) {
 static void CLDSendReport(NSString *kind, NSString *text) {
     // 2.1.61: freezes go always (the server keeps 20 a day per phone); the 6 a day are for the rest, so a run of
     // «feature» lines can no longer use up the day before a freeze comes.
-    BOOL urgent = [kind isEqualToString:@"hang"];
+    BOOL urgent = [kind isEqualToString:@"hang"] || [text hasPrefix:@"ui "];   // 2.1.62: interface reports have their own cap
     if (!CLDAutoReportsOn() || (!urgent && !CLDTakeSlot())) return;
     NSString *base = CLDSocialServerBase();
     if (!base) return;
@@ -276,6 +276,51 @@ static void CLDSendHangNow(NSString *stacks, double wait, BOOL still) {
 
 // 2.1.61 (owner: «ты просто не можешь нажимать ничего, те же частицы дождя идут»): a screen that takes no touch while the
 // main thread still answers is not a freeze for the watchdog. CLDTouchWatch.x sends what it found here.
+// 2.1.62 (owner: «сделай возможность в моде прямо баг отправлять, с фото, на сервер»): POST /bug — the words, the
+// photo as JPEG (≤ 1.5 MB), the versions; the server keeps it and the bot hands it to the owner. 5 a day per install.
+void CLDSendBugReport(NSString *text, UIImage *photo, void (^done)(BOOL ok, NSString *msg)) {
+    NSString *base = CLDSocialServerBase();
+    if (!base) { done(NO, @"no server"); return; }
+    NSMutableDictionary *b = [@{ @"install": CLDInstallID(), @"ver": CLD_VERSION, @"build": @(CLD_BUILD),
+                                 @"text": [NSString stringWithFormat:@"%@\n\n— iOS %@, %@, TikTok %@, screen %@", text.length > 1800 ? [text substringToIndex:1800] : text,
+                                           UIDevice.currentDevice.systemVersion ?: @"?", CLDDeviceModel(),
+                                           [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", CLDTopScreen()] } mutableCopy];
+    NSString *uid = [CLDRegistry.shared currentUID];
+    if (uid.length) b[@"uid"] = uid;
+    if (photo) {
+        CGFloat k = MIN(1.0, 1400 / MAX(photo.size.width, photo.size.height));
+        UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
+        f.scale = 1; f.opaque = YES;
+        UIImage *small = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(photo.size.width * k, photo.size.height * k) format:f]
+                          imageWithActions:^(__unused UIGraphicsImageRendererContext *c) { [photo drawInRect:CGRectMake(0, 0, photo.size.width * k, photo.size.height * k)]; }];
+        NSData *jpg = UIImageJPEGRepresentation(small, 0.75);
+        for (CGFloat q = 0.6; jpg.length > 1400000 && q > 0.2; q -= 0.15) jpg = UIImageJPEGRepresentation(small, q);
+        if (jpg.length) b[@"photo"] = [jpg base64EncodedStringWithOptions:0];
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[base stringByAppendingString:@"/bug"]]];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 40;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:b options:0 error:nil];
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(__unused NSData *d, NSURLResponse *r, NSError *e) {
+        NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+        CLDLog(@"reports: bug report → %ld", (long)code);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (code == 204 || code == 200) done(YES, nil);
+            else done(NO, code == 429 ? CLDL(@"Сегодня уже отправлено пять отчётов. Завтра можно ещё.") : code == 413 ? CLDL(@"Фото слишком большое")
+                         : (e.localizedDescription ?: [NSString stringWithFormat:@"%ld", (long)code]));
+        });
+    }] resume];
+}
+
+// 2.1.62: what CLDUICheck.m found drawn wrong (4 a run)
+void CLDAutoReportUI(NSString *kind, NSString *text) {
+    static int sent;
+    CLDLog(@"ui check: %@ — %@", kind, [text componentsSeparatedByString:@"\n"].firstObject);
+    if (sent >= 4) return;
+    sent++;
+    CLDSendReport(@"feature", [NSString stringWithFormat:@"ui %@: %@", kind, text]);
+}
 void CLDAutoReportTouches(NSString *text) {
     static int sent;
     if (sent >= 3) return;

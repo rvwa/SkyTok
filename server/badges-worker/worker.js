@@ -65,12 +65,38 @@ function reservedName(title) {
 function tokenOK(request, env) {
   const given = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
   if (!given) return false;
+  if (ownerTokenOK(request, env)) return true;
   return String(env.WRITE_TOKENS || "")
     .split(",").map((t) => t.trim()).filter(Boolean)
     .some((t) => t.length === given.length && [...t].reduce((a, c, i) => a | (c.charCodeAt(0) ^ given.charCodeAt(i)), 0) === 0);
 }
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: JSON_HEADERS });
+
+// 2.1.61 (security audit 05.12: «чтобы никто не мог получить бету бесплатно»): any WRITE_TOKENS holder could PUT a
+// supporter badge (= the beta) for anyone, and 4 supporters had been given by an admin, not the owner. The badges that
+// open the beta or the own gradient now change only with the owner's own token (OWNER_WRITE_TOKEN); other tokens keep
+// every other badge.
+const PRIVILEGED = new Set(["owner", "developer", "supporter", "beta", "nickgrad"]);
+const isPrivileged = (bid) => PRIVILEGED.has(bid) || /^c\d+$/.test(bid);
+export function ownerTokenOK(request, env) {
+  const given = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+  const t = String(env.OWNER_WRITE_TOKEN || "");
+  return !!t && t.length === given.length && [...t].reduce((a, c, i) => a | (c.charCodeAt(0) ^ given.charCodeAt(i)), 0) === 0;
+}
+function privilegedChange(before, after) {
+  if (String(before._owner || "") !== String(after._owner || "")) return "_owner";
+  const pick = (e) => {
+    if (!e || typeof e !== "object") return "";
+    const list = (Array.isArray(e.badges) ? e.badges : []).filter(isPrivileged).sort();
+    return JSON.stringify(list.map((b) => [b, (e.grants && e.grants[b]) || null, (e.custom && e.custom[b]) ? 1 : 0]).concat([[Array.isArray(e.perms) ? e.perms.sort() : []]]));
+  };
+  for (const uid of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (uid.startsWith("_")) continue;
+    if (pick(before[uid]) !== pick(after[uid])) return uid;
+  }
+  return null;
+}
 
 // Custom badge pictures: /img/<cid>-<version>.png, PNG only, ≤ 128 KB. Names are versioned
 // by the mod, so a stored picture never changes and can be cached for good.
@@ -367,7 +393,7 @@ export default {
       await serialized(() => env.BADGES.put("config", out));
       return json({ ok: true, v: c.v });
     }
-    if (isPromoPath(pathname)) return handlePromo(request, env, pathname, (req) => tokenOK(req, env), serialized);
+    if (isPromoPath(pathname)) return handlePromo(request, env, pathname, (req) => tokenOK(req, env), serialized, (req) => ownerTokenOK(req, env));
     if (pathname === "/me.json" && request.method === "GET")
       return new Response(await meForReaders(env), { headers: JSON_HEADERS });
     if (pathname === "/rec.json" && request.method === "GET")
@@ -428,6 +454,12 @@ export default {
         const cur = (await env.BADGES.get(KEY)) || "{}";
         const want = (request.headers.get("if-match") || "").replace(/"/g, "").trim();
         if (want && want !== await sha256(cur)) return json({ error: "changed", etag: await sha256(cur) }, 412);
+        if (!ownerTokenOK(request, env)) {
+          let before = {};
+          try { before = JSON.parse(cur); } catch { before = {}; }
+          const who = privilegedChange(before, doc);
+          if (who) return json({ error: "owner_only", uid: who }, 403);
+        }
         const n = (Number(await env.BADGES.get("bak:next")) || 0) % BACKUPS;
         await env.BADGES.put("bak:" + n, cur);
         await env.BADGES.put("bak:next", String(n + 1));

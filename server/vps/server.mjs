@@ -76,7 +76,10 @@ class DiskKV {
 const RELEASES = new DiskKV(path.join(DATA, "releases"));
 const BADGES = new DiskKV(path.join(DATA, "badges"));
 const releasesEnv = { RELEASES, ADMIN_TOKEN_SHA256: process.env.ADMIN_TOKEN_SHA256 || "" };
-const badgesEnv = { BADGES, WRITE_TOKENS: process.env.WRITE_TOKENS || "" };
+// 2.1.61: OWNER_WRITE_TOKEN (the owner's own, /etc/skytok/env) is also a write token everywhere, and the only one that may
+// change the badges that open the beta (badges-worker/worker.js).
+const ALL_WRITE_TOKENS = [process.env.WRITE_TOKENS || "", process.env.OWNER_WRITE_TOKEN || ""].filter(Boolean).join(",");
+const badgesEnv = { BADGES, WRITE_TOKENS: ALL_WRITE_TOKENS, OWNER_WRITE_TOKEN: process.env.OWNER_WRITE_TOKEN || "" };
 
 const releasesWorker = (await import(process.env.RELEASES_WORKER || "../releases-worker/worker.js")).default;
 // 1.2.5: scheduled promotes (beta → public at a date the owner picked in the patcher).
@@ -85,7 +88,8 @@ setInterval(() => runSchedule(releasesEnv, process.env.PUBLIC_BASE || "https://s
 const badgesWorker = (await import(process.env.BADGES_WORKER || "../badges-worker/worker.js")).default;
 // 2.1.21: Sky Patcher accounts (login through the SkyTok mod), the product catalog, reviews, Telegram linking.
 const ACCOUNTS = new DiskKV(path.join(DATA, "accounts"));
-const accountsEnv = { ACCOUNTS, BADGES, WRITE_TOKENS: process.env.WRITE_TOKENS || "" };
+badgesEnv.ACCOUNTS = ACCOUNTS;   // 2.1.61: verify.js reads whether an account's Telegram was linked from a verified session
+const accountsEnv = { ACCOUNTS, BADGES, WRITE_TOKENS: ALL_WRITE_TOKENS };
 const accounts = await import(process.env.ACCOUNTS_MODULE || "./accounts.mjs");
 const accountsHooks = {};
 // 2.1.43: the beta channel goes by the account (supporter / developer / owner, verified), not by tester tokens.
@@ -94,8 +98,9 @@ setInterval(() => accounts.sweep(accountsEnv).catch((e) => console.error("accoun
 
 const isBadgesPath = (p) =>
   p === "/badges.json" || p === "/me.json" || p === "/rec.json" || p === "/rebind.json" || p === "/verify.json" ||
-  /^\/verify\/\d{1,30}(\/check)?$/.test(p) ||
+  /^\/verify\/\d{1,30}(\/check|\/tg)?$/.test(p) || /^\/verify\/tg\/[0-9a-f]{20}\/ok$/.test(p) ||
   /^\/(me|sec|rec)\/\d{1,30}$/.test(p) || /^\/rebind\/\d{1,30}(\/ok)?$/.test(p) || /^\/img\/[A-Za-z0-9_-]{1,64}\.png$/.test(p) ||
+  /^\/pimg\/[0-9a-f]{24}\.(jpg|png)$/.test(p) || p === "/promo/img" ||
   p === "/config.json" || p === "/promo" || p === "/promo.json" || p === "/promo/redeem" || p === "/grantlog.json" ||
   /^\/promo\/[A-Za-z0-9-]{12,14}\/revoke$/.test(p) || /^\/grantlog\/\d{1,30}$/.test(p);
 
@@ -330,11 +335,11 @@ async function takeLog(req, res) {
 // merging the same key over 10 minutes. Here: guessing of tokens (with a lockout of unknown devices while it lasts),
 // bursts of «too many requests», crash/hang reports, SkyStore sign-ins and new accounts, disk space, the start itself.
 const EVENTS = path.join(LOG_DIR, "events.jsonl");
-function event(kind, key, text) {
+function event(kind, key, text, photo) {
   try {
     const st = fs.statSync(EVENTS, { throwIfNoEntry: false });
     if (st && st.size > 5 * 1024 * 1024) fs.renameSync(EVENTS, EVENTS + ".1");
-    fs.appendFileSync(EVENTS, JSON.stringify({ t: Date.now(), kind, key, text }) + "\n", { mode: 0o600 });
+    fs.appendFileSync(EVENTS, JSON.stringify({ t: Date.now(), kind, key, text, ...(photo ? { photo } : {}) }) + "\n", { mode: 0o600 });
   } catch (e) { console.error("event:", e.message); }
 }
 const plural = (n, one, few, many) => {
@@ -420,6 +425,42 @@ setInterval(async () => {
 }, 10 * 60_000).unref();
 event("start", "start", "Сервер SkyTok запущен.");
 
+// ---- 2.1.61 (owner 05.12): bug reports from the mod, with a screenshot --------------------------------------------------
+// POST /bug  application/json {install, uid?, ver, build?, text ≤ 2000, photo?: base64 JPEG ≤ 1.5 MB}
+//   → 204 · 400 bad_body · 413 too_large · 429 limit (5 a day per install, 300 a day in all)
+// Kept in /var/lib/skytok/bugs/<date>/<install>-<ms>.json (+ .jpg); the bot sends the owner the text and the photo.
+const BUGS = path.join(DATA, "bugs");
+const BUG_MAX = 2200 * 1024, BUG_PER_INSTALL = 5, BUG_PER_DAY = 300;
+async function takeBug(req, res) {
+  const reply = (status, obj) => { res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }); res.end(obj ? JSON.stringify(obj) : undefined); };
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) { size += c.length; if (size > BUG_MAX) return reply(413, { error: "too_large" }); chunks.push(c); }
+  let b;
+  try { b = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return reply(400, { error: "bad_body" }); }
+  const install = String(b?.install || "");
+  const text = String(b?.text || "").replace(/[\u0000-\u0008\u000b-\u001f]/g, "").trim().slice(0, 2000);
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(install) || !text) return reply(400, { error: "bad_body" });
+  let photo = null;
+  if (b.photo) {
+    try { photo = Buffer.from(String(b.photo), "base64"); } catch { photo = null; }
+    if (!photo || photo.length > 1536 * 1024 || photo[0] !== 0xff || photo[1] !== 0xd8) return reply(400, { error: "bad_photo" });
+  }
+  const day = new Date().toISOString().slice(0, 10);
+  const dir = path.join(BUGS, day);
+  await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+  const names = (await fsp.readdir(dir)).filter((n) => n.endsWith(".json"));
+  if (names.length >= BUG_PER_DAY || names.filter((n) => n.startsWith(install + "-")).length >= BUG_PER_INSTALL) return reply(429, { error: "limit" });
+  const base = path.join(dir, `${install}-${Date.now()}`);
+  const clean = (x, n) => String(x ?? "").replace(/[\u0000-\u001f<>]/g, "").slice(0, n);
+  const rec = { install, uid: clean(b.uid, 30), ver: clean(b.ver, 16), build: clean(b.build, 8), text, at: new Date().toISOString(), photo: !!photo };
+  await fsp.writeFile(base + ".json", JSON.stringify(rec), { mode: 0o600 });
+  if (photo) await fsp.writeFile(base + ".jpg", photo, { mode: 0o600 });
+  event("bug", `bug:${path.basename(base)}`, `Баг-репорт${rec.ver ? ` (SkyTok ${rec.ver}${rec.build ? ` (${rec.build})` : ""})` : ""}${rec.uid ? `, uid ${rec.uid}` : ""}:\n${text}`,
+        photo ? base + ".jpg" : undefined);
+  return reply(204);
+}
+
 const server = http.createServer(async (req, res) => {
   const ip = clientIP(req);
   const write = req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS";
@@ -450,6 +491,11 @@ const server = http.createServer(async (req, res) => {
         audit({ ip, m: req.method, p, s: 429, why: "attack" });
         return tooMany(res, 900);
       }
+    }
+    if (p === "/bug" && req.method === "POST") {
+      await takeBug(req, res);
+      audit({ ip, m: "POST", p, s: res.statusCode, ua: String(req.headers["user-agent"] || "").slice(0, 80) });
+      return;
     }
     if (p === "/logs" && req.method === "POST") {   // 2.1.54: each report in the audit log too (does it arrive?)
       await takeLog(req, res);
@@ -488,8 +534,9 @@ const server = http.createServer(async (req, res) => {
       const response = await accounts.handle(request, accountsEnv, { local, ...accountsHooks });
       if (!local && (response.status === 401 || response.status === 403) && p.startsWith("/account/bot/")) { take("authfail", ip); noteAuthFail(ip, p); }
       if (!local && response.status === 200 && (req.headers.authorization || req.headers["x-skytok-session"])) rememberDevice(req, ip);
-      if (login && response.status === 200) {
-        event("login", `login:${login.uid}`, login.isNew ? `Новый аккаунт в SkyStore: @${login.handle}.` : `Вход в SkyStore: @${login.handle} (новое устройство).`);
+      // 2.1.61 (owner 05.12: «убери уведомления о новых аккаунтах»): only a sign-in to an account that already existed.
+      if (login && response.status === 200 && !login.isNew) {
+        event("login", `login:${login.uid}`, `Вход в SkyStore: @${login.handle} (новое устройство).`);
       }
       if (write || response.status >= 500) audit({ ip, m: req.method, p: p.replace(/[a-z0-9]{16}$/, "…"), s: response.status, ua: String(req.headers["user-agent"] || "").slice(0, 80) });
       await sendResponse(res, response, req.method);
@@ -506,7 +553,8 @@ const server = http.createServer(async (req, res) => {
         else { req.headers["x-skytok-account-role"] = who.role; req.headers["x-skytok-account-name"] = who.name; req.headers["x-skytok-account-uid"] = who.uid; }
       }
     }
-    const request = await toRequest(req, isBadgesPath(p) ? 1024 * 1024 : 8 * 1024 * 1024);
+    const request = await toRequest(req, p === "/promo/img" ? 2.2 * 1024 * 1024 : /^\/beta\/admin\/apps\/[a-z0-9-]+\/upload$/.test(p)
+      ? 400 * 1024 * 1024 : isBadgesPath(p) ? 1024 * 1024 : 8 * 1024 * 1024);
     const waits = [];
     const ctx = { waitUntil: (pr) => waits.push(Promise.resolve(pr).catch((e) => console.error("waitUntil:", e))) };
     const response = isBadgesPath(p)

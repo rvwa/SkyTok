@@ -884,6 +884,11 @@
   "uk": "- Новий вигляд чатів у стилі Material You.",
   "be": "- Новы выгляд чатаў у стылі Material You."
  },
+ "- Новый значок «Баг-хантер».": {
+  "en": "- A new «Bug Hunter» badge icon.",
+  "uk": "- Новий значок «Баг-хантер».",
+  "be": "- Новы значок «Баг-хантар»."
+ },
  "- Новый таббар сам переключается, когда TikTok открывает другую вкладку.": {
   "en": "- The new tab bar follows along when TikTok opens another tab by itself.",
   "uk": "- Новий таббар сам перемикається, коли TikTok відкриває іншу вкладку.",
@@ -1058,6 +1063,11 @@
   "en": "- After choosing “Liquid Glass”, restart TikTok — the mod will remind you.",
   "uk": "- Після вибору «Liquid Glass» треба перезапустити TikTok — мод підкаже.",
   "be": "- Пасля выбару «Liquid Glass» трэба перазапусціць TikTok — мод падкажа."
+ },
+ "- Предпросмотр аватарки в меню показывает любую надетую рамку в форме аватарки.": {
+  "en": "- The avatar preview in the menu shows any frame you wear, in your avatar's shape.",
+  "uk": "- Попередній перегляд аватарки в меню показує будь-яку вдягнену рамку у формі аватарки.",
+  "be": "- Папярэдні прагляд аватаркі ў меню паказвае любую надзетую рамку ў форме аватаркі."
  },
  "- Пресеты конат: свои картинка и звук сохраняются вместе и включаются одним нажатием.": {
   "en": "- Konata presets: your own picture and sound are saved together and turned on with one tap.",
@@ -1293,6 +1303,11 @@
   "en": "- Ad hiding also removes TikTok's official AI-series ads.",
   "uk": "- Приховування реклами прибирає й офіційну рекламу ШІ-серіалів TikTok.",
   "be": "- Хаванне рэкламы прыбірае і афіцыйную рэкламу ШІ-серыялаў TikTok."
+ },
+ "- Со своим шрифтом все комментарии сразу показываются целиком.": {
+  "en": "- With your own font, every comment is shown in full right away.",
+  "uk": "- Зі своїм шрифтом усі коментарі одразу показуються повністю.",
+  "be": "- Са сваім шрыфтам усе каментары адразу паказваюцца цалкам."
  },
  "- Ссылки TikTok из Safari работают всегда, без пункта в меню; видео и хэштеги открываются сразу на своём экране.": {
   "en": "- TikTok links from Safari always work, with no menu item; videos and hashtags open right on their own screen.",

@@ -20,7 +20,7 @@ static NSString *CLDTWView(UIView *v) {
 }
 
 static NSString *CLDTWReport(UIWindow *w, CGPoint p, UIView *hit) {
-    NSMutableString *o = [NSMutableString stringWithFormat:@"touches not handled: 6 taps in 4 s at %@ in %@\n",
+    NSMutableString *o = [NSMutableString stringWithFormat:@"touches not handled: 6 taps nothing took in 4 s at %@ in %@\n",
                           NSStringFromCGPoint(p), NSStringFromClass(w.class)];
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -64,34 +64,44 @@ static NSString *CLDTWReport(UIWindow *w, CGPoint p, UIView *hit) {
     return o;
 }
 
-static double gTapAt[6];
-static CGPoint gTapPt[6];
-static int gTapN;
+// 2.1.62 (the server got 844 «6 taps» reports in a day: double-tap likes, a photo album leafed through, taps on a live):
+// only taps that NOTHING took count — no gesture recognised them and they did not land on an enabled control. Six of those
+// within four seconds, anywhere, are a screen that does not answer.
+static double gDeadAt[6];
+static int gDeadN;
 static double gLastReport;
+static BOOL CLDTWHandled(UITouch *t) {
+    for (UIGestureRecognizer *g in t.gestureRecognizers)
+        if (g.enabled && (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged || g.state == UIGestureRecognizerStateEnded)) return YES;
+    for (UIView *v = t.view; v; v = v.superview) {
+        if ([v isKindOfClass:UIControl.class]) return ((UIControl *)v).enabled;
+        if ([v isKindOfClass:UITableViewCell.class] || [v isKindOfClass:UICollectionViewCell.class]) return YES;   // selection is not a gesture
+        if ([v isKindOfClass:UITextView.class] || [v isKindOfClass:UITextField.class]) return YES;
+    }
+    return NO;
+}
 
 %hook UIApplication
 - (void)sendEvent:(UIEvent *)event {
     %orig;
     if (event.type != UIEventTypeTouches) return;
     UITouch *t = event.allTouches.anyObject;
-    if (t.phase != UITouchPhaseBegan || event.allTouches.count != 1) return;
+    if (t.phase != UITouchPhaseEnded || event.allTouches.count != 1 || t.tapCount < 1) return;
     UIWindow *w = t.window;
     NSString *wc = w ? NSStringFromClass(w.class) : @"";
     if (!w || [wc containsString:@"Keyboard"] || [wc containsString:@"TextEffects"]) return;
+    if (CLDTWHandled(t)) { gDeadN = 0; return; }
     double now = CACurrentMediaTime();
-    CGPoint p = [t locationInView:w];
-    // the same spot (40 pt) again and again
-    if (gTapN && hypot(p.x - gTapPt[(gTapN - 1) % 6].x, p.y - gTapPt[(gTapN - 1) % 6].y) > 40) gTapN = 0;
-    gTapAt[gTapN % 6] = now;
-    gTapPt[gTapN % 6] = p;
-    gTapN++;
-    if (gTapN < 6 || now - gTapAt[(gTapN - 6) % 6] > 4 || now - gLastReport < 600) return;
-    gTapN = 0;
+    gDeadAt[gDeadN % 6] = now;
+    gDeadN++;
+    if (gDeadN < 6 || now - gDeadAt[(gDeadN - 6) % 6] > 4 || now - gLastReport < 600) return;
+    gDeadN = 0;
     gLastReport = now;
     @try {
-        UIView *hit = [w hitTest:p withEvent:event];
+        CGPoint p = [t locationInView:w];
+        UIView *hit = [w hitTest:p withEvent:nil];
         NSString *r = CLDTWReport(w, p, hit);
-        CLDLog(@"touch watch: 6 taps in one spot, report sent (hit %@)", hit ? NSStringFromClass(hit.class) : @"nothing");
+        CLDLog(@"touch watch: 6 taps nothing took, report sent (hit %@)", hit ? NSStringFromClass(hit.class) : @"nothing");
         CLDAutoReportTouches(r);
     } @catch (__unused NSException *e) {}
 }

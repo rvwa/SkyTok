@@ -1,4 +1,5 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+#import <objc/runtime.h>
 #import "CLDSurfaceView.h"
 #import "CLDTheme.h"
 #import "CLDGlassPlate.h"
@@ -105,6 +106,19 @@
             [self insertSubview:_glass atIndex:0];
         }
         [_rim removeFromSuperlayer]; _rim = nil; _rimMask = nil;
+        // 2.1.62 (owner: «на ликвид глас меню, которые вылазят, слишком прозрачные, и то, что на них написано, не видно»):
+        // a surface that pops up over the app (a sheet, a menu) gets a dense veil of the page's colour inside its glass.
+        {
+            CGFloat ink = 1;
+            [t.textPrimary getWhite:&ink alpha:NULL];
+            BOOL lightUI = ink < 0.5;
+            UIColor *veil = _elevated ? [UIColor colorWithWhite:lightUI ? 0.98 : 0.07 alpha:lightUI ? 0.74 : 0.66] : nil;
+            UIColor *had = objc_getAssociatedObject(_glass, @selector(effect));
+            if (!(veil == had || [veil isEqual:had])) {
+                _glass.effect = [CLDTheme glassEffectTint:veil clear:NO interactive:NO];
+                objc_setAssociatedObject(_glass, @selector(effect), veil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
         _glass.layer.cornerRadius = [self shownRadius];
         self.layer.shadowOpacity = _elevated ? 0.22 : 0.0;
         if (_elevated) {

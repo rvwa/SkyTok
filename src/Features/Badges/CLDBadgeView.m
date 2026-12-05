@@ -86,52 +86,48 @@ static UIImage *CLDDrawnGlyph(NSString *name, CGFloat pointSize) {
             [smile stroke];
             CGContextSetBlendMode(cx, kCGBlendModeNormal);
         } else if ([name isEqualToString:@"cld:net"] || [name isEqualToString:@"cld:net2"]) {
-            // 2.1.45 (owner: «иконку баг-хантера переделай в сачок для ловли бабочек»): a handle from the lower left up to a
-            // hoop, and the net hanging from the hoop with its mesh
+            // 2.1.62 (owner: «бейдж баг-хантера странно нарисован»): the net hung over its own handle and its mesh turned
+            // to mush at badge size. Now: a hoop, the bag hanging to the right of it (half-filled: it reads lighter), one
+            // strand down the bag, and the handle from the lower left into the hoop — nothing crosses.
             [UIColor.blackColor setStroke];
-            CGFloat lw = MAX(1.2, S * 0.085);
-            CGPoint hc = CGPointMake(S * 0.62, S * 0.36);
-            CGFloat hr = S * 0.25;
-            UIBezierPath *handle = [UIBezierPath bezierPath];
-            [handle moveToPoint:CGPointMake(S * 0.12, S * 0.88)];
-            [handle addLineToPoint:CGPointMake(hc.x - hr * 0.74, hc.y + hr * 0.74)];
-            handle.lineWidth = lw * 1.2;
-            handle.lineCapStyle = kCGLineCapRound;
-            [handle stroke];
+            CGFloat lw = MAX(1.2, S * 0.08);
+            CGPoint hc = CGPointMake(S * 0.46, S * 0.40);
+            CGFloat hr = S * 0.21;
+            CGPoint (^on)(CGFloat) = ^CGPoint(CGFloat deg) { CGFloat t = deg * M_PI / 180; return CGPointMake(hc.x + hr * cos(t), hc.y + hr * sin(t)); };
+            CGPoint p1 = on(-62), p2 = on(78), tip = CGPointMake(S * 0.93, S * 0.80);
+            UIBezierPath *bag = [UIBezierPath bezierPath];
+            [bag moveToPoint:p1];
+            [bag addQuadCurveToPoint:tip controlPoint:CGPointMake(S * 0.98, S * 0.30)];
+            [bag addQuadCurveToPoint:p2 controlPoint:CGPointMake(S * 0.70, S * 0.86)];
+            [bag addArcWithCenter:hc radius:hr startAngle:78 * M_PI / 180 endAngle:-62 * M_PI / 180 clockwise:NO];
+            [bag closePath];
+            [[UIColor colorWithWhite:0 alpha:0.45] setFill];
+            [bag fill];
+            bag.lineWidth = lw * 0.7;
+            bag.lineJoinStyle = kCGLineJoinRound;
+            [bag stroke];
+            UIBezierPath *strand = [UIBezierPath bezierPath];
+            [strand moveToPoint:on(8)];
+            [strand addQuadCurveToPoint:tip controlPoint:CGPointMake(S * 0.84, S * 0.52)];
+            strand.lineWidth = lw * 0.5;
+            [strand stroke];
             UIBezierPath *hoop = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(hc.x - hr, hc.y - hr, hr * 2, hr * 2)];
             hoop.lineWidth = lw;
             [hoop stroke];
-            // the net: from the hoop's two sides down to a rounded tip below it
-            CGPoint a = CGPointMake(hc.x - hr * 0.95, hc.y + hr * 0.30), b = CGPointMake(hc.x + hr * 0.95, hc.y + hr * 0.30);
-            CGPoint tip = CGPointMake(hc.x + hr * 0.30, S * 0.92);
-            UIBezierPath *bag = [UIBezierPath bezierPath];
-            [bag moveToPoint:a];
-            [bag addQuadCurveToPoint:tip controlPoint:CGPointMake(hc.x - hr * 0.55, S * 0.86)];
-            [bag addQuadCurveToPoint:b controlPoint:CGPointMake(hc.x + hr * 1.15, S * 0.80)];
-            bag.lineWidth = lw * 0.8;
-            bag.lineJoinStyle = kCGLineJoinRound;
-            [bag stroke];
-            CGContextSaveGState(cx);
-            [bag addClip];
-            UIBezierPath *mesh = [UIBezierPath bezierPath];
-            for (int i = 1; i <= 2; i++) {   // two strings down the net and one across it
-                CGFloat f = i / 3.0;
-                [mesh moveToPoint:CGPointMake(a.x + (b.x - a.x) * f, a.y)];
-                [mesh addQuadCurveToPoint:tip controlPoint:CGPointMake(a.x + (b.x - a.x) * f + hr * 0.1, (a.y + tip.y) / 2)];
-            }
-            [mesh moveToPoint:CGPointMake(a.x, (a.y + tip.y) / 2)];
-            [mesh addLineToPoint:CGPointMake(b.x + hr * 0.2, (a.y + tip.y) / 2 - hr * 0.05)];
-            mesh.lineWidth = lw * 0.5;
-            [mesh stroke];
-            CGContextRestoreGState(cx);
+            CGPoint h0 = CGPointMake(S * 0.08, S * 0.92), h1 = on(135);
+            UIBezierPath *handle = [UIBezierPath bezierPath];
+            [handle moveToPoint:h0];
+            [handle addLineToPoint:h1];
+            handle.lineWidth = lw * 1.25;
+            handle.lineCapStyle = kCGLineCapRound;
+            [handle stroke];
             if ([name isEqualToString:@"cld:net2"]) {
-                // level 2 (photo 4): two bands across the handle, cut out of it
+                // level 2: two bands across the handle, cut out of it
                 CGContextSetBlendMode(cx, kCGBlendModeClear);
-                CGPoint h0 = CGPointMake(S * 0.12, S * 0.88), h1 = CGPointMake(hc.x - hr * 0.74, hc.y + hr * 0.74);
                 CGFloat ux = h1.x - h0.x, uy = h1.y - h0.y, len = hypot(ux, uy);
                 ux /= len; uy /= len;
                 for (int i = 0; i < 2; i++) {
-                    CGFloat t = len * (0.55 + 0.16 * i);
+                    CGFloat t = len * (0.42 + 0.18 * i);
                     CGPoint m = CGPointMake(h0.x + ux * t, h0.y + uy * t);
                     UIBezierPath *band = [UIBezierPath bezierPath];
                     [band moveToPoint:CGPointMake(m.x - uy * lw, m.y + ux * lw)];
@@ -380,9 +376,8 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
         chip.clipsToBounds = YES;
         [chip.layer addSublayer:CLDChipGradient(def)];
         UIImageView *glyph = [UIImageView new];
-        glyph.contentMode = UIViewContentModeScaleAspectFit;
         glyph.tintColor = UIColor.whiteColor;
-        glyph.contentMode = UIViewContentModeScaleAspectFill;
+        glyph.contentMode = UIViewContentModeScaleAspectFit;   // 2.1.62 (owner: «бейджи всё так же растягивает»): never filled and cut
         glyph.clipsToBounds = YES;
         CLDSetGlyph(glyph, def);
         [chip addSubview:glyph];

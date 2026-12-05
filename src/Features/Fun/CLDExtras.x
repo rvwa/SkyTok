@@ -343,15 +343,34 @@ static id CLDRepostManager(void) {
     return mgr;
 }
 
-static id CLDAwemeOfItem(id item) {
+// 2.1.62 (the server's reports: «refresh gave 0 videos (9 items)»): TikTok 48 wraps each repost in a model of another
+// shape, and none of the four names held the video. The video is now looked for in every object field of the item, two
+// levels deep (its Objective-C object fields), whatever the wrapper is called.
+static id CLDAwemeIn(id obj, int depth) {
     Class am = NSClassFromString(@"AWEAwemeModel");
-    if ([item isKindOfClass:am]) return item;
-    for (NSString *k in @[@"aweme", @"awemeModel", @"item", @"model"]) {
-        id v = CLDKV(item, k);
+    if (!obj || !am) return nil;
+    if ([obj isKindOfClass:am]) return obj;
+    for (NSString *k in @[@"aweme", @"awemeModel", @"item", @"model", @"feedItem", @"originAweme", @"upvoteAweme"]) {
+        id v = CLDKV(obj, k);
         if ([v isKindOfClass:am]) return v;
+    }
+    if (depth <= 0 || [obj isKindOfClass:NSString.class] || [obj isKindOfClass:NSNumber.class]) return nil;
+    for (Class c = object_getClass(obj); c && c != NSObject.class; c = class_getSuperclass(c)) {
+        unsigned n = 0;
+        Ivar *ivs = class_copyIvarList(c, &n);
+        for (unsigned i = 0; i < n; i++) {
+            const char *t = ivar_getTypeEncoding(ivs[i]);
+            id v = nil;
+            if (t && t[0] == '@') v = object_getIvar(obj, ivs[i]);   // Objective-C object fields only (never a raw pointer)
+            if (!v || v == obj || ![v isKindOfClass:NSObject.class] || [v isKindOfClass:NSArray.class] || [v isKindOfClass:NSDictionary.class]) continue;
+            id found = CLDAwemeIn(v, depth - 1);
+            if (found) { free(ivs); return found; }
+        }
+        free(ivs);
     }
     return nil;
 }
+static id CLDAwemeOfItem(id item) { return CLDAwemeIn(item, 2); }
 
 // One page from the manager: refresh (the first, or again once a page is through: the deleted ones are gone from it),
 // or the next page. `done` gets the videos the manager now holds, or nil when it never answered.
@@ -383,6 +402,17 @@ static void CLDRepostLoad(BOOL more, void (^done)(NSArray *awemes)) {
         if ([dcs isKindOfClass:NSSet.class] || [dcs isKindOfClass:NSArray.class]) for (id dc in dcs) add(dc);
         id map = CLDKV(mgr, @"dataControllerMap");
         if ([map isKindOfClass:NSDictionary.class]) for (id dc in [(NSDictionary *)map allValues]) add(dc);
+        // 2.1.62: by id, through the manager's own data controllers (the map's keys are the videos' ids)
+        if (!out.count && [map isKindOfClass:NSDictionary.class] && [mgr respondsToSelector:NSSelectorFromString(@"dataControllerWithAwemeID:")])
+            for (id key in [(NSDictionary *)map allKeys]) {
+                if (![key isKindOfClass:NSString.class]) continue;
+                id dc = ((id (*)(id, SEL, id))objc_msgSend)(mgr, NSSelectorFromString(@"dataControllerWithAwemeID:"), key);
+                add(dc);
+            }
+        if (!out.count && [src isKindOfClass:NSArray.class] && [(NSArray *)src count]) {
+            static int told;
+            if (told++ < 2) CLDLog(@"reposts: items are %@ — no video found in them", NSStringFromClass([[(NSArray *)src firstObject] class]));
+        }
         CLDLog(@"reposts: %@ gave %lu videos (%lu items)", more ? @"next page" : @"refresh", (unsigned long)out.count,
                (unsigned long)([src isKindOfClass:NSArray.class] ? [(NSArray *)src count] : 0));
         done(out);

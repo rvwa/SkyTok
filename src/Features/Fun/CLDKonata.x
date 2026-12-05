@@ -18,6 +18,7 @@
 #import "CLDLoc.h"
 #import <AVFoundation/AVFoundation.h>
 #import <Photos/Photos.h>
+#import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
 #import "CLDKonata.h"
@@ -1372,7 +1373,37 @@ void CLDKonataPickImage(UIViewController *host, void (^done)(NSString *)) { CLDK
 void CLDKonataPickVideoSound(UIViewController *host, void (^done)(NSString *)) { CLDKonataPickMedia(host, YES, done); }
 static void CLDKonataPickMediaEx(UIViewController *host, BOOL videos, void (^done)(NSString *), void (^onImage)(UIImage *));
 static void CLDKonataPickMedia(UIViewController *host, BOOL videos, void (^done)(NSString *)) { CLDKonataPickMediaEx(host, videos, done, nil); }
-void CLDPickPhoto(UIViewController *host, void (^done)(UIImage *img)) { CLDKonataPickMediaEx(host, NO, nil, done); }
+// 2.1.62 (owner: «когда хочешь поставить своё фото на частицы, просто не открывается галерея»): the own grid left quietly
+// when the host already showed something or iOS had said no to the photos. A picture is now chosen with the system picker,
+// which needs no permission and always opens (from the topmost screen).
+@interface CLDPhotoPickBox : NSObject <PHPickerViewControllerDelegate>
+@property (nonatomic, copy) void (^done)(UIImage *img);
+@end
+@implementation CLDPhotoPickBox
+- (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
+    void (^done)(UIImage *) = self.done;
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    NSItemProvider *ip = results.firstObject.itemProvider;
+    if (!ip || ![ip canLoadObjectOfClass:UIImage.class]) { if (done) done(nil); return; }
+    [ip loadObjectOfClass:UIImage.class completionHandler:^(id<NSItemProviderReading> obj, __unused NSError *e) {
+        dispatch_async(dispatch_get_main_queue(), ^{ if (done) done([(NSObject *)obj isKindOfClass:UIImage.class] ? (UIImage *)obj : nil); });
+    }];
+}
+@end
+void CLDPickPhoto(UIViewController *host, void (^done)(UIImage *img)) {
+    UIViewController *top = host;
+    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) top = top.presentedViewController;
+    if (!top.view.window) return;
+    PHPickerConfiguration *cfg = [[PHPickerConfiguration alloc] init];
+    cfg.filter = [PHPickerFilter imagesFilter];
+    cfg.selectionLimit = 1;
+    PHPickerViewController *pk = [[PHPickerViewController alloc] initWithConfiguration:cfg];
+    CLDPhotoPickBox *box = [CLDPhotoPickBox new];
+    box.done = done;
+    pk.delegate = box;
+    objc_setAssociatedObject(pk, @selector(picker:didFinishPicking:), box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [top presentViewController:pk animated:YES completion:nil];
+}
 static void CLDKonataPickMediaEx(UIViewController *host, BOOL videos, void (^done)(NSString *), void (^onImage)(UIImage *)) {
     if (host.presentedViewController) return;
     [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelReadWrite handler:^(PHAuthorizationStatus status) {

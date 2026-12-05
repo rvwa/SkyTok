@@ -38,6 +38,8 @@ if (!TOKEN) { console.error("TELEGRAM_TOKEN is not set"); process.exit(1); }
 const API = `https://api.telegram.org/bot${TOKEN}`;
 const WRITE_TOKENS = String(process.env.WRITE_TOKENS || "").split(",").map((t) => t.trim()).filter(Boolean);
 if (!WRITE_TOKENS.length) { console.error("WRITE_TOKENS is not set"); process.exit(1); }
+// 2.1.61: the owner's own write token when the server has one (only it may grant the badges that open the beta).
+const WT = String(process.env.OWNER_WRITE_TOKEN || "").trim() || WRITE_TOKENS[0];
 const OWNER_ID = String(process.env.OWNER_ID || "").trim();
 if (!/^\d{5,15}$/.test(OWNER_ID)) { console.error("OWNER_ID is not set"); process.exit(1); }
 const BADGES_BASE = process.env.BADGES_BASE || "http://127.0.0.1:8787";
@@ -196,7 +198,7 @@ async function getBadgesTagged() {
 }
 async function putBadges(doc, etag) {
   const r = await retrying(() => fetch(`${BADGES_BASE}/badges.json`, {
-    method: "PUT", headers: { "content-type": "application/json", authorization: `Bearer ${WRITE_TOKENS[0]}`, ...(etag ? { "if-match": etag } : {}) },
+    method: "PUT", headers: { "content-type": "application/json", authorization: `Bearer ${WT}`, ...(etag ? { "if-match": etag } : {}) },
     body: JSON.stringify(doc),
   }));
   if (r.status === 412) return false;
@@ -236,7 +238,7 @@ async function withRec(e, uid) { e._rec = await recOf(uid); return e; }
 async function setRec(uid, on, body) {
   const r = await retrying(() => fetch(`${BADGES_BASE}/rec/${uid}`, {
     method: on ? "PUT" : "DELETE",
-    headers: { "content-type": "application/json", authorization: `Bearer ${WRITE_TOKENS[0]}` },
+    headers: { "content-type": "application/json", authorization: `Bearer ${WT}` },
     ...(on ? { body: JSON.stringify(body) } : {}),
   }));
   if (!r.ok) throw new Error(`${on ? "PUT" : "DELETE"} rec: ${r.status} ${await r.text().catch(() => "")}`);
@@ -246,7 +248,7 @@ async function setRec(uid, on, body) {
 async function noteGrant(uid, bid, from) {
   const src = from ? `bot:${String(from.username || "owner").replace(/[^A-Za-z0-9_]/g, "").slice(0, 40) || "owner"}` : null;
   await fetch(`${BADGES_BASE}/grantlog/${uid}`, {
-    method: "PUT", headers: { "content-type": "application/json", authorization: `Bearer ${WRITE_TOKENS[0]}` },
+    method: "PUT", headers: { "content-type": "application/json", authorization: `Bearer ${WT}` },
     body: JSON.stringify({ bid, src }),
   }).catch((err) => console.error("grantlog:", err.message));
 }
@@ -308,7 +310,7 @@ async function setBadgeImage(uid, cid, file) {
   if (png.length > 128 * 1024) throw new Error("картинка после сжатия больше 128 КБ");
   const name = `${cid}-${Math.floor(Date.now() / 1000)}.png`;
   const up = await fetch(`${BADGES_BASE}/img/${name}`, {
-    method: "PUT", headers: { "content-type": "image/png", authorization: `Bearer ${WRITE_TOKENS[0]}` }, body: png,
+    method: "PUT", headers: { "content-type": "image/png", authorization: `Bearer ${WT}` }, body: png,
   });
   if (!up.ok) throw new Error(`сервер не принял картинку (${up.status})`);
   return editEntry(uid, cache.get(uid)?.profile, (en) => {
@@ -741,6 +743,7 @@ const HELP_OWNER = () => HELP_ADMIN() + "\n\nВладельцу:" +
   "\n• <code>промокод значки [кол-во|∞] [7д|12ч] [обычный|секретный|без] [заметка]</code>: новый код XXXX-XXXX-XXXX. " +
   "Значки через запятую (<code>supporter,nickgrad</code>, «-»: без значков, тогда укажи «обычный» или «секретный»). По умолчанию: 1 активация, без срока, без значка промокодера." +
   "\n  Пример: <code>промокод supporter 10 7д секретный розыгрыш в тгк</code>" +
+  "\n• <code>фейк скример [кол-во] [7д]</code> или <code>фейк текст …</code> (можно фото с этой подписью): код, который ничего не выдаёт" +
   "\n• <code>промокоды</code>: список; <code>промокод XXXX-XXXX-XXXX</code>: статистика, кто активировал, отзыв." +
   "\nБот отвечает только владельцу.";
 
@@ -758,7 +761,7 @@ async function bugHunterByText(msg, lvl, query) {
 }
 async function badgesApi(method, pathname, body) {
   const r = await fetch(`${BADGES_BASE}${pathname}`, {
-    method, headers: { "content-type": "application/json", authorization: `Bearer ${WRITE_TOKENS[0]}`, "cache-control": "no-store" },
+    method, headers: { "content-type": "application/json", authorization: `Bearer ${WT}`, "cache-control": "no-store" },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   const data = await r.json().catch(() => ({}));
@@ -772,6 +775,37 @@ function promoBadgesText(p) {
   const list = [...p.badges, ...(p.promoBadge ? [p.promoBadge] : [])].map((b) => TITLES[b] || b);
   return list.join(", ") || "нет";
 }
+// 2.1.61 (owner 05.12): fake codes from the bot. «фейк скример [кол-во|∞] [7д|12ч] [заметка]»,
+// «фейк текст <текст до 300 символов>», or a photo with that caption (the picture goes with the text).
+async function fakePromo(msg, args, photo) {
+  const m = args.match(/^(скример|текст)\s*([\s\S]*)$/i);
+  if (!m) return send(msg.chat.id, "Напиши: <code>фейк скример [кол-во|∞] [7д]</code> или <code>фейк текст …</code> (можно фото с такой подписью).");
+  const kind = m[1].toLowerCase() === "скример" ? "screamer" : "text";
+  let rest = m[2].trim(), uses = 1, until = null;
+  if (kind === "screamer") {
+    for (const w of rest.split(/\s+/).filter(Boolean)) {
+      if (/^\d+$/.test(w)) uses = Number(w);
+      else if (w === "∞" || w === "безлимит") uses = 0;
+      else if (/^\d+[дч]$/.test(w)) until = Math.floor(Date.now() / 1000) + Number(w.slice(0, -1)) * (w.endsWith("д") ? 86400 : 3600);
+    }
+    rest = "";
+  }
+  if (kind === "text" && !rest) return send(msg.chat.id, "Нужен текст после «фейк текст».");
+  const fake = { kind, ...(kind === "text" ? { text: rest.slice(0, 300) } : {}) };
+  if (photo && kind === "text") {
+    const f = await tg("getFile", { file_id: photo.file_id });
+    const img = Buffer.from(await (await fetch(`https://api.telegram.org/file/bot${TOKEN}/${f.file_path}`)).arrayBuffer());
+    const up = await fetch(`${BADGES_BASE}/promo/img`, { method: "POST", headers: { authorization: `Bearer ${WT}` }, body: img });
+    const j = await up.json().catch(() => ({}));
+    if (!up.ok) return send(msg.chat.id, `Картинка не загрузилась: ${esc(j.error || up.status)}.`);
+    fake.img = j.url;
+  }
+  const { code } = await badgesApi("POST", "/promo", { badges: [], promoBadge: null, uses, until, fake, by: msg.from.username || "owner" });
+  console.log(`fake promo ${code} created by tg ${msg.from.id}`);
+  return send(msg.chat.id, `🎭 <code>${code}</code>\nФейк: ${kind === "screamer" ? "скример" : "текст" + (fake.img ? " с картинкой" : "")}\n` +
+    `Активаций: ${uses || "без лимита"} · срок: ${until ? "до " + dateRu(until) + " МСК" : "без срока"}`);
+}
+
 async function promoCommand(msg, args) {
   const words = args.split(/\s+/).filter(Boolean);
   const asCode = words.length === 1 && /^[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}$/.test(words[0]);
@@ -833,10 +867,46 @@ async function promoInfo(chat, code, editOf) {
 const BACK_TO_PATCHER = { inline_keyboard: [[{ text: "Вернуться в SkyStore", url: `${PUBLIC_BASE}/open/patcher?to=account` }]] };
 async function accounts(method, pathname, body) {
   const r = await retrying(() => fetch(`${BADGES_BASE}/account/${pathname}`, {
-    method, headers: { authorization: `Bearer ${WRITE_TOKENS[0]}`, "content-type": "application/json" },
+    method, headers: { authorization: `Bearer ${WT}`, "content-type": "application/json" },
     body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000),
   }));
   return { status: r.status, json: await r.json().catch(() => ({})) };
+}
+
+// ---------- 2.1.61 (owner 05.12): the supporters' chat ----------
+// The owner sends /supportchat in the group once (the bot must be its admin with «invite users»). SkyStore gives a person
+// with the beta a one-time pass (accounts.mjs support-chat); they send it here (/start sc_…), the bot spends it for their
+// Telegram id and answers with a join-request link. A join request from that id is approved; anyone else's is declined.
+let supportChat = load("support-chat.json", { id: null });
+let scWaiting = load("sc-waiting.json", {});   // tg id -> {uid, handle, until}
+const SC_TTL = 60 * 60_000;
+async function startSupportChat(msg, code) {
+  if (!supportChat.id) return send(msg.chat.id, "Чат ещё не подключён к боту. Напиши владельцу.");
+  const { status, json } = await accounts("POST", `bot/sc/${code}`, { tg_id: String(msg.from.id) });
+  if (status === 403) return send(msg.chat.id, "У этого аккаунта сейчас нет доступа к бете, поэтому и к чату поддержавших.");
+  if (status === 409) return send(msg.chat.id, "Этот пропуск уже взял другой Telegram. Возьми новый в SkyStore.");
+  if (status !== 200) return send(msg.chat.id, "Пропуск устарел. Нажми «Чат поддержавших» в SkyStore ещё раз.");
+  const link = await tg("createChatInviteLink", { chat_id: supportChat.id, creates_join_request: true,
+    name: `@${String(json.handle || json.uid).slice(0, 28)}`, expire_date: Math.floor((Date.now() + SC_TTL) / 1000) });
+  scWaiting[String(msg.from.id)] = { uid: json.uid, handle: json.handle || "", until: Date.now() + SC_TTL };
+  save("sc-waiting.json", scWaiting);
+  return send(msg.chat.id, "Пропуск принят. Отправь заявку по ссылке, бот одобрит её сам:",
+    { reply_markup: { inline_keyboard: [[{ text: "Вступить в чат поддержавших", url: link.invite_link }]] } });
+}
+async function onJoinRequest(r) {
+  if (!supportChat.id || String(r.chat.id) !== String(supportChat.id)) return;
+  const id = String(r.from.id);
+  const w = scWaiting[id];
+  if (w && Date.now() < w.until) {
+    await tg("approveChatJoinRequest", { chat_id: r.chat.id, user_id: r.from.id });
+    delete scWaiting[id];
+    save("sc-waiting.json", scWaiting);
+    news("support-chat", `В чат поддержавших вошёл ${r.from.username ? "@" + r.from.username : r.from.first_name || id} (SkyStore @${w.handle || w.uid}).`);
+    if (r.invite_link?.invite_link) tg("revokeChatInviteLink", { chat_id: r.chat.id, invite_link: r.invite_link.invite_link }).catch(() => {});
+  } else {
+    await tg("declineChatJoinRequest", { chat_id: r.chat.id, user_id: r.from.id });
+    news("support-chat-no", `Заявка в чат поддержавших отклонена: ${r.from.username ? "@" + r.from.username : r.from.first_name || id} без пропуска из SkyStore.`);
+  }
 }
 
 async function startLink(msg, code) {
@@ -892,11 +962,32 @@ async function onMessage(msg) {
     if (!cmd[2]) return send(msg.chat.id, "Напиши: <code>/card ID или @юзернейм</code>", { reply_to_message_id: msg.message_id });
     return postCard(msg, cmd[2]);
   }
+  // 2.1.61: the owner names the supporters' chat by sending /supportchat in it.
+  if (/^\/supportchat(@\w+)?$/i.test(text) && isOwner(msg.from) && msg.chat.type !== "private") {
+    supportChat = { id: String(msg.chat.id), title: msg.chat.title || "" };
+    save("support-chat.json", supportChat);
+    return send(msg.chat.id, "Это чат поддержавших: бот будет принимать сюда людей с пропуском из SkyStore. Дай боту право приглашать участников.");
+  }
   if (!priv) return;
 
   const low = text.toLowerCase();
   const link = text.match(/^\/start\s+link_([a-z0-9]{16})$/);
   if (link) return startLink(msg, link[1]);
+  // 2.1.61 (owner 05.12): account verification through the bot — only the Telegram already linked to that TikTok account
+  // (from a verified SkyStore session) can confirm it (verify.js approveTg).
+  const scm = text.match(/^\/start\s+sc_([a-z0-9]{16})$/);
+  if (scm) return startSupportChat(msg, scm[1]);
+  const vf = text.match(/^\/start\s+vf_([0-9a-f]{20})$/);
+  if (vf) {
+    const r = await fetch(`${BADGES_BASE}/verify/tg/${vf[1]}/ok`, {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${WT}` },
+      body: JSON.stringify({ tg_id: String(msg.from.id) }),
+    }).catch(() => null);
+    const j = r ? await r.json().catch(() => ({})) : {};
+    if (r && r.ok) return send(msg.chat.id, `Готово: аккаунт <b>@${esc(j.handle || "")}</b> подтверждён. Вернись в SkyTok, он закончит сам.`);
+    if (j.error === "other_tg") return send(msg.chat.id, "Этот Telegram не привязан к тому аккаунту TikTok. Подтверди через Telegram, который ты привязал в SkyStore, или через комментарий.");
+    return send(msg.chat.id, "Ссылка устарела. Начни подтверждение в SkyTok ещё раз.");
+  }
   if (!isOwner(msg.from)) return;   // 2.1.48: silence for everyone but the owner (the link above stays open)
   if (low === "/start" || low.startsWith("/start ") || low === "/help") return send(msg.chat.id, HELP_OWNER());
   if (low === "/logout") {
@@ -905,11 +996,22 @@ async function onMessage(msg) {
     return send(msg.chat.id, "Вышел из админ-панели.");
   }
   if (isOwner(msg.from)) {
+    // 2.1.61: the owner's admin token for the mod's admin panel (the only one that grants supporter / developer now).
+    // Sent in this private chat only and deleted after 2 minutes.
+    if (/^(токен админки|\/admintoken)$/i.test(text)) {
+      if (!process.env.OWNER_WRITE_TOKEN) return send(msg.chat.id, "Токен владельца на сервере не задан.");
+      const m = await send(msg.chat.id, `Токен для админки мода (вставь в «Токен сервера»), сообщение удалится через 2 минуты:\n<tg-spoiler><code>${esc(process.env.OWNER_WRITE_TOKEN)}</code></tg-spoiler>`);
+      tg("deleteMessage", { chat_id: msg.chat.id, message_id: msg.message_id }).catch(() => {});
+      setTimeout(() => tg("deleteMessage", { chat_id: msg.chat.id, message_id: m.message_id }).catch(() => {}), 120_000);
+      return;
+    }
     const bh = text.match(/^(?:баг-?хантер|bughunter|bug\s+hunter)\s+([12])\s+(\S+)$/i);
     if (bh) return bugHunterByText(msg, Number(bh[1]), bh[2]);
     if (/^(промокоды|\/promos)$/i.test(text)) return send(msg.chat.id, await promoListText());
     const pc = text.match(/^(?:промокод|\/promo)(?:\s+([\s\S]+))?$/i);
     if (pc) return promoCommand(msg, (pc[1] || "").trim());
+    const fk = (text || String(msg.caption || "").trim()).match(/^фейк(?:\s+([\s\S]+))?$/i);
+    if (fk) return fakePromo(msg, (fk[1] || "").trim(), imageFileOf(msg));
     const g = text.match(/^(?:выдать\s+админку|\/grant)\s+(@?\S+)/i);
     if (g) return grantAdminByUsername(msg, g[1]);
     if (/^(админы|\/admins)$/i.test(text)) return send(msg.chat.id, adminsListText(), { reply_markup: adminsListMarkup() });
@@ -999,7 +1101,7 @@ async function onCallback(cb) {
     if (!/^\d{5,30}$/.test(a || "")) return answer(cb);
     const ok = kind === "rb";
     const r = await fetch(`${BADGES_BASE}/rebind/${a}${ok ? "/ok" : ""}`, {
-      method: ok ? "POST" : "DELETE", headers: { authorization: `Bearer ${WRITE_TOKENS[0]}` },
+      method: ok ? "POST" : "DELETE", headers: { authorization: `Bearer ${WT}` },
     });
     const done = r.status === 200, gone = r.status === 404;
     const who = cb.from.username ? "@" + cb.from.username : String(cb.from.id);
@@ -1235,11 +1337,23 @@ async function pollPromo() {
 // given or taken outside the bot. The same kind of news within 10 minutes becomes one message.
 const NEWS_WINDOW = 10 * 60_000;
 const newsWindows = new Map();   // key -> {until, count, last}
-function news(key, text) {
+function news(key, text, photo) {
   const w = newsWindows.get(key);
   if (w && Date.now() < w.until) { w.count++; w.last = text; return; }
   newsWindows.set(key, { until: Date.now() + NEWS_WINDOW, count: 0, last: text });
+  if (photo) { sendPhotoFile(OWNER_ID, photo, text).catch((err) => { console.error("news photo:", err.message); send(OWNER_ID, esc(text)).catch(() => {}); }); return; }
   send(OWNER_ID, esc(text)).catch((err) => console.error("news:", err.message));
+}
+// 2.1.61: a bug report's screenshot (a file the server wrote), with the report as its caption.
+async function sendPhotoFile(chat, file, caption) {
+  const form = new FormData();
+  form.append("chat_id", String(chat));
+  form.append("caption", String(caption).slice(0, 1000));
+  form.append("photo", new Blob([fs.readFileSync(file)], { type: "image/jpeg" }), "bug.jpg");
+  const r = await fetch(`${API}/sendPhoto`, { method: "POST", body: form });
+  const j = await r.json().catch(() => ({}));
+  if (!j.ok) throw new Error(j.description || `sendPhoto ${r.status}`);
+  if (String(caption).length > 1000) await send(chat, esc(String(caption).slice(1000)));
 }
 setInterval(() => {
   const now = Date.now();
@@ -1270,7 +1384,11 @@ function pollEvents() {
   eventsAt.size += Buffer.byteLength(text.slice(0, end + 1));
   save("events-offset.json", eventsAt);
   for (const line of text.slice(0, end).split("\n")) {
-    try { const e = JSON.parse(line); if (e && e.key && e.text) news(e.key, e.text); } catch {}
+    try {
+      const e = JSON.parse(line);
+      const photo = e && typeof e.photo === "string" && e.photo.startsWith(path.join(process.env.SKYTOK_DATA || "/var/lib/skytok", "bugs") + "/") ? e.photo : undefined;
+      if (e && e.key && e.text) news(e.key, e.text, photo);
+    } catch {}
   }
 }
 
@@ -1325,7 +1443,7 @@ async function pollBadges() {
   const doc = await getDoc("badges");
   let log = {};
   try {
-    const r = await fetch(`${BADGES_BASE}/grantlog.json`, { headers: { authorization: `Bearer ${WRITE_TOKENS[0]}`, "cache-control": "no-store" } });
+    const r = await fetch(`${BADGES_BASE}/grantlog.json`, { headers: { authorization: `Bearer ${WT}`, "cache-control": "no-store" } });
     if (r.ok) log = await r.json();
   } catch {}
   const now = {};
@@ -1355,7 +1473,7 @@ async function pollBadges() {
 
 let rebindSeen = load("rebind-seen.json", {});   // uid -> request time already announced
 async function pollRebind() {
-  const r = await fetch(`${BADGES_BASE}/rebind.json`, { headers: { authorization: `Bearer ${WRITE_TOKENS[0]}`, "cache-control": "no-store" } });
+  const r = await fetch(`${BADGES_BASE}/rebind.json`, { headers: { authorization: `Bearer ${WT}`, "cache-control": "no-store" } });
   if (r.status !== 200) return;
   const all = await r.json().catch(() => ({}));
   let changed = false;
@@ -1399,7 +1517,7 @@ async function main() {
   for (;;) {
     let updates = [];
     try {
-      updates = await tg("getUpdates", { offset, timeout: 50, allowed_updates: ["message", "callback_query", "inline_query"] });
+      updates = await tg("getUpdates", { offset, timeout: 50, allowed_updates: ["message", "callback_query", "inline_query", "chat_join_request"] });
     } catch (err) {
       console.error("getUpdates:", err.message);
       await sleep(5000);
@@ -1407,7 +1525,8 @@ async function main() {
     }
     for (const u of updates) {
       offset = u.update_id + 1;
-      if (u.inline_query) { onInline(u.inline_query).catch((err) => console.error("inline:", err.message)); continue; }   // never blocks the rest
+      if (u.inline_query) { onInline(u.inline_query).catch((err) => console.error("inline:", err.message)); continue; }
+      if (u.chat_join_request) { onJoinRequest(u.chat_join_request).catch((err) => console.error("join request:", err.message)); continue; }   // never blocks the rest
       try {
         if (u.message) await onMessage(u.message);
         else if (u.callback_query) await onCallback(u.callback_query);

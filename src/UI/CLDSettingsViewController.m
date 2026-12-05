@@ -69,6 +69,7 @@ BOOL CLDSocialLastWasOtherDevice(void);
 void CLDSocialRequestRebind(void (^done)(BOOL ok, NSString *msg));
 void CLDSocialSetRec(NSString *uid, BOOL on, NSString *reason, void (^done)(BOOL ok, NSString *msg));
 void CLDPickPhoto(UIViewController *host, void (^done)(UIImage *img));
+void CLDSendBugReport(NSString *text, UIImage *photo, void (^done)(BOOL ok, NSString *msg));   // CLDAutoReport.m (2.1.62)
 void CLDShowBadgeOrder(UIViewController *host, NSArray<CLDBadgeDef *> *defs, void (^done)(NSArray<NSString *> *order));
 NSURL *CLDEmojiDir(void);
 NSURL *CLDEmojiFileFor(NSString *name);
@@ -496,9 +497,11 @@ static CGFloat CLDScreenCornerRadius(void) {
             CLDRowView *row = rows[i];
             [self addSubview:row];
             if (![row isKindOfClass:CLDRowView.class]) { h += row.bounds.size.height + 16 + (i ? 2 : 0); continue; }   // 2.1.54: an editor
-            row.tileTop = i == 0 ? 14 : 4;
-            row.tileBottom = i + 1 == rows.count ? 14 : 4;
-            row.tileFill = [CLDTheme.shared.textPrimary colorWithAlphaComponent:0.05];
+            // 2.1.62 (owner: «вкладки, которые разворачиваются: не делай, чтобы потом доп подложки появлялись»): what opens is
+            // more of the same card — no plate of its own under each inner row
+            row.tileTop = i == 0 ? 6 : 0;
+            row.tileBottom = i + 1 == rows.count ? 6 : 0;
+            row.tileFill = UIColor.clearColor;
             h += [row preferredHeight] + (i ? 2 : 0);
         }
         self.bounds = CGRectMake(0, 0, 320, h);
@@ -955,7 +958,8 @@ static NSString *CLDHexOfColor(UIColor *c) {
     }
     if ([key isEqualToString:@"_nickColor"]) {   // the nick colour lives on the badges server
         __weak typeof(self) ws = self;
-        CLDSocialPublishMe(@{@"color": [@"#" stringByAppendingString:hex]}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+        [CLDRegistry.shared setNickGradientOn:NO];   // 2.1.62: an own colour turns the gradient off
+        CLDSocialPublishMe(@{@"color": [@"#" stringByAppendingString:hex], @"grad": @NO}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
         return;
     }
     [CLDSettings.shared setObject:hex forKey:key];
@@ -2031,7 +2035,7 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
 - (CLDRowView *)avatarPreviewRow {
     CLDAvatarArt *a = [CLDAvatarArt art];
     a.picture = [self menuCat];
-    a.framed = [[CLDRegistry.shared frameIDForUID:[CLDRegistry.shared currentUID]] isEqualToString:@"rays"];
+    a.frameID = [CLDRegistry.shared frameIDForUID:[CLDRegistry.shared currentUID]];   // 2.1.62: any frame, not only the glow
     return [self previewRow:a height:150];
 }
 // 2.1.30 (the reference's cat card): a cat as wide as the list, r28; a tap opens all the cats.
@@ -2859,21 +2863,23 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     head.clipsToBounds = YES;
     hc.constant = [head preferredHeight];
     UIView *body = head.below;
-    // 2.1.59 (owner: «когда разворачиваешь вкладку, она должна в стиле Material 3 открываться»; M3 Expressive's spatial
-    // spring): the row grows on a soft spring, what opens slides in from just above and fades in, what closes slides up
-    body.transform = CGAffineTransformMakeTranslation(0, -12);
-    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0
-                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+    body.alpha = 1;
+    // 2.1.62 (owner: «возьми у эталона логику сворачивания»): the reference's disclosure exactly — only the height moves,
+    // 180 ms; opening on the emphasized-decelerate curve (0.2, 0, 0, 1), closing on the accelerate one (0.4, 0, 1, 1). What
+    // opens is uncovered by the growing row (clipped), nothing slides or fades; what closes is covered the same way.
+    UICubicTimingParameters *curve = open
+        ? [[UICubicTimingParameters alloc] initWithControlPoint1:CGPointMake(0.2, 0) controlPoint2:CGPointMake(0, 1)]
+        : [[UICubicTimingParameters alloc] initWithControlPoint1:CGPointMake(0.4, 0) controlPoint2:CGPointMake(1, 1)];
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.18 timingParameters:curve];
+    [anim addAnimations:^{
         head.expanded = open;
-        body.alpha = 1;
-        body.transform = CGAffineTransformIdentity;
-        gone.alpha = 0;
-        gone.transform = CGAffineTransformMakeTranslation(0, -12);
         [self.view layoutIfNeeded];
-    } completion:^(__unused BOOL f) {
+    }];
+    [anim addCompletion:^(__unused UIViewAnimatingPosition pos) {
         [gone removeFromSuperview];
         head.clipsToBounds = NO;
     }];
+    [anim startAnimation];
 }
 // The choice under its row: one quiet line per option, the chosen one with a check; a pick applies and folds it.
 - (BOOL)inlineChoiceFor:(CLDRowView *)row options:(NSArray<NSString *> *)options swatches:(NSArray<UIColor *> *)swatches
@@ -3916,6 +3922,12 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self linkRow:@"ellipsis.circle" title:CLDL(@"Журнал и отчёт") subtitle:CLDL(@"логи для разработчика") tap:^{ [ws showMore]; }],
     ]];
     if (reportsRow) [self addSection:CLDL(@"Разделы") rows:@[ reportsRow ]];
+    // 2.1.62 (owner: «сделай возможность в моде прямо баг отправлять, с фото, на сервер»)
+    {
+        CLDRowView *bug = [self linkRow:@"ladybug.fill" title:CLDL(@"Сообщить о баге") subtitle:CLDL(@"текст и фото уйдут разработчику") tap:^{ [ws reportBug]; }];
+        bug.detail = CLDL(@"Опиши, что случилось и где, и приложи фото: снимок экрана под меню или картинку из галереи. Отчёт сразу уходит разработчику. До пяти отчётов в день.");
+        [self addSection:CLDL(@"Разделы") rows:@[ bug ]];
+    }
 
     CLDRowView *exp = [self linkRow:@"square.and.arrow.up" title:CLDL(@"Экспорт") subtitle:CLDL(@"все настройки мода в файл JSON") tap:^{ [ws exportSettings]; }];
     exp.detail = CLDL(@"Сохраняет все настройки мода в файл skytok-settings.json — его можно отправить себе или другу и загрузить через «Импорт настроек».");
@@ -4054,6 +4066,39 @@ static NSString *CLDFold(NSString *s) {
 
 #pragma mark - Импорт / экспорт настроек
 
+- (void)reportBug {
+    __weak typeof(self) ws = self;
+    // the screen under the menu, taken now (before the sheets cover it)
+    UIImage *under = nil;
+    UIViewController *below = self.navigationController.presentingViewController ?: self.presentingViewController;
+    UIView *bv = below.view.window ? below.view : nil;
+    if (bv) under = [[[UIGraphicsImageRenderer alloc] initWithBounds:bv.bounds] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
+        [bv drawViewHierarchyInRect:bv.bounds afterScreenUpdates:NO];
+    }];
+    [CLDSheet showTextFieldFrom:self title:CLDL(@"Что случилось?") placeholder:CLDL(@"где и что пошло не так") text:nil onDone:^(NSString *text) {
+        NSString *t = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (t.length < 3) return;
+        void (^send)(UIImage *) = ^(UIImage *photo) {
+            CLDDownloadHUD *hud = [CLDDownloadHUD showInKeyWindow];
+            CLDSendBugReport(t, photo, ^(BOOL ok, NSString *msg) {
+                if (ok) [hud finishWithTitle:CLDL(@"Отчёт отправлен") subtitle:CLDL(@"спасибо, разработчик посмотрит")];
+                else [hud failWithTitle:msg ?: CLDL(@"Не получилось")];
+            });
+        };
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            NSMutableArray *acts = [NSMutableArray array], *syms = [NSMutableArray array];
+            if (under) { [acts addObject:CLDL(@"Снимок экрана под меню")]; [syms addObject:@"rectangle.dashed"]; }
+            [acts addObjectsFromArray:@[CLDL(@"Из галереи"), CLDL(@"Без фото")]];
+            [syms addObjectsFromArray:@[@"photo", @"text.alignleft"]];
+            [CLDSheet showActionsFrom:ws title:CLDL(@"Фото к отчёту") subtitle:nil actions:acts symbols:syms destructive:-1 onPick:^(NSInteger i) {
+                NSInteger k = under ? i : i + 1;
+                if (k == 0) send(under);
+                else if (k == 1) CLDPickPhoto(ws, ^(UIImage *img) { send(img); });
+                else send(nil);
+            }];
+        });
+    }];
+}
 - (void)exportSettings {
     NSDictionary *all = [CLDSettings.shared exportAll];
     NSData *json = [NSJSONSerialization dataWithJSONObject:@{ @"skytok": CLDVersionString(), @"settings": all }
@@ -5137,6 +5182,8 @@ extern NSInteger CLDBadgeFrameKind(NSString *bid);
             return;
         }
         NSString *h = [ws paletteHex][(NSUInteger)i];
+        // 2.1.62: a colour picked turns the gradient off (here and for everyone); «Обычный» leaves it as it was
+        if (h.length) [CLDRegistry.shared setNickGradientOn:NO];
         CLDSocialPublishMe(@{@"color": h.length ? h : NSNull.null, @"grad": @([CLDRegistry.shared nickGradientOn])},
                            ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
     }];

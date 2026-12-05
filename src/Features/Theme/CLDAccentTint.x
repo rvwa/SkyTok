@@ -480,12 +480,6 @@ BOOL CLDModDisabled(void);
 }
 %end
 
-%hook UIColor
-+ (UIColor *)colorWithRed:(CGFloat)red green:(CGFloat)green blue:(CGFloat)blue alpha:(CGFloat)alpha {
-    UIColor *c = %orig;
-    return CLDTintColor(c);
-}
-%end
 
 // 0.69: the mod's own named layers («cld.…»: the konata wave, colour swatches, avatar outline)
 // carry colours the user picked — a red wave or swatch must stay red.
@@ -513,6 +507,15 @@ static BOOL CLDShapeIsArtwork(CALayer *l) {
     UIView *h = l.superlayer ? CLDHostView(l) : nil;
     return h && CLDInArtworkContext(h);
 }
+// 2.1.62 (owner's photo: in «Цвет ника» Red showed blue, Light blue showed violet): a colour the mod makes itself (the
+// palette, a picked colour) is never moved into the accent's brand bands; only TikTok's own colours are.
+%hook UIColor
++ (UIColor *)colorWithRed:(CGFloat)red green:(CGFloat)green blue:(CGFloat)blue alpha:(CGFloat)alpha {
+    UIColor *c = %orig;
+    return CLDFromMod(__builtin_return_address(0)) ? c : CLDTintColor(c);
+}
+%end
+
 %hook CAShapeLayer
 - (void)setFillColor:(CGColorRef)color {
     %orig(CLDFromMod(__builtin_return_address(0)) || CLDOwnLayer((CALayer *)self) || CLDShapeIsArtwork((CALayer *)self) ? color : CLDTintCG(color));
@@ -700,9 +703,22 @@ static UIColor *CLDDarkChrome(CGColorRef color, id delegate) {
     return out;
 }
 
+// 2.1.62: UIView's backgroundColor reaches the layer through UIKit, so the caller seen there is UIKit: a view painted by the
+// mod is marked for the length of that call.
+static __thread BOOL gModPaint;
+%hook UIView
+- (void)setBackgroundColor:(UIColor *)color {
+    if (!CLDFromMod(__builtin_return_address(0))) { %orig; return; }
+    BOOL was = gModPaint;
+    gModPaint = YES;
+    %orig;
+    gModPaint = was;
+}
+%end
+
 %hook CALayer
 - (void)setBackgroundColor:(CGColorRef)color {
-    if (CLDFromMod(__builtin_return_address(0)) || CLDOwnLayer((CALayer *)self)) {
+    if (gModPaint || CLDFromMod(__builtin_return_address(0)) || CLDOwnLayer((CALayer *)self)) {
         %orig(color);
         return;
     }

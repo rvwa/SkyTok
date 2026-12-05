@@ -38,10 +38,16 @@ const UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/6
 const CODE_LIVES = 3 * 60;         // s: a code is good this long (the one before it as long again after a fresh one); owner 02.12: 3 minutes
 const ASKERS = 5;                  // codes out per account at once, one per asking phone
 const TOKENS = 5;                  // phones (or reinstalls) verified per account at once
-const TRIES = 40;                  // checks per code
-const SPACING = 3;                 // s between two checks of one code
-const READS_PER_MIN = 30;          // TikTok pages read per minute, all accounts together
-const PAGES = 8;                   // comment pages (50 each) read per check
+// 2.1.61 (owner 05.12: «авто вериф не работает»; the log of 04.12: 4338 «busy» 503 and 936 «too many» 429 against 128
+// verified): every check used to read up to 8 comment pages for itself under one budget of 30 pages a minute for all.
+// Now one scan of a video serves every check waiting on it (commentsOf), checks are cheap and may come often, and a code
+// found a little after it ran out still counts (the comment was written while it lived).
+const TRIES = 400;                 // checks per code (each only looks at the shared scan)
+const SPACING = 2;                 // s between two checks of one code
+const GRACE = 120;                 // s a code is still accepted after CODE_LIVES (TikTok shows a new comment with a delay)
+const READS_PER_MIN = 40;          // TikTok pages read per minute, all accounts together
+const PAGES = 12;                  // comment pages (50 each) one scan reads
+const SCAN_EVERY = 12;             // s: a video's comments are read again at most this often
 
 const JSONH = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "access-control-allow-origin": "*" };
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: JSONH });
@@ -109,24 +115,54 @@ async function isAuthorsVideo(aweme) {
   return author === AUTHOR_ID;
 }
 
+// One shared scan per video: {at, list: [{uid, text, cid, name}]}; checks waiting on it share the one in flight.
+const scans = new Map();
+async function commentsOf(aweme) {
+  const s = scans.get(aweme);
+  if (s && s.list && Date.now() / 1000 - s.at < SCAN_EVERY) return s.list;
+  if (s && s.pending) return s.pending;
+  const pending = (async () => {
+    const list = [];
+    let cursor = 0, read = 0;
+    for (let page = 0; page < PAGES; page++) {
+      if (!aReadToSpare()) break;
+      let j;
+      try {
+        j = await tiktok(`https://www.tiktok.com/api/comment/list/?aid=1988&aweme_id=${aweme}&count=50&cursor=${cursor}`, "json");
+      } catch (e) { if (!read) throw e; break; }
+      read++;
+      for (const c of j.comments || []) {
+        for (const x of [c, ...(c.reply_comment || [])]) {
+          const who = x.user || {};
+          list.push({ uid: String(who.uid || ""), text: String(x.text || "").toLowerCase(), cid: String(x.cid || ""), name: String(who.unique_id || "") });
+        }
+      }
+      if (!j.has_more) break;
+      cursor = Number(j.cursor) || cursor + 50;
+    }
+    if (!read) {
+      // Nothing could be read now: an older scan still answers; with none, the check is asked to come back.
+      if (s && s.list) return s.list;
+      throw Object.assign(new Error("busy"), { busy: true });
+    }
+    return list;
+  })();
+  scans.set(aweme, { ...(s || {}), pending });
+  try {
+    const list = await pending;
+    scans.set(aweme, { at: Date.now() / 1000, list });
+    if (scans.size > 50) scans.delete(scans.keys().next().value);
+    return list;
+  } catch (e) {
+    scans.set(aweme, { ...(s || {}), pending: null });
+    throw e;
+  }
+}
+
 // The account's comment with one of the codes under the video: {cid, name} or null.
 async function findComment(aweme, uid, codes) {
-  let cursor = 0;
-  for (let page = 0; page < PAGES; page++) {
-    if (!aReadToSpare()) throw Object.assign(new Error("busy"), { busy: true });
-    const j = await tiktok(`https://www.tiktok.com/api/comment/list/?aid=1988&aweme_id=${aweme}&count=50&cursor=${cursor}`, "json");
-    const all = [];
-    for (const c of j.comments || []) { all.push(c); for (const r of c.reply_comment || []) all.push(r); }
-    for (const c of all) {
-      const who = c.user || {};
-      if (String(who.uid || "") !== uid) continue;
-      const text = String(c.text || "").toLowerCase();
-      if (codes.some((code) => text.includes(code))) return { cid: String(c.cid || ""), name: String(who.unique_id || "") };
-    }
-    if (!j.has_more) break;
-    cursor = Number(j.cursor) || cursor + 50;
-  }
-  return null;
+  const c = (await commentsOf(aweme)).find((x) => x.uid === uid && codes.some((code) => x.text.includes(code)));
+  return c ? { cid: c.cid, name: c.name } : null;
 }
 
 // ---- the endpoints -------------------------------------------------------------------------------------------------
@@ -176,9 +212,11 @@ async function check(request, env, uid) {
   const asks = Array.isArray(doc.asks) ? doc.asks : [];
   const mine = asks.find((a) => a.holder === body.holder);
   if (!mine) return json({ error: "ask first" }, 410);
+  // 2.1.61: confirmed in Telegram by the account's own linked Telegram (askTg / approveTg): no comment needed.
+  if (mine.tg && mine.tg.ok) return issue(env, uid, t, { cid: "", name: mine.tg.name || "", aweme: "" });
   const codes = [];
-  if (t - mine.made <= CODE_LIVES) codes.push(mine.code);
-  if (mine.was && t - mine.wasMade <= CODE_LIVES) codes.push(mine.was);
+  if (t - mine.made <= CODE_LIVES + GRACE) codes.push(mine.code);
+  if (mine.was && t - mine.wasMade <= CODE_LIVES + GRACE) codes.push(mine.was);
   if (!codes.length) return json({ error: "expired" }, 410);
   if (mine.tried >= TRIES) return json({ error: "too many tries" }, 429);
   if (t - (mine.last || 0) < SPACING) return json({ error: "too often", wait: SPACING - (t - (mine.last || 0)) }, 429);
@@ -197,7 +235,10 @@ async function check(request, env, uid) {
     return json({ error: "tiktok did not answer" }, 502);
   }
   if (!found) return json({ error: "not found" }, 404);
+  return issue(env, uid, t, { ...found, aweme: found.aweme || aweme });
+}
 
+async function issue(env, uid, t, found) {
   const token = hex(random(32));
   const vt = await readJSON(env, "vt:" + uid, { tokens: [] });
   const tokens = Array.isArray(vt.tokens) ? vt.tokens : [];
@@ -205,7 +246,52 @@ async function check(request, env, uid) {
   tokens.splice(TOKENS);
   await env.BADGES.put("vt:" + uid, JSON.stringify({ tokens, name: found.name, at: t }));
   await env.BADGES.delete("vf:" + uid);   // every outstanding code for this account goes: it is verified now
-  return json({ verified: true, token, cid: found.cid, aweme: found.aweme || aweme, name: found.name });
+  return json({ verified: true, token, cid: found.cid, aweme: found.aweme, name: found.name });
+}
+
+// ---- 2.1.61 (owner 05.12): the second way, through the bot -----------------------------------------------------------
+// Proof of owning the TikTok account: its SkyStore account has a Telegram linked from a session that was already
+// verified (accounts.mjs: users/<uid>.tg.proof). The phone asks for a one-time code, opens the bot with it, and the bot
+// confirms only if the Telegram user who opened it is that very linked Telegram. The next /check then gets the token.
+//   POST /verify/<uid>/tg           {holder} → {link, until}   409 {error: "no_tg"} when no proven Telegram is linked
+//   POST /verify/tg/<code>/ok       admins (the bot): {tg_id} → {ok, uid, handle}   403 {error: "other_tg"} · 410 expired
+const TG_LIVES = 10 * 60;
+async function linkedTg(env, uid) {
+  if (!env.ACCOUNTS) return null;
+  try { const u = await env.ACCOUNTS.get(`users/${uid}`, "json"); return u && u.tg && u.tg.proof ? { id: String(u.tg.id), handle: u.handle || "" } : null; }
+  catch { return null; }
+}
+async function askTg(request, env, uid) {
+  let body;
+  try { body = await request.json(); } catch { body = {}; }
+  if (!isHolder(body && body.holder)) return json({ error: "holder" }, 400);
+  const doc = await readJSON(env, "vf:" + uid, { asks: [] });
+  const mine = (doc.asks || []).find((a) => a.holder === body.holder);
+  if (!mine) return json({ error: "ask first" }, 410);
+  const tg = await linkedTg(env, uid);
+  if (!tg) return json({ error: "no_tg" }, 409);
+  const t = now();
+  const code = hex(random(10));
+  mine.tg = { code, made: t, ok: false };
+  await env.BADGES.put("vf:" + uid, JSON.stringify(doc));
+  await env.BADGES.put("vtg:" + code, JSON.stringify({ uid, holder: body.holder, made: t }));
+  return json({ link: `https://t.me/SkyTok_Robot?start=vf_${code}`, until: t + TG_LIVES });
+}
+async function approveTg(request, env, code) {
+  let body;
+  try { body = await request.json(); } catch { body = {}; }
+  const rec = await readJSON(env, "vtg:" + code, null);
+  if (!rec || now() - rec.made > TG_LIVES) return json({ error: "expired" }, 410);
+  const tg = await linkedTg(env, rec.uid);
+  if (!tg || tg.id !== String(body && body.tg_id || "")) return json({ error: "other_tg" }, 403);
+  const doc = await readJSON(env, "vf:" + rec.uid, { asks: [] });
+  const mine = (doc.asks || []).find((a) => a.holder === rec.holder);
+  if (!mine || !mine.tg || mine.tg.code !== code) return json({ error: "expired" }, 410);
+  mine.tg.ok = true;
+  mine.tg.name = tg.handle;
+  await env.BADGES.put("vf:" + rec.uid, JSON.stringify(doc));
+  await env.BADGES.delete("vtg:" + code);
+  return json({ ok: true, uid: rec.uid, handle: tg.handle });
 }
 
 export async function handleVerify(request, env, path, isAdmin) {
@@ -224,6 +310,14 @@ export async function handleVerify(request, env, path, isAdmin) {
     }
     return new Response("method not allowed", { status: 405 });
   }
+  const ok = path.match(/^\/verify\/tg\/([0-9a-f]{20})\/ok$/);
+  if (ok) {
+    if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
+    if (!isAdmin(request)) return json({ error: "bad token" }, 401);
+    return approveTg(request, env, ok[1]);
+  }
+  const tgm = path.match(/^\/verify\/(\d{1,30})\/tg$/);
+  if (tgm) return request.method === "POST" ? askTg(request, env, tgm[1]) : new Response("method not allowed", { status: 405 });
   const m = path.match(/^\/verify\/(\d{1,30})(\/check)?$/);
   if (!m) return null;
   const uid = m[1];

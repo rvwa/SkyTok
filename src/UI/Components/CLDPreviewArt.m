@@ -10,6 +10,7 @@
 #import "CLDLoc.h"
 
 UIImage *CLDAvatarFramePreview(NSInteger kind);
+UIImage *CLDFramePreviewImage(NSString *fid, NSInteger shape, BOOL spin, BOOL dark, CGFloat *span);   // CLDAvatarHook.x
 
 @interface CLDPhoneArt (Step)
 - (void)step:(CADisplayLink *)l;
@@ -429,6 +430,7 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
 - (void)changed:(__unused NSNotification *)n { dispatch_async(dispatch_get_main_queue(), ^{ [self setNeedsLayout]; }); }
 - (void)setPicture:(UIImage *)picture { _picture = picture; [self setNeedsLayout]; }
 - (void)setFramed:(BOOL)framed { _framed = framed; [self setNeedsLayout]; }
+- (void)setFrameID:(NSString *)frameID { _frameID = [frameID copy]; [self setNeedsLayout]; }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -447,10 +449,16 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
     _mask.frame = _pic.bounds;
     CGRect in = _pic.bounds;
     _mask.path = (spin ? [CLDShapes spinPathForShape:shape inRect:in] : [CLDShapes avatarPathForShape:shape inRect:in]).CGPath;
-    // the frame picture is twice the avatar's side, its circle = the avatar
-    _glow.frame = CGRectInset(a, -d / 2, -d / 2);
-    _glow.contents = self.framed ? (__bridge id)CLDAvatarFramePreview(200).CGImage : nil;
+    // the frame worn, in the avatar's shape; its picture's side in avatar diameters comes with it
+    NSString *fid = self.frameID ?: (self.framed ? @"rays" : nil);
+    CGFloat span = 2;
+    UIImage *fimg = fid ? CLDFramePreviewImage(fid, shape, spin, self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark, &span) : nil;
+    _glow.frame = CGRectInset(a, -d * (span - 1) / 2, -d * (span - 1) / 2);
+    _glow.contents = (__bridge id)fimg.CGImage;
+    _glow.contentsGravity = kCAGravityResizeAspect;
+    _glow.zPosition = [fid isEqualToString:@"rays"] ? 0 : 5;   // the glow under the picture, the others over it
     [CATransaction commit];
+    [CLDShapes spinLayer:_glow seconds:secs on:spin && ([fid isEqualToString:@"rays"] || [fid isEqualToString:@"lace"])];
     [CLDShapes spinLayer:_mask seconds:secs on:spin && !NO /* 2.1.31: Reduce Motion does not change the mod (owner) */ base:_pic];
 }
 @end
