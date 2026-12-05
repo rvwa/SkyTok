@@ -228,6 +228,7 @@ function publicUser(u, docs) {
     uid: u.uid, handle: u.handle, nick: u.nick || u.handle, avatar: u.avatar || null,
     style: styleFor(u.uid, docs),
     tg: u.tg && !u.hideTg ? u.tg.username || null : null,
+    bio: u.bio || null,   // 1.4.2 (owner: «кастомить профиль в патчере, добавлять описания»)
   };
 }
 function privateUser(u, docs) {
@@ -354,7 +355,15 @@ export async function handle(request, env, { local }) {
   const um = p.match(/^\/u\/(\d{1,30})\.json$/);
   if (um && m === "GET") {
     const u = await getUser(env, um[1]);
-    return u ? json(publicUser(u, await badgeDocs(env))) : json({ error: "not_found" }, 404);
+    if (!u) return json({ error: "not_found" }, 404);
+    // 1.4.2 (owner: «все отзывы твои написанные там отображаются»): the person's reviews, newest first
+    const reviews = [];
+    for (const prod of await products()) {
+      const r = (await readDoc(env, `reviews/${prod.id}`))[u.uid];
+      if (r) reviews.push({ product: prod.id, name: prod.name, stars: r.stars, text: r.text, at: r.edited || r.at });
+    }
+    reviews.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    return json({ ...publicUser(u, await badgeDocs(env)), reviews });
   }
   const av = p.match(/^\/account\/avatar\/(\d{1,30}-\d{1,16}\.(jpg|png))$/);
   if (av && m === "GET") {
@@ -621,6 +630,7 @@ export async function handle(request, env, { local }) {
     return serialized(async () => {
       const cur = await getUser(env, u.uid);
       if ("hideTg" in b) cur.hideTg = !!b.hideTg;
+      if ("bio" in b) { const t = cleanText(b.bio, 160); if (t) cur.bio = t; else delete cur.bio; }
       await putUser(env, cur);
       return json({ ok: true, user: privateUser(cur, await badgeDocs(env)) });
     });

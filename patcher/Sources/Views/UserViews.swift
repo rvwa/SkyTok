@@ -118,15 +118,20 @@ struct Stars: View {
 struct ProfileSheet: View {
     @Environment(\.dismiss) private var dismiss
     let user: PublicUser
+    /// 1.4.2: the full profile (description, reviews) is read when the sheet opens.
+    @State private var full: PublicUser?
+    private var shown: PublicUser { full ?? user }
 
     var body: some View {
         ZStack {
             Palette.bg.ignoresSafeArea()
+            ScrollView {
             VStack(spacing: 14) {
                 HStack {
                     Spacer()
                     Button { dismiss() } label: {
                         Image(systemName: "xmark.circle.fill").font(.system(size: 28)).foregroundColor(Palette.muted)
+                            .frame(width: 44, height: 44)
                     }
                     .accessibilityLabel(T("Закрыть"))
                 }
@@ -145,16 +150,46 @@ struct ProfileSheet: View {
                     }
                     .card(padding: 14)
                 }
-                if let tg = user.tg, let url = URL(string: "https://t.me/\(tg)") {
-                    Link(destination: url) { Label("Telegram", systemImage: "paperplane.fill") }
-                        .buttonStyle(PrimaryButtonStyle())
+                if let bio = shown.bio, !bio.isEmpty {
+                    Text(bio).font(Font2.rounded(15)).foregroundColor(Palette.text)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
+                // 1.4.2 (owner: «при переходе на их профиль можешь перейти на соц.сети»)
+                HStack(spacing: 10) {
+                    if let url = URL(string: "https://www.tiktok.com/@\(user.handle)") {
+                        Link(destination: url) { Label("TikTok", systemImage: "music.note") }.buttonStyle(SecondaryButtonStyle())
+                    }
+                    if let tg = shown.tg, let url = URL(string: "https://t.me/\(tg)") {
+                        Link(destination: url) { Label("Telegram", systemImage: "paperplane.fill") }.buttonStyle(SecondaryButtonStyle())
+                    }
+                }
+                if let rs = full?.reviews, !rs.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(T("Отзывы")).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
+                        ForEach(rs) { r in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    Text(r.name).font(Font2.rounded(15, .semibold)).foregroundColor(Palette.text)
+                                    Stars(value: Double(r.stars), size: 12)
+                                }
+                                if !r.text.isEmpty {
+                                    Text(r.text).font(Font2.rounded(14)).foregroundColor(Palette.muted).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .card(padding: 14)
+                }
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
+            .padding(.bottom, 24)
+            }
         }
         .preferredColorScheme(.dark)
+        .task { if let p = try? await AccountAPI.user(user.uid) { full = p } }
     }
 }
 

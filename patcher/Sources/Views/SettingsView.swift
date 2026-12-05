@@ -319,6 +319,8 @@ struct AccountView: View {
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
 
+            BioEditor(current: u.bio ?? "")
+
             VStack(alignment: .leading, spacing: 6) {
                 SettingsSection("Telegram")
                 if let tg = u.tg {
@@ -365,5 +367,39 @@ struct AccountView: View {
         .confirmationDialog(T("Отвязать Telegram?"), isPresented: $confirmUnlink, titleVisibility: .visible) {
             Button(T("Отвязать"), role: .destructive) { Task { await account.unlinkTelegram() } }
         }
+    }
+}
+
+/// 1.4.2 (owner: «кастомить профиль в патчере, добавлять описания»): a short description everyone sees on the profile.
+struct BioEditor: View {
+    @EnvironmentObject var account: AccountStore
+    let current: String
+    @State private var text = ""
+    @State private var saving = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SettingsSection(T("Описание профиля"))
+            TextField(T("Пара слов о себе"), text: $text)
+                .font(Font2.rounded(16)).foregroundColor(Palette.text)
+                .padding(.horizontal, 14).frame(minHeight: 48)
+                .background(RoundedRectangle(cornerRadius: Shape3.medium, style: .continuous).fill(Palette.surface))
+                .onChange(of: text) { t in if t.count > 160 { text = String(t.prefix(160)) } }
+            HStack {
+                Text("\(text.count)/160").font(Font2.rounded(12)).foregroundColor(Palette.muted)
+                Spacer()
+                if text != current {
+                    Button {
+                        saving = true
+                        Task { _ = await account.setBio(text.trimmingCharacters(in: .whitespacesAndNewlines)); saving = false }
+                    } label: {
+                        if saving { ProgressView().tint(Palette.sky) } else { Text(T("Сохранить")) }
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .disabled(saving)
+                }
+            }
+        }
+        .onAppear { text = current }
     }
 }

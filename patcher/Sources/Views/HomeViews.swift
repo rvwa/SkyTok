@@ -209,7 +209,9 @@ struct BetaLockedView: View {
         VStack(alignment: .leading, spacing: 12) {
             switch model.betaDenied {
             case .some(.verifyRequired):
-                Label(T("Подтверди аккаунт в SkyTok: «Мои значки» → «Подтвердить аккаунт». Потом войди в SkyStore заново."),
+                // 1.4.2 (owner 05.12: «не проверяет вериф аккаунта, хотя он сделан»): the SkyStore session was made before the
+                // account was verified, and only a sign-in through SkyTok carries the verification. One tap below does it.
+                Label(T("Аккаунт подтверждён позже, чем ты вошёл в SkyStore. Войди заново через SkyTok: вход передаст подтверждение. Если аккаунт ещё не подтверждён: SkyTok → «Мои значки» → «Подтвердить аккаунт»."),
                       systemImage: "checkmark.shield")
             case .some(.noSupport):
                 Label(T("У этого аккаунта нет значка саппорта. Его выдают поддержавшим проект."), systemImage: "heart")
@@ -228,6 +230,12 @@ struct BetaLockedView: View {
         if account.user == nil {
             Button { route = .account } label: { Label(T("Войти через SkyTok"), systemImage: "person.crop.circle.badge.checkmark") }
                 .buttonStyle(PrimaryButtonStyle())
+        } else if model.betaDenied == .verifyRequired {
+            Button { Task { await account.login() } } label: {
+                if account.loggingIn { ProgressView().tint(Palette.onSky) } else { Label(T("Войти заново через SkyTok"), systemImage: "arrow.triangle.2.circlepath") }
+            }
+            .buttonStyle(PrimaryButtonStyle())
+            .disabled(account.loggingIn)
         } else {
             Button {
                 Haptics.tap()
@@ -518,6 +526,13 @@ struct AppReleaseSection: View {
     @ObservedObject var installer: AppInstaller
 
     var body: some View {
+        // 1.4.2: the load hangs on this container, which stays on screen (it used to hang on the «no versions» text, which
+        // the loading spinner replaced at once, and SwiftUI cancelled the load with it: «Не удалось загрузить версии: отменено»).
+        VStack(spacing: 16) { content }
+            .task { if installer.releases.isEmpty { await installer.refresh(beta: false) } }
+    }
+
+    @ViewBuilder private var content: some View {
         if let r = installer.latest {
             AppInstallCard(product: product, installer: installer, release: r, beta: false)
             if !r.localizedNotes.isEmpty { NotesCard(title: T("Что нового"), text: r.localizedNotes) }
@@ -533,7 +548,6 @@ struct AppReleaseSection: View {
         } else {
             Text(T("Версий пока нет.")).font(Font2.rounded(15)).foregroundColor(Palette.muted).frame(maxWidth: .infinity)
                 .padding(.vertical, 16)
-                .task { await installer.refresh(beta: false) }
         }
     }
 }

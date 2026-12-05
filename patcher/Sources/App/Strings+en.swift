@@ -356,7 +356,6 @@ extension Strings {
         "Нет Payload/*.app": "No Payload/*.app",
         "Обновление скачалось целиком: сохранённая копия не подошла.": "The update was downloaded in full: the saved copy did not fit.",
         "Передаю iOS": "Handing it to iOS",
-        "Подтверди аккаунт в SkyTok: «Мои значки» → «Подтвердить аккаунт». Потом войди в SkyStore заново.": "Verify your account in SkyTok: “My badges” → “Verify account”. Then sign in to SkyStore again.",
         "Подтверди установку на главном экране.": "Confirm the install on the Home Screen.",
         "Проверить доступ": "Check access",
         "Проверить новые беты": "Check for new betas",
@@ -407,5 +406,10 @@ extension Strings {
         "Что нового (по-русски, строки «- …»)": "What's new (in Russian, lines “- …”)",
         "беты": "beta",
         "открытого канала": "public channel",
+        // 1.4.2
+        "Аккаунт подтверждён позже, чем ты вошёл в SkyStore. Войди заново через SkyTok: вход передаст подтверждение. Если аккаунт ещё не подтверждён: SkyTok → «Мои значки» → «Подтвердить аккаунт».": "The account was verified after you signed in to SkyStore. Sign in again with SkyTok: the sign-in carries the verification. If the account is not verified yet: SkyTok → “My badges” → “Verify account”.",
+        "Войти заново через SkyTok": "Sign in again with SkyTok",
+        "Описание профиля": "Profile description",
+        "Пара слов о себе": "A few words about you",
 ]
 }

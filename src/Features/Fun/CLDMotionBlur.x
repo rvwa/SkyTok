@@ -104,6 +104,14 @@ static CGPoint CLDShownOffset(UIScrollView *sv) {
         if (!v.known) { v.last = o; v.known = YES; continue; }
         CGFloat dx = fabs(o.x - v.last.x), dy = fabs(o.y - v.last.y);
         v.last = o;
+        // 2.1.67 (owner's video: a swipe back on a profile's «Репосты» flashed the whole grid blurred, nothing moved):
+        // only a list the finger drives, or one gliding on, smears. TikTok setting an offset by itself (a pager put back
+        // on its page, a list reset) is a jump, not a motion: a step of more than 40% of the list in one frame, too.
+        CALayer *pl = sv.layer.presentationLayer;
+        BOOL gliding = pl && !CGPointEqualToPoint(pl.bounds.origin, sv.contentOffset);
+        BOOL driven = sv.isTracking || sv.isDragging || sv.isDecelerating || gliding;
+        if (!driven || dx > sv.bounds.size.width * 0.4) dx = 0;
+        if (!driven || dy > sv.bounds.size.height * 0.4) dy = 0;
         // up at once with the speed, down softly as it stops
         CGFloat most = gLight ? kMost / 2 : kMost;   // «Режим производительности»: half as long a smear
         v.blurX = MAX(MIN(most, dx * kGain), v.blurX * kFade);
@@ -136,9 +144,10 @@ static void CLDStartClock(void) {
 // Which lists blur: the feeds, comments, and any big list or page that really scrolls (profiles, grids, inbox, search).
 static const void *kPlaceKey = &kPlaceKey;
 static BOOL CLDBlurPlace(UIScrollView *sv) {
+    // 2.1.67: the answer is kept a second, yes or no: a profile's pager grows from half the screen to all of it as the
+    // header scrolls away, and a «yes» kept for good blurred it as a full-screen pager.
     NSNumber *known = objc_getAssociatedObject(sv, kPlaceKey);
-    if (known.doubleValue == 1) return YES;
-    if (known && CACurrentMediaTime() - known.doubleValue < 1.0 && known.doubleValue > 1) return NO;
+    if (known && fabs(CACurrentMediaTime() - fabs(known.doubleValue)) < 1.0) return known.doubleValue > 0;
     BOOL ok = NO;
     NSString *n = NSStringFromClass(sv.class);
     if ([n containsString:@"FeedTableView"] || [n isEqualToString:@"TTKStory2FeedCollectionView"]) ok = YES;
@@ -152,9 +161,11 @@ static BOOL CLDBlurPlace(UIScrollView *sv) {
         // 2.1.63 (owner's video: switching «Подписки» ↔ «Рекомендации» by a swipe, everything jerks): a pager of whole
         // pages sideways (the feed's top tabs, a profile's tabs) got a live blur over the whole screen, made and dropped on
         // every switch. Only lists blur; a full-screen pager does not.
-        if (ok && sv.pagingEnabled && scrollsX && !scrollsY && sv.bounds.size.height >= H * 0.6) ok = NO;
+        // 2.1.67: any sideways list as wide as the screen is a pager of pages (a profile's tabs, at any height, with or
+        // without iOS paging): none of them blurs.
+        if (ok && scrollsX && !scrollsY && (sv.pagingEnabled || sv.bounds.size.width >= W * 0.9)) ok = NO;
     }
-    if (sv.window) objc_setAssociatedObject(sv, kPlaceKey, ok ? @1 : @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (sv.window) objc_setAssociatedObject(sv, kPlaceKey, @(ok ? CACurrentMediaTime() : -CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return ok;
 }
 

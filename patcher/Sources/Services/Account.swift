@@ -34,7 +34,19 @@ struct PublicUser: Codable, Equatable, Identifiable {
     let avatar: String?
     let style: UserStyle?
     let tg: String?
+    // 1.4.2 (owner: «кастомить профиль, описание, все отзывы твои там отображаются»)
+    var bio: String? = nil
+    var reviews: [UserReview]? = nil
     var id: String { uid }
+}
+
+struct UserReview: Codable, Equatable, Identifiable {
+    let product: String
+    let name: String
+    let stars: Int
+    let text: String
+    let at: String
+    var id: String { product }
 }
 
 /// The signed-in user's own profile.
@@ -46,9 +58,10 @@ struct AccountUser: Codable, Equatable {
     let style: UserStyle?
     let tg: TelegramLink?
     let hideTg: Bool
+    var bio: String? = nil
 
     var asPublic: PublicUser {
-        PublicUser(uid: uid, handle: handle, nick: nick, avatar: avatar, style: style, tg: hideTg ? nil : tg?.username)
+        PublicUser(uid: uid, handle: handle, nick: nick, avatar: avatar, style: style, tg: hideTg ? nil : tg?.username, bio: bio)
     }
 }
 
@@ -452,6 +465,17 @@ final class AccountStore: ObservableObject {
             try await AccountAPI.call("DELETE", "/account/tg", auth: true)
             await refresh()
         } catch { fail(error) }
+    }
+
+    /// 1.4.2: the profile's description (≤ 160 characters; empty removes it).
+    func setBio(_ text: String) async -> Bool {
+        do {
+            try await AccountAPI.call("POST", "/account/settings", body: ["bio": text], auth: true)
+            Haptics.success()
+            await refresh()
+            if let uid = user?.uid { people[uid] = nil }
+            return true
+        } catch { fail(error); return false }
     }
 
     func setHideTelegram(_ hide: Bool) async {

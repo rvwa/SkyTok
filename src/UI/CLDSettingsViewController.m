@@ -524,6 +524,114 @@ static CGFloat CLDScreenCornerRadius(void) {
     }
 }
 @end
+// 2.1.67 (owner's photos of the reference: «Мои значки» opens in place into the badges, each with ^ v and a switch): the
+// order and what is shown, edited right under the row; every change is kept at once and sent a moment later.
+@interface CLDBadgeOrderList : UIView
+- (instancetype)initWithDefs:(NSArray<CLDBadgeDef *> *)defs;
+@property (nonatomic, copy) void (^onChange)(NSArray<NSString *> *order);
+@end
+@implementation CLDBadgeOrderList {
+    NSMutableArray<CLDBadgeDef *> *_defs;
+    NSMutableArray<UIView *> *_lines;   // in _defs' order
+}
+static const CGFloat kOrderLineH = 52;
+- (instancetype)initWithDefs:(NSArray<CLDBadgeDef *> *)defs {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        _defs = [defs mutableCopy];
+        _lines = [NSMutableArray array];
+        for (CLDBadgeDef *d in _defs) { UIView *l = [self lineFor:d]; [self addSubview:l]; [_lines addObject:l]; }
+        self.bounds = CGRectMake(0, 0, 320, kOrderLineH * _defs.count);
+        [self refreshArrows];
+    }
+    return self;
+}
+- (UIButton *)arrow:(NSString *)sym up:(BOOL)up {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setImage:[UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+    b.tintColor = CLDTheme.shared.textPrimary;
+    b.tag = up ? 1 : 2;
+    b.accessibilityLabel = up ? CLDL(@"Выше") : CLDL(@"Ниже");
+    [b addTarget:self action:@selector(moveTapped:) forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+- (UIView *)lineFor:(CLDBadgeDef *)d {
+    CLDTheme *t = CLDTheme.shared;
+    UIView *line = [UIView new];
+    CLDBadgeView *bv = [[CLDBadgeView alloc] initWithFrame:CGRectMake(0, 0, 28, 28)];
+    [bv applyBadges:@[d]];
+    bv.userInteractionEnabled = NO;
+    bv.tag = 10;
+    UILabel *name = [UILabel new];
+    name.text = d.title;
+    name.font = [t bodyFontOfSize:16 weight:UIFontWeightMedium];
+    name.textColor = t.textPrimary;
+    name.numberOfLines = 2;
+    name.adjustsFontSizeToFitWidth = YES;
+    name.minimumScaleFactor = 0.8;
+    name.tag = 11;
+    UISwitch *sw = [UISwitch new];
+    sw.on = ![CLDRegistry.shared isBadgeHidden:d.bid];
+    sw.onTintColor = t.accentBright;
+    sw.accessibilityLabel = d.title;
+    sw.tag = 14;
+    [sw addTarget:self action:@selector(switched:) forControlEvents:UIControlEventValueChanged];
+    for (UIView *v in @[bv, name, [self arrow:@"chevron.up" up:YES], [self arrow:@"chevron.down" up:NO], sw]) [line addSubview:v];
+    return line;
+}
+- (void)layoutLine:(UIView *)line width:(CGFloat)W {
+    UIView *bv = [line viewWithTag:10], *name = [line viewWithTag:11], *up = [line viewWithTag:1], *down = [line viewWithTag:2], *sw = [line viewWithTag:14];
+    CGFloat H = kOrderLineH, x = 14;
+    CGFloat bw = MAX(28, MIN(64, [(CLDBadgeView *)bv widthForHeight:28]));
+    bv.frame = CGRectMake(x, (H - 28) / 2, bw, 28);
+    CGSize sws = [sw sizeThatFits:CGSizeZero];
+    sw.frame = CGRectMake(W - 14 - sws.width, (H - sws.height) / 2, sws.width, sws.height);
+    down.frame = CGRectMake(CGRectGetMinX(sw.frame) - 8 - 40, 4, 40, H - 8);
+    up.frame = CGRectMake(CGRectGetMinX(down.frame) - 40, 4, 40, H - 8);
+    CGFloat nx = CGRectGetMaxX(bv.frame) + 14;
+    name.frame = CGRectMake(nx, 0, MAX(40, CGRectGetMinX(up.frame) - 4 - nx), H);
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat W = self.bounds.size.width;
+    [_lines enumerateObjectsUsingBlock:^(UIView *line, NSUInteger i, BOOL *stop) {
+        line.frame = CGRectMake(0, kOrderLineH * i, W, kOrderLineH);
+        [self layoutLine:line width:W];
+    }];
+}
+- (void)refreshArrows {
+    [_lines enumerateObjectsUsingBlock:^(UIView *line, NSUInteger i, BOOL *stop) {
+        UIButton *up = [line viewWithTag:1], *down = [line viewWithTag:2];
+        up.enabled = i > 0; up.alpha = up.enabled ? 1 : 0.3;
+        down.enabled = i + 1 < self->_lines.count; down.alpha = down.enabled ? 1 : 0.3;
+    }];
+}
+- (NSArray<NSString *> *)order {
+    NSMutableArray *o = [NSMutableArray array];
+    for (CLDBadgeDef *d in _defs) [o addObject:d.bid];
+    return o;
+}
+- (void)moveTapped:(UIButton *)b {
+    NSUInteger i = [_lines indexOfObject:b.superview];
+    if (i == NSNotFound) return;
+    NSUInteger j = b.tag == 1 ? i - 1 : i + 1;
+    if (j >= _lines.count) return;
+    [_lines exchangeObjectAtIndex:i withObjectAtIndex:j];
+    [_defs exchangeObjectAtIndex:i withObjectAtIndex:j];
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        [self layoutSubviews];
+    } completion:nil];
+    [self refreshArrows];
+    if (self.onChange) self.onChange([self order]);
+}
+- (void)switched:(UISwitch *)sw {
+    NSUInteger i = [_lines indexOfObject:sw.superview];
+    if (i == NSNotFound) return;
+    [CLDRegistry.shared setBadge:_defs[i].bid hidden:!sw.on];
+    if (self.onChange) self.onChange([self order]);
+}
+@end
+
 // 2.1.54 (owner: «настройка плотности, скорости частиц»): settings under a row — a choice and sliders, each with its value.
 @interface CLDTuneBox : UIView
 - (instancetype)initWithChoice:(CLDSegments *)seg sliders:(NSArray<NSArray *> *)sliders;   // {title, key, min, max, format}
@@ -1283,6 +1391,65 @@ __attribute__((unused)) static NSString *CLDMyAvatarURL(void) {
     }] forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
+// 2.1.67 (owner's photos of the reference's home page): under the header, a card about the supporter's badge — what it
+// brings and a button to the donations; the cross puts it away for good.
+- (UIView *)supportCard {
+    CLDTheme *t = CLDTheme.shared;
+    UIView *card = [UIView new];
+    card.backgroundColor = t.surface;
+    card.layer.cornerRadius = 20;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    UILabel *title = [UILabel new];
+    title.text = CLDL(@"Значок за поддержку");
+    title.font = [t bodyFontOfSize:16 weight:UIFontWeightSemibold];
+    title.textColor = t.textPrimary;
+    title.accessibilityTraits = UIAccessibilityTraitHeader;
+    UILabel *body = [UILabel new];
+    body.text = CLDL(@"От 200 ₽: значок саппорта, беты мода раньше всех и закрытый чат поддержавших.");
+    body.font = [t bodyFontOfSize:14 weight:UIFontWeightRegular];
+    body.textColor = t.textMuted;
+    body.numberOfLines = 0;
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+    [close setImage:[UIImage systemImageNamed:@"xmark" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+    close.tintColor = t.textPrimary;
+    close.accessibilityLabel = CLDL(@"Закрыть");
+    __weak typeof(self) ws = self;
+    __weak UIView *wcard = card;
+    [close addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+        [CLDSettings.shared setBool:YES forKey:@"home.supportCard.off"];
+        [UIView animateWithDuration:0.25 animations:^{ wcard.hidden = YES; wcard.alpha = 0; } completion:^(__unused BOOL f) { [wcard removeFromSuperview]; }];
+    }] forControlEvents:UIControlEventTouchUpInside];
+    UIButton *go = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration *c = [UIButtonConfiguration filledButtonConfiguration];
+    c.baseBackgroundColor = t.accentBright;
+    CGFloat lum = 0; [t.accentBright getWhite:&lum alpha:NULL];
+    c.baseForegroundColor = lum > 0.6 ? UIColor.blackColor : UIColor.whiteColor;
+    c.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    c.contentInsets = NSDirectionalEdgeInsetsMake(10, 20, 10, 20);
+    c.attributedTitle = [[NSAttributedString alloc] initWithString:CLDL(@"Поддержать") attributes:@{ NSFontAttributeName: [t bodyFontOfSize:14 weight:UIFontWeightSemibold] }];
+    go.configuration = c;
+    [go addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+        [[UIImpactFeedbackGenerator new] impactOccurred];
+        [ws openSection:CLDL(@"Пожертвования") from:nil];
+    }] forControlEvents:UIControlEventTouchUpInside];
+    for (UIView *v in @[title, body, close, go]) { v.translatesAutoresizingMaskIntoConstraints = NO; [card addSubview:v]; }
+    [NSLayoutConstraint activateConstraints:@[
+        [title.topAnchor constraintEqualToAnchor:card.topAnchor constant:18],
+        [title.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20],
+        [title.trailingAnchor constraintLessThanOrEqualToAnchor:close.leadingAnchor constant:-8],
+        [close.centerYAnchor constraintEqualToAnchor:title.centerYAnchor],
+        [close.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-8],
+        [close.widthAnchor constraintEqualToConstant:44], [close.heightAnchor constraintEqualToConstant:44],
+        [body.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:8],
+        [body.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20],
+        [body.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20],
+        [go.topAnchor constraintEqualToAnchor:body.bottomAnchor constant:14],
+        [go.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+        [go.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
+    ]];
+    return card;
+}
+
 // 2.1.52 (the reference's home page, photo 19): four switches used most, two to a row, right under the header. A tile is
 // filled with the accent while its function is on; a tap switches it, the (i) says what it does.
 - (UIView *)quickToggle:(NSString *)symbol title:(NSString *)title key:(NSString *)key info:(NSString *)info {
@@ -2578,6 +2745,34 @@ static const NSInteger kGroupTag = 7707;
     __weak typeof(self) ws = self;
     void (^flushLinks)(void) = ^{
         if (!links.count) return;
+        // 2.1.67 (owner's photos of the reference: «Оформление» lists four subsections and «Ещё 2»): six or more
+        // subsections show four, the rest open in place under «Ещё N».
+        NSString *moreKey = [@"more:" stringByAppendingString:self.page ?: @""];
+        if (links.count >= 6 && ![gFnOpen containsObject:moreKey]) {
+            NSArray<CLDRowView *> *rest = [links subarrayWithRange:NSMakeRange(4, links.count - 4)];
+            CLDRowView *more = [[CLDRowView alloc] initWithSymbol:@"chevron.down"
+                                                             title:[NSString stringWithFormat:CLDL(@"Ещё %lu"), (unsigned long)rest.count]
+                                                          subtitle:nil trailing:CLDTrailingNone];
+            more.keepsIcon = YES;
+            __weak CLDRowView *wm = more;
+            more.onTap = ^{
+                if (!gFnOpen) gFnOpen = [NSMutableSet set];
+                [gFnOpen addObject:moreKey];
+                [[UISelectionFeedbackGenerator new] selectionChanged];
+                if ([rest.lastObject respondsToSelector:@selector(setTileBottom:)] && CLDTheme.shared.design == CLDDesignMaterial) rest.lastObject.tileBottom = 16;
+                [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.9 initialSpringVelocity:0 options:0 animations:^{
+                    wm.hidden = YES;
+                    for (CLDRowView *r in rest) { r.hidden = NO; r.alpha = 1; }
+                    [ws.stack layoutIfNeeded];
+                } completion:nil];
+            };
+            for (CLDRowView *r in rest) { r.hidden = YES; r.alpha = 0; }
+            NSMutableArray *all = [links mutableCopy];
+            [all addObject:more];
+            [self.stack addArrangedSubview:[self cardWithRows:all]];
+            [links removeAllObjects];
+            return;
+        }
         [self.stack addArrangedSubview:[self cardWithRows:[links copy]]];
         [links removeAllObjects];
     };
@@ -3180,6 +3375,8 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
     UIView *brand = self.page ? [self pageHeader] : nil;
     if (brand) [self.stack addArrangedSubview:brand];
     if (!self.page && !CLDFold(self.search.text ?: @"").length) [self.stack addArrangedSubview:[self lookCard]];
+    if (!self.page && !CLDFold(self.search.text ?: @"").length && ![CLDSettings.shared boolForKey:@"home.supportCard.off"])
+        [self.stack addArrangedSubview:[self supportCard]];
     UIView *mainSwitch = [self.page hasPrefix:@"fn:"] ? [self mainSwitchFor:self.page] : nil;
     if (mainSwitch) [self.stack addArrangedSubview:mainSwitch];
 
@@ -3316,7 +3513,15 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
                                        tap:^{ if (!CLDVerifyIsVerified()) CLDVerifyPresent(ws, ^(__unused BOOL v) { [ws rebuild]; }); }];
             CLDRowView *promo = [self linkRow:@"ticket" title:CLDL(@"Подарочный код") subtitle:CLDL(@"введи код и получи то, что к нему привязано")
                                           tap:^{ CLDPromoPresent(ws, ^{ [ws rebuild]; }); }];
-            [self addSection:CLDL(@"Мои бейджи") rows:@[vr, promo]];
+            // 2.1.67 (owner's photos of the reference's «Значки»): the switch for all badges and «Мои значки», which opens
+            // into the badges in place, come first, then the account and the gift code.
+            NSMutableArray *head = [NSMutableArray array];
+            if (verified && myDefs.count) {
+                [head addObject:[self toggleRow:@"heart" title:CLDL(@"Значки") subtitle:CLDL(@"значки у ников в TikTok") key:@"feature.badges"]];
+                [head addObject:[self myBadgesRow:myDefs]];
+            }
+            [head addObjectsFromArray:@[vr, promo]];
+            [self addSection:CLDL(@"Мои бейджи") rows:head];
         }
     }
     if (myDefs.count && badgePage && _badgeTab == 0 && !verified) {
@@ -3356,7 +3561,8 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
             [nickGroup addObject:[self valueRow:@"paintbrush" title:CLDL(@"Градиент") value:[self myGradientName] tap:^{ [ws pickMyGradient]; }]];
         if (ownGradRow) [nickGroup addObject:ownGradRow];
         NSMutableArray *badgeGroup = [NSMutableArray arrayWithObject:[self groupRow:CLDL(@"Значки")]];
-        [badgeGroup addObject:[self valueRow:@"star.circle" title:CLDL(@"Порядок и показ")
+        if (badgePage) (void)shown;   // the order is «Мои значки» at the top of the page (2.1.67)
+        else [badgeGroup addObject:[self valueRow:@"star.circle" title:CLDL(@"Порядок и показ")
                                        value:[NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)shown, (unsigned long)myDefs.count]
                                          tap:^{ [ws pickMyOrder]; }]];
         [badgeGroup addObject:[self toggleRow:@"circle.grid.2x2" title:CLDL(@"Точки вместо значков") subtitle:CLDL(@"после двух значков остальные сворачиваются в точки их цветов") key:@"badges.fold"]];
@@ -4010,51 +4216,97 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
 #pragma mark - Поиск функций
 
 // Typing the first letter swaps the tiles for every section's rows (and back when cleared).
+// 2.1.67 (owner: «оптимизируй поиск в меню мода»): typing waits 0.12 s for the next letter, so a fast word filters once,
+// not on every letter; each row's folded text is made once; only rows whose state changes are touched.
 - (void)searchChanged {
-    BOOL now = CLDFold(self.search.text ?: @"").length > 0;
-    if (now != _wasSearching) { _wasSearching = now; [self rebuild]; return; }
-    [self applySearch];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(searchSettled) object:nil];
+    [self performSelector:@selector(searchSettled) withObject:nil afterDelay:0.12];
 }
-- (void)searchDone { [self.search resignFirstResponder]; }
+- (void)searchSettled {
+    BOOL now = CLDFold(self.search.text ?: @"").length > 0;
+    if (now != _wasSearching) {
+        _wasSearching = now;
+        BOOL anim = _animateRebuilds;
+        _animateRebuilds = NO;   // no crossfade snapshot of the whole menu on the first letter
+        [self rebuild];
+        _animateRebuilds = anim;
+        [self.scroll setContentOffset:CGPointMake(0, -self.scroll.adjustedContentInset.top) animated:NO];
+        return;
+    }
+    [self applySearch];
+    [self.scroll setContentOffset:CGPointMake(0, -self.scroll.adjustedContentInset.top) animated:NO];
+}
+- (void)searchDone { [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(searchSettled) object:nil]; [self searchSettled]; [self.search resignFirstResponder]; }
 
 static NSString *CLDFold(NSString *s) {
     return [[s.lowercaseString stringByReplacingOccurrencesOfString:@"ё" withString:@"е"]
             stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
 }
 
+static const void *kFoldedKey = &kFoldedKey;
+// A row's (or a section title's) text for the search, folded once.
+static NSString *CLDFoldedOf(UIView *v) {
+    NSString *f = objc_getAssociatedObject(v, kFoldedKey);
+    if (f) return f;
+    if ([v isKindOfClass:CLDRowView.class]) {
+        CLDRowView *row = (CLDRowView *)v;
+        f = CLDFold([NSString stringWithFormat:@"%@\n%@\n%@", row.titleText ?: @"", row.subtitleText ?: @"", row.detail ?: @""]);
+    } else f = CLDFold(v.accessibilityLabel ?: @"");
+    objc_setAssociatedObject(v, kFoldedKey, f, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return f;
+}
+// Every word of the query somewhere in the text, in any order («скачать видео» finds «Видео: скачать без знака»).
+static BOOL CLDHasWords(NSString *text, NSArray<NSString *> *words) {
+    for (NSString *w in words) if (w.length && ![text containsString:w]) return NO;
+    return YES;
+}
+static void CLDSetHidden(UIView *v, BOOL hidden) { if (v.hidden != hidden) v.hidden = hidden; }
+
 // Rows whose title, subtitle or description has the text stay, and so do whole sections whose
 // title has it; everything else (cards, titles, the header) is hidden while searching.
 - (void)applySearch {
     NSString *q = CLDFold(self.search.text ?: @"");
-    UIView *sectionView = nil;
-    BOOL sectionHit = NO;
-    NSUInteger found = 0;
-    for (UIView *v in self.stack.arrangedSubviews) {
-        if (v.tag == kSectionTag) {
-            sectionView = v;
-            sectionHit = q.length && [CLDFold(v.accessibilityLabel) containsString:q];
-            continue;
-        }
-        if (![v isKindOfClass:CLDSurfaceView.class]) { v.hidden = q.length > 0; continue; }
-        UIStackView *rows = nil;
-        for (UIView *s in ((CLDSurfaceView *)v).contentView.subviews) if ([s isKindOfClass:UIStackView.class]) { rows = (UIStackView *)s; break; }
-        NSUInteger shown = 0;
-        for (UIView *r in rows.arrangedSubviews) {
-            BOOL hit = !q.length || sectionHit;
-            if (!hit && [r isKindOfClass:CLDRowView.class]) {
-                CLDRowView *row = (CLDRowView *)r;
-                for (NSString *t in @[row.titleText ?: @"", row.subtitleText ?: @"", row.detail ?: @""])
-                    if ([CLDFold(t) containsString:q]) { hit = YES; break; }
+    NSArray<NSString *> *words = [q componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    BOOL m3 = CLDTheme.shared.design == CLDDesignMaterial;
+    __block BOOL sectionHit = NO;
+    __block NSUInteger found = 0;
+    [UIView performWithoutAnimation:^{
+        UIView *sectionView = nil;
+        for (UIView *v in self.stack.arrangedSubviews) {
+            if (v.tag == kSectionTag) {
+                sectionView = v;
+                sectionHit = q.length && CLDHasWords(CLDFoldedOf(v), words);
+                continue;
             }
-            r.hidden = !hit;
-            if ([r isKindOfClass:CLDRowView.class]) ((CLDRowView *)r).showSeparator = hit && shown > 0;
-            if (hit) shown++;
+            if (![v isKindOfClass:CLDSurfaceView.class]) { CLDSetHidden(v, q.length > 0); continue; }
+            UIStackView *rows = nil;
+            for (UIView *s in ((CLDSurfaceView *)v).contentView.subviews) if ([s isKindOfClass:UIStackView.class]) { rows = (UIStackView *)s; break; }
+            NSMutableArray<CLDRowView *> *shownRows = [NSMutableArray array];
+            NSUInteger shown = 0;
+            for (UIView *r in rows.arrangedSubviews) {
+                BOOL hit = !q.length || sectionHit;
+                if (!hit && [r isKindOfClass:CLDRowView.class]) hit = CLDHasWords(CLDFoldedOf(r), words);
+                CLDSetHidden(r, !hit);
+                if (hit) shown++;
+                if (!hit || ![r isKindOfClass:CLDRowView.class]) continue;
+                CLDRowView *row = (CLDRowView *)r;
+                BOOL sep = !m3 && shownRows.count > 0;
+                if (row.showSeparator != sep) row.showSeparator = sep;
+                [shownRows addObject:row];
+            }
+            // M3 tiles: the first and last shown row get the list's round ends, as without a search
+            if (m3) [shownRows enumerateObjectsUsingBlock:^(CLDRowView *row, NSUInteger i, BOOL *stop) {
+                if (![row respondsToSelector:@selector(setTileTop:)]) return;
+                CGFloat top = i == 0 ? 16 : 4, bottom = i + 1 == shownRows.count ? 16 : 4;
+                if (row.tileTop != top) row.tileTop = top;
+                if (row.tileBottom != bottom) row.tileBottom = bottom;
+            }];
+            CLDSetHidden(v, shown == 0);
+            if (sectionView) CLDSetHidden(sectionView, shown == 0);
+            sectionView = nil;
+            found += shown;
         }
-        v.hidden = shown == 0;
-        if (sectionView) sectionView.hidden = shown == 0;
-        sectionView = nil;
-        found += shown;
-    }
+    }];
     if (q.length && !found) CLDLog(@"menu search: nothing for «%@»", q);
 }
 
@@ -4441,6 +4693,52 @@ static NSString *CLDFold(NSString *s) {
         [ws publishVisibleBadges];
         [ws rebuild];
     }];
+}
+
+// 2.1.67: «Мои значки» — opens in place into the badges in the order everyone sees (CLDBadgeOrderList).
+- (CLDRowView *)myBadgesRow:(NSArray<CLDBadgeDef *> *)myDefs {
+    NSArray *have = CLDSocialMe([CLDRegistry.shared currentUID])[@"order"];
+    NSArray<CLDBadgeDef *> *defs = myDefs;
+    if ([have isKindOfClass:NSArray.class])
+        defs = [defs sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(CLDBadgeDef *a, CLDBadgeDef *b) {
+            NSUInteger ia = [have indexOfObject:a.bid], ib = [have indexOfObject:b.bid];
+            return ia == ib ? NSOrderedSame : ia < ib ? NSOrderedAscending : NSOrderedDescending;
+        }];
+    CLDRowView *head = [[CLDRowView alloc] initWithSymbol:@"heart.text.square" title:CLDL(@"Мои значки")
+                                                 subtitle:CLDL(@"порядок и что показывать; сохраняется на сервере, видно всем")
+                                                 trailing:CLDTrailingNone];
+    head.disclosure = YES;
+    if (!gFnOpen) gFnOpen = [NSMutableSet set];
+    BOOL open = [gFnOpen containsObject:@"myBadges"];
+    head.expanded = open;
+    CLDBadgeOrderList *list = [[CLDBadgeOrderList alloc] initWithDefs:defs];
+    __weak typeof(self) ws = self;
+    __weak CLDRowView *whead = head;
+    list.onChange = ^(NSArray<NSString *> *order) {
+        NSMutableArray *vis = [NSMutableArray array];   // the hidden ones stay hidden for everyone (0.73)
+        for (NSString *b in order) if (![CLDRegistry.shared isBadgeHidden:b] && vis.count < 29) [vis addObject:b];
+        [vis addObject:@"_v"];
+        objc_setAssociatedObject(whead, @selector(myBadgesRow:), vis, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        // a few taps in a row go out once
+        [NSObject cancelPreviousPerformRequestsWithTarget:ws selector:@selector(sendMyBadgeOrder:) object:whead];
+        [ws performSelector:@selector(sendMyBadgeOrder:) withObject:whead afterDelay:0.8];
+        [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
+    };
+    if (open) head.below = [[CLDFnBody alloc] initWithRows:@[(CLDRowView *)list]];
+    head.onTap = ^{ [ws toggleDisclosure:whead key:@"myBadges" rows:@[(CLDRowView *)list]]; };
+    return head;
+}
+- (void)sendMyBadgeOrder:(CLDRowView *)head {
+    NSArray *vis = objc_getAssociatedObject(head, @selector(myBadgesRow:));
+    if (!vis) return;
+    __weak typeof(self) ws = self;
+    __weak CLDRowView *wh = head;
+    wh.subtitleOverride = CLDL(@"отправляю…");
+    CLDSocialPublishMe(@{@"order": vis}, ^(BOOL ok, NSString *msg) {
+        if (!ok && CLDSocialNeedsVerify()) { [ws socialDone:ok msg:msg]; return; }
+        wh.subtitleOverride = ok ? CLDL(@"сохранено, видят все") : CLDL(@"нет сети: отправлю, когда появится");
+        if (!ok) CLDSocialSyncSoon();
+    });
 }
 
 // 2.1.54 (owner): a gradient of one's own, edited under its row (CLDNickGradEditor), for those who may have one.

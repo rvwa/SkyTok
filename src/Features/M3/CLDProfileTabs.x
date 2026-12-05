@@ -57,20 +57,31 @@ static void CLDStyleProfileTabs(UIView *bar) {
     capsule.backgroundColor = CLDTabTone(0.10);
     pill.backgroundColor = CLDTabTone(0.26);
     if (underline) underline.alpha = 0;
-    // The selected tab: the button under TikTok's (now invisible) underline.
-    UIView *sel = buttons.firstObject;
+    // The selected tab: the button under TikTok's (now invisible) underline. 2.1.67 (owner: swipes on a profile jerk): while
+    // a swipe drags the underline between two tabs, the pill follows it there, part way between the two buttons, instead
+    // of starting a new 0.42 s flow each time the nearer button changed mid-swipe.
+    [buttons sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) { return [@(CGRectGetMidX(a.frame)) compare:@(CGRectGetMidX(b.frame))]; }];
+    CGRect selRect = buttons.firstObject.frame;
     if (underline) {
-        CGFloat best = CGFLOAT_MAX;
+        CGFloat mx = CGRectGetMidX(underline.frame);
+        UIView *left = buttons.firstObject, *right = buttons.lastObject;
         for (UIView *b in buttons) {
-            CGFloat d = fabs(CGRectGetMidX(b.frame) - CGRectGetMidX(underline.frame));
-            if (d < best) { best = d; sel = b; }
+            if (CGRectGetMidX(b.frame) <= mx) left = b;
+            if (CGRectGetMidX(b.frame) >= mx) { right = b; break; }
         }
+        CGFloat a = CGRectGetMidX(left.frame), b = CGRectGetMidX(right.frame);
+        CGFloat t = b - a > 1 ? MAX(0, MIN(1, (mx - a) / (b - a))) : 0;
+        CGRect l = left.frame, r = right.frame;
+        selRect = CGRectMake(l.origin.x + (r.origin.x - l.origin.x) * t, l.origin.y, l.size.width + (r.size.width - l.size.width) * t, l.size.height);
     }
-    CGRect target = CGRectInset(CGRectMake(sel.frame.origin.x, CGRectGetMinY(capsule.frame), sel.frame.size.width, h), -2, 3);
+    CGRect target = CGRectInset(CGRectMake(selRect.origin.x, CGRectGetMinY(capsule.frame), selRect.size.width, h), -2, 3);
     pill.layer.cornerRadius = target.size.height / 2;
     if (CGRectIsEmpty(pill.frame)) { pill.frame = target; return; }
     if (CGRectEqualToRect(pill.frame, target)) return;
-    // Flow: stretch towards the new tab, then settle there.
+    // A jump of a tab or more with no animation of TikTok's around it (a tap): the pill flows there by itself.
+    // Anything else (a drag, or TikTok's own animated move, which the pill joins) follows the underline as it is.
+    BOOL jump = fabs(CGRectGetMidX(pill.frame) - CGRectGetMidX(target)) > selRect.size.width * 0.6 && UIView.inheritedAnimationDuration <= 0;
+    if (!jump) { [pill.layer removeAllAnimations]; pill.frame = target; return; }
     CGRect from = pill.frame, span = CGRectUnion(from, target);
     [UIView animateKeyframesWithDuration:0.42 delay:0 options:UIViewKeyframeAnimationOptionBeginFromCurrentState animations:^{
         [UIView addKeyframeWithRelativeStartTime:0 relativeDuration:0.45 animations:^{ pill.frame = span; }];

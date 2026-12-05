@@ -220,16 +220,23 @@ final class AppInstaller: ObservableObject, Identifiable {
         loading = true
         defer { loading = false }
         let id = self.id
-        do {
-            let list = try await Task.detached(priority: .userInitiated) { try await AppFeedAPI.releases(id, beta: beta) }.value
-            if beta { betaReleases = list } else { releases = list }
-            feedError = nil
-        } catch let e as URLError where e.code == .cancelled {
-            return
-        } catch is CancellationError {
-            return
-        } catch {
-            feedError = T("Не удалось загрузить версии: %@", error.localizedDescription)
+        // 1.4.2 (owner: still «отменено»): a request cancelled under us is tried again (up to 3 times) and never shown as
+        // an error; the list keeps what it had.
+        for attempt in 0..<3 {
+            do {
+                let list = try await Task.detached(priority: .userInitiated) { try await AppFeedAPI.releases(id, beta: beta) }.value
+                if beta { betaReleases = list } else { releases = list }
+                feedError = nil
+                return
+            } catch let e as URLError where e.code == .cancelled {
+                BuildLog.add("app feed \(id) \(beta ? "beta" : "public"): cancelled (try \(attempt + 1))")
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            } catch is CancellationError {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            } catch {
+                feedError = T("Не удалось загрузить версии: %@", error.localizedDescription)
+                return
+            }
         }
     }
 
