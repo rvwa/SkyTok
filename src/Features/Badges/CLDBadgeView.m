@@ -1,4 +1,5 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+#import <objc/runtime.h>
 #import "CLDPicture.h"
 #import "CLDInfoCard.h"
 #import "CLDBadgeView.h"
@@ -7,6 +8,9 @@
 #import "CLDTheme.h"
 #import "CLDBadgeAssets.h"
 #import "CLDBadgeArt.h"
+#import "CLDHostTheme.h"
+#import "CLDM3Foot.h"
+#import "CLDM3Motion.h"
 
 // 19.12 (owner, Saved 331892: «как в идеале должен выглядеть комментарий: красиво расположены бейджи»): 3 pt between badges,
 // as the reference sets each badge picture in the name's text (BadgeSpan, gap 3 dp).
@@ -53,7 +57,7 @@ void CLDBadgeImage(NSString *url, void (^cb)(UIImage *img)) {
 static UIImage *CLDDrawnGlyph(NSString *name, CGFloat pointSize) {
     static NSCache<NSString *, UIImage *> *cache;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ cache = [NSCache new]; });
+    dispatch_once(&once, ^{ cache = CLDCacheOf(80); });
     NSString *key = [NSString stringWithFormat:@"%@|%.0f", name, pointSize];
     UIImage *hit = [cache objectForKey:key];
     if (hit) return hit;
@@ -229,7 +233,7 @@ static UIImage *CLDDrawnGlyph(NSString *name, CGFloat pointSize) {
 __attribute__((unused)) static UIImage *CLDCloudGlyph(NSString *symbol, CGFloat pointSize, BOOL owner) {
     static NSCache<NSString *, UIImage *> *cache;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ cache = [NSCache new]; });
+    dispatch_once(&once, ^{ cache = CLDCacheOf(24); });
     NSString *key = [NSString stringWithFormat:@"cloud2|%@|%d|%.0f", symbol, owner, pointSize];
     UIImage *hit = [cache objectForKey:key];
     if (hit) return hit;
@@ -290,11 +294,11 @@ UIImage *CLDBadgeSymbol(CLDBadgeDef *def, CGFloat pointSize) {
 
 // 0.98: a picture painted in one colour (the reference's «colour»: its shape, filled), cached per picture + colour.
 static UIImage *CLDTinted(UIImage *img, uint32_t hex) {
-    static NSCache *cache;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ cache = [NSCache new]; });
-    NSString *key = [NSString stringWithFormat:@"%p|%06x", img, hex];
-    UIImage *hit = [cache objectForKey:key];
+    // 24.12: kept on the picture itself. By its address, a picture freed and another made in its place gave the wrong badge.
+    static const void *kTintsKey = &kTintsKey;
+    if (!img) return nil;
+    NSMutableDictionary<NSNumber *, UIImage *> *made = objc_getAssociatedObject(img, kTintsKey);
+    UIImage *hit = made[@(hex)];
     if (hit) return hit;
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
     fmt.opaque = NO;
@@ -306,7 +310,11 @@ static UIImage *CLDTinted(UIImage *img, uint32_t hex) {
         UIRectFillUsingBlendMode(r, kCGBlendModeSourceIn);
     }];
     out = [out imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-    if (out) [cache setObject:out forKey:key];
+    if (out) {
+        if (!made) { made = [NSMutableDictionary dictionary]; objc_setAssociatedObject(img, kTintsKey, made, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        if (made.count >= 4) [made removeAllObjects];
+        made[@(hex)] = out;
+    }
     return out ?: img;
 }
 
@@ -556,6 +564,39 @@ UIBezierPath *CLDCoverShape(NSString *bid, CGRect r) {   // the same shapes for 
     gShapesForAll = was;
     return p;
 }
+// 24.12 (owner: «возьми их визуал полностью с эталона, то что их 4, и они переливаются цветами бейджей, которые есть»): the
+// folded badges are always four circles in a square of 86 % of the row (radius 22 % of it, centres half of it apart), and one
+// blend of all the folded badges' colours runs across them from corner to corner. Drawn once for a set of colours and a size.
+static UIImage *CLDDotsShot(NSArray<UIColor *> *cols, CGFloat h) {
+    static NSCache<NSString *, UIImage *> *shots;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ shots = [NSCache new]; shots.countLimit = 48; });
+    NSMutableString *key = [NSMutableString stringWithFormat:@"%.2f", h];
+    NSMutableArray *cg = [NSMutableArray array];
+    for (UIColor *c in cols) {
+        CGFloat r = 0, g = 0, b = 0;
+        [c getRed:&r green:&g blue:&b alpha:NULL];
+        [key appendFormat:@"/%02x%02x%02x", (int)lround(r * 255), (int)lround(g * 255), (int)lround(b * 255)];
+        [cg addObject:(id)c.CGColor];
+    }
+    UIImage *known = [shots objectForKey:key];
+    if (known || !cg.count) return known;
+    if (cg.count == 1) [cg addObject:cg[0]];
+    known = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(h, h)] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef c = ctx.CGContext;
+        CGFloat side = h * 0.86, left = (h - side) / 2, r = side * 0.22;
+        for (int i = 0; i < 4; i++)
+            CGContextAddEllipseInRect(c, CGRectMake(left + side * (0.25 + 0.5 * (i % 2)) - r, left + side * (0.25 + 0.5 * (i / 2)) - r, r * 2, r * 2));
+        CGContextClip(c);
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGGradientRef g = CGGradientCreateWithColors(cs, (__bridge CFArrayRef)cg, NULL);
+        CGContextDrawLinearGradient(c, g, CGPointMake(left, left), CGPointMake(left + side, left + side),
+                                    kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
+        CGGradientRelease(g); CGColorSpaceRelease(cs);
+    }];
+    [shots setObject:known forKey:key];
+    return known;
+}
 // 2.1.22 (owner: «сделай, что бейджи листаются, но только если их, например, «6+»»): a row with more badges than room
 // fills the room and scrolls sideways under a finger (the chips sit in a clipping strip, so the particles above the row
 // are not cut off); «+N» is left only for a room too small for two badges.
@@ -565,7 +606,7 @@ UIBezierPath *CLDCoverShape(NSString *bid, CGRect r) {   // the same shapes for 
     NSArray<CLDBadgeDef *> *_defs;
     NSMutableArray<UIView *> *_chips;
     UILabel *_more;          // "+N"
-    UIView *_dots;           // 2.1.48: past two badges, the rest folded into a 2×2 of dots
+    UIView *_dots;           // past two badges, the rest folded into four dots (CLDDotsShot)
     NSUInteger _visible;     // chips laid out (the rest is counted in _more)
     UIView *_strip;          // 2.1.22: holds the chips, clips them while the row scrolls
     CGFloat _scroll, _panFrom;
@@ -590,6 +631,10 @@ UIBezierPath *CLDCoverShape(NSString *bid, CGRect r) {   // the same shapes for 
         _dots = [UIView new];
         _dots.userInteractionEnabled = NO;
         _dots.hidden = YES;
+        _dots.layer.contentsGravity = kCAGravityResize;
+        _dots.isAccessibilityElement = YES;
+        _dots.accessibilityLabel = CLDL(@"Значки");
+        _dots.accessibilityTraits = UIAccessibilityTraitButton;
         [self addSubview:_dots];
         [self addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(cldTap:)]];
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(cldPan:)];
@@ -703,34 +748,16 @@ UIBezierPath *CLDCoverShape(NSString *bid, CGRect r) {   // the same shapes for 
         _more.hidden = YES;
         _dots.hidden = NO;
         _dots.frame = CGRectMake(x, 0, h, h);
-        // 2.1.127 (owner 10.12: «если у тебя в точки скрыто два бейджа, то должно быть две точки + они под цвет бейджей»): one
-        // circle per folded badge (four at most), each in its badge's colour, in the reference's square — 86 % of the row,
-        // radius 22 % of it, centres half of it apart: two side by side, three as two over one, four as a square
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        for (UIView *dot in _dots.subviews) dot.hidden = YES;   // the old per-badge dots
-        for (CALayer *l in [_dots.layer.sublayers copy]) if ([l.name hasPrefix:@"cld.badgeDot"]) [l removeFromSuperlayer];
         NSMutableArray<UIColor *> *cols = [NSMutableArray array];
-        for (NSUInteger i = _visible; i < _defs.count && cols.count < 4; i++) {
-            CLDBadgeDef *def = _defs[i];
+        for (NSUInteger k = _visible; k < _defs.count; k++) {
+            CLDBadgeDef *def = _defs[k];
             UIColor *c = [CLDTheme colorFromHex:def.hasTint ? def.tintHex : def.c1];
             [cols addObject:c ? [c colorWithAlphaComponent:1] : [UIColor colorWithRed:0x8D / 255.0 green:0xD1 / 255.0 blue:0xB0 / 255.0 alpha:1]];   // #8DD1B0
         }
-        CGFloat side = h * 0.86, left = (h - side) / 2, r = side * 0.22, step = side * 0.5;
-        NSUInteger n = cols.count;
-        for (NSUInteger i = 0; i < n; i++) {
-            CGFloat cx, cy;
-            if (n == 1) { cx = side * 0.5; cy = side * 0.5; }
-            else if (n == 2) { cx = side * 0.25 + i * step; cy = side * 0.5; }
-            else if (n == 3) { cx = i < 2 ? side * 0.25 + i * step : side * 0.5; cy = i < 2 ? side * 0.25 : side * 0.75; }
-            else { cx = side * 0.25 + (i % 2) * step; cy = side * 0.25 + (i / 2) * step; }
-            CAShapeLayer *d = [CAShapeLayer layer];
-            d.name = @"cld.badgeDot";
-            d.frame = CGRectMake(left, left, side, side);
-            d.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - r, cy - r, r * 2, r * 2)].CGPath;
-            d.fillColor = cols[i].CGColor;
-            [_dots.layer addSublayer:d];
-        }
+        UIImage *shot = CLDDotsShot(cols, h);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if (_dots.layer.contents != (__bridge id)shot.CGImage) { _dots.layer.contents = (__bridge id)shot.CGImage; _dots.layer.contentsScale = shot.scale ?: 1; }
         [CATransaction commit];
         return;
     }
@@ -832,6 +859,7 @@ UIImage *CLDBadgeIcon(CLDBadgeDef *d, CGFloat side) {
     UIStackView *_rows;
     UILabel *_pager;
     UIButton *_prev, *_next;
+    BOOL _md, _closing;
 }
 static const NSUInteger kPerPage = 5;
 - (instancetype)initWithDefs:(NSArray<CLDBadgeDef *> *)defs frame:(CGRect)f {
@@ -848,13 +876,22 @@ static const NSUInteger kPerPage = 5;
         _card.backgroundColor = t.surface;
         _card.layer.cornerRadius = 28;
         _card.layer.cornerCurve = kCACornerCurveContinuous;
+        _md = t.design == CLDDesignMaterial;
+        if (_md) CLDWear(_card, CLDRoleSheet, -1);
         [self addSubview:_card];
         UILabel *title = [UILabel new];
         title.text = CLDL(@"Значки");
         title.font = [t displayFontOfSize:24 weight:UIFontWeightRegular];
         title.textColor = t.textPrimary;
+        if (_md) { CLDM3HeadWords(title, nil); title.textAlignment = NSTextAlignmentCenter; }
         _rows = [UIStackView new];
         _rows.axis = UILayoutConstraintAxisVertical;
+        if (_md) {   // the list's segments: 16 round outside, 4 inside, 2 apart
+            _rows.spacing = 2;
+            _rows.layer.cornerRadius = 16;
+            _rows.layer.cornerCurve = kCACornerCurveContinuous;
+            _rows.clipsToBounds = YES;
+        }
         _pager = [UILabel new];
         _pager.font = [t bodyFontOfSize:14 weight:UIFontWeightMedium];
         _pager.textColor = t.textMuted;
@@ -871,6 +908,17 @@ static const NSUInteger kPerPage = 5;
         UIStackView *pg = [[UIStackView alloc] initWithArrangedSubviews:@[_prev, _pager, _next]];
         pg.distribution = UIStackViewDistributionFillEqually;
         [pg.heightAnchor constraintEqualToConstant:44].active = YES;
+        if (_md) {
+            pg.distribution = UIStackViewDistributionEqualCentering;
+            for (UIButton *b in @[_prev, _next]) {
+                CLDWear(b, CLDRolePrimaryContainer, CLDRoleOnContainer);
+                b.layer.cornerRadius = 22;
+                [b.widthAnchor constraintEqualToConstant:44].active = YES;
+            }
+            CLDWear(_pager, -1, CLDRoleSecondaryText);
+            pg.layoutMargins = UIEdgeInsetsMake(0, 48, 0, 48);
+            pg.layoutMarginsRelativeArrangement = YES;
+        }
         pg.hidden = defs.count <= kPerPage;
         UIButton *ok = [UIButton buttonWithType:UIButtonTypeSystem];
         [ok setTitle:CLDL(@"Понятно") forState:UIControlStateNormal];
@@ -880,7 +928,8 @@ static const NSUInteger kPerPage = 5;
         [ok setTitleColor:lum > 0.6 ? UIColor.blackColor : UIColor.whiteColor forState:UIControlStateNormal];
         ok.layer.cornerRadius = 22;
         ok.layer.cornerCurve = kCACornerCurveContinuous;
-        [ok.heightAnchor constraintEqualToConstant:48].active = YES;
+        [ok.heightAnchor constraintEqualToConstant:_md ? 50 : 48].active = YES;
+        if (_md) { CLDM3DressButton(ok, YES); ok.layer.cornerRadius = 25; }
         [ok addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
         UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[title, _rows, pg, ok]];
         all.axis = UILayoutConstraintAxisVertical;
@@ -928,7 +977,13 @@ static const NSUInteger kPerPage = 5;
         row.layoutMargins = UIEdgeInsetsMake(10, 0, 10, 0);
         row.layoutMarginsRelativeArrangement = YES;
         [_rows addArrangedSubview:row];
-        if (i + 1 < MIN(_defs.count, (_page + 1) * kPerPage)) {
+        if (_md) {
+            row.layoutMargins = UIEdgeInsetsMake(10, 14, 10, 14);
+            CLDWear(row, CLDRoleContainerHigh, -1);
+            row.layer.cornerRadius = 4;
+            CLDWear(name, -1, CLDRoleOnSurface);
+            CLDWear(desc, -1, CLDRoleSecondaryText);
+        } else if (i + 1 < MIN(_defs.count, (_page + 1) * kPerPage)) {
             UIView *line = [UIView new];
             line.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.1];
             [line.heightAnchor constraintEqualToConstant:1].active = YES;
@@ -942,8 +997,16 @@ static const NSUInteger kPerPage = 5;
     _next.alpha = _next.enabled ? 1 : 0.35;
     [self setNeedsLayout];
 }
-- (void)prevPage { if (_page > 0) { _page--; [[UISelectionFeedbackGenerator new] selectionChanged]; [self fillPage]; } }
-- (void)nextPage { _page++; [[UISelectionFeedbackGenerator new] selectionChanged]; [self fillPage]; }
+- (void)prevPage { if (_page > 0) [self turnTo:_page - 1]; }
+- (void)nextPage { [self turnTo:_page + 1]; }
+// The next page's words fade over the last ones while the card takes its new height.
+- (void)turnTo:(NSUInteger)page {
+    _page = page;
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    [UIView transitionWithView:_rows duration:0.2 options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
+                    animations:^{ [self fillPage]; [self->_rows layoutIfNeeded]; } completion:nil];
+    CLDSpringRun(CLDSpringDefault, ^{ [self setNeedsLayout]; [self layoutIfNeeded]; }, nil);
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat W = MIN(self.bounds.size.width - 48, 420);
@@ -953,13 +1016,19 @@ static const NSUInteger kPerPage = 5;
     _card.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
 }
 - (void)present {
+    self.accessibilityViewIsModal = YES;
+    if (_md) { CLDHostThemeKeep(self); CLDM3DialogIn(_dim, _card); return; }
     _dim.alpha = 0; _card.alpha = 0;
     _card.transform = CGAffineTransformMakeScale(0.9, 0.9);
-    [UIView animateWithDuration:0.22 animations:^{ self->_dim.alpha = 1; self->_card.alpha = 1; }];
-    [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.3 options:0
+    [UIView animateWithDuration:0.28 animations:^{ self->_dim.alpha = 1; self->_card.alpha = 1; }];
+    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.88 initialSpringVelocity:0 options:0
                      animations:^{ self->_card.transform = CGAffineTransformIdentity; } completion:nil];
 }
 - (void)close {
+    if (_closing) return;
+    _closing = YES;
+    self.userInteractionEnabled = NO;
+    if (_md) { CLDM3DialogOut(_dim, _card, ^{ [self removeFromSuperview]; }); return; }
     [UIView animateWithDuration:0.18 animations:^{ self->_dim.alpha = 0; self->_card.alpha = 0; self->_card.transform = CGAffineTransformMakeScale(0.94, 0.94); }
                      completion:^(__unused BOOL f) { [self removeFromSuperview]; }];
 }

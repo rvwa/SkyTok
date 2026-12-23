@@ -1583,12 +1583,22 @@ static NSArray<NSString *> *CLDKonataParsePhrases(NSString *text) {
 static CLDKonataImporter *gImporter;   // alive while a picker is open
 void CLDKonataPickSoundSystem(UIViewController *host, void (^done)(NSString *));
 
+// 24.12 (Saved 337273: «настройки конат не открываются»): a window that had closed without leaving its place kept «busy» for
+// good, and after two seconds the settings gave up without a word. Now a window that is on the screen carries the new one, and
+// one that is not leaves first.
 static void CLDPresentWhenFree(UIViewController *host, UIViewController *vc, int tries) {
-    if (!host.presentedViewController) { [host presentViewController:vc animated:YES completion:nil]; return; }
-    if (tries > 20) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        CLDPresentWhenFree(host, vc, tries + 1);
-    });
+    if (!host || vc.presentingViewController) return;
+    UIViewController *busy = host.presentedViewController;
+    if (!busy) { [host presentViewController:vc animated:YES completion:nil]; return; }
+    if (tries < 6) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDPresentWhenFree(host, vc, tries + 1); });
+        return;
+    }
+    while (busy.presentedViewController && !busy.presentedViewController.isBeingDismissed) busy = busy.presentedViewController;
+    BOOL seen = busy.viewIfLoaded.window && !busy.isBeingDismissed;
+    CLDLog(@"konata: %@ held the place (%@)", NSStringFromClass(busy.class), seen ? @"on the screen" : @"not on the screen, closed");
+    if (seen) { [busy presentViewController:vc animated:YES completion:nil]; return; }
+    [host dismissViewControllerAnimated:NO completion:^{ [host presentViewController:vc animated:YES completion:nil]; }];
 }
 
 static void CLDRemoveFiles(NSString *prefix) {

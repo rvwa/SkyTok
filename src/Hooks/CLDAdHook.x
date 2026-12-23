@@ -44,7 +44,9 @@ static BOOL CLDIsLive(id a) {
     @try {
         if ([a respondsToSelector:@selector(isLive)] && ((BOOL (*)(id, SEL))objc_msgSend)(a, @selector(isLive))) return YES;
         id t = [a valueForKey:@"awemeType"];
-        return [t respondsToSelector:@selector(integerValue)] && [t integerValue] == 101;
+        if ([t respondsToSelector:@selector(integerValue)] && [t integerValue] == 101) return YES;
+        id room = [a respondsToSelector:NSSelectorFromString(@"liveId")] ? [a valueForKey:@"liveId"] : nil;   // the reference's second sign
+        return [room respondsToSelector:@selector(longLongValue)] && [room longLongValue] != 0;
     } @catch (__unused NSException *e) { return NO; }
 }
 
@@ -264,13 +266,16 @@ static NSArray *CLDFilterAds(NSArray *list) {
 
     Class awemeCls = objc_getClass("AWEAwemeModel");
     NSMutableArray *kept = [NSMutableArray arrayWithCapacity:list.count];
-    NSUInteger removed = 0;
+    NSUInteger removed = 0, rooms = 0;
+    BOOL noLive = [st boolForKey:@"feature.hideLive"];
     for (id a in list) {
-        if ([a isKindOfClass:awemeCls] && (CLDDrop(a) || (tags && CLDHasBlockedTag(a, tags)))) { removed++; continue; }
+        if ([a isKindOfClass:awemeCls] && (CLDDrop(a) || (tags && CLDHasBlockedTag(a, tags)))) { removed++; if (noLive && CLDIsLive(a)) rooms++; continue; }
         [kept addObject:a];
     }
     if (!removed) return list;                 // nothing changed → hand back the original
-    if (kept.count == 0) return list;          // never deliver an empty feed (stability)
+    // never deliver an empty feed (stability), but for a page of nothing but LIVE rooms: «Подписки» opens with one, and
+    // it came through whole (24.12, Saved 337275)
+    if (kept.count == 0 && rooms < list.count) return list;
     CLDLog(@"hid %lu ad / LIVE / AI / hashtag item(s) from feed", (unsigned long)removed);
     return kept;
 }
@@ -305,6 +310,18 @@ static NSArray *CLDFilterAds(NSArray *list) {
     } @catch (__unused NSException *e) {}
     return m;
 }
+%end
+
+// 24.12 (Saved 337275: «если включить не показывать эфиры и зайти в подписки, то там будут эфиры всё равно»): «Подписки» has
+// two more doors of its own. The row of live accounts over the feed is filled from TKLiveSkylightLiveModel, and at the
+// first visit after a launch TikTok puts a LIVE card on top of the feed from a cache that never passes the lists above.
+static BOOL CLDNoLive(void) { return [CLDSettings.shared boolForKey:@"feature.hideLive"]; }
+%hook TKLiveSkylightLiveModel
+- (NSArray *)userList { return CLDNoLive() ? @[] : %orig; }
+- (NSArray *)ecLiveEventList { return CLDNoLive() ? @[] : %orig; }
+%end
+%hook TTKFollowingFeedLiveColdStartCache
+- (BOOL)shouldSkipLiveConsume { return CLDNoLive() ? YES : %orig; }
 %end
 
 // 2.1.4 (owner: «фильтры уведомлений»): «Активность» leaves out the kinds switched off — likes, comments, new

@@ -310,7 +310,7 @@ static UIColor *CLDTintColor(UIColor *c) {
 
 static UIColor *CLDTintAny(UIColor *c) {
     if (!gTint || ![c isKindOfClass:UIColor.class]) return c;
-    if ([NSStringFromClass(c.class) containsString:@"Dynamic"]) {
+    if (CLDClassHas(c.class, @"Dynamic")) {
         return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
             return CLDTintColor([c resolvedColorWithTraitCollection:tc]);
         }];
@@ -447,7 +447,7 @@ static id CLDTintWrap(id self, SEL _cmd, long a, long b, long c, long d, long e,
     NSString *role = CLDRoleForToken(name);
     // A token TikTok asked for in a fixed theme (white words over a video) is a plain colour: which theme it belongs to is told
     // by the colour itself — a dark ground or light words are the dark theme's — not by the screen's. No theme moves it.
-    BOOL follows = [NSStringFromClass(base.class) containsString:@"Dynamic"];
+    BOOL follows = CLDClassHas(base.class, @"Dynamic");
     BOOL words = [role hasSuffix:@"text"];
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         UIColor *own = [base resolvedColorWithTraitCollection:tc];
@@ -568,6 +568,9 @@ static NSUInteger CLDSwapPlain(UIView *v) {
     return n;
 }
 static NSUInteger CLDResyncTree(UIView *v, int depth) {
+    // 24.12 (Saved 337316: «Смифняфки» dark words on a dark tile): the walk took the menu's wide lilac tile for a page left
+    // light in the dark theme and painted it deep. The mod's own views have the colours they were given.
+    if ([NSStringFromClass(v.class) hasPrefix:@"CLD"]) return 0;
     NSUInteger fixed = CLDSwapPlain(v);
     UIColor *bg = v.backgroundColor;
     if (bg && CLDIsDynamicColor(bg)) {
@@ -625,7 +628,7 @@ static void CLDResyncBackgrounds(NSString *why, BOOL force) {
     for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
         if (![sc isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *w in ((UIWindowScene *)sc).windows) {
-            if (w.hidden || [NSStringFromClass(w.class) containsString:@"Keyboard"] || [NSStringFromClass(w.class) containsString:@"TextEffects"]) continue;
+            if (w.hidden || CLDClassHas(w.class, @"Keyboard") || CLDClassHas(w.class, @"TextEffects")) continue;
             @try { fixed += CLDResyncTree(w, 60); } @catch (__unused NSException *e) {}
         }
     }
@@ -983,7 +986,7 @@ static NSArray *CLDDarkGradientColors(NSArray *colors, CALayer *layer) {
     // opaque, so even in the page's tone the picture showed through it almost black. There the fade
     // now ends fully in the page colour — the banner melts into the profile, like on the light theme.
     CGFloat boost = 1;
-    if ([NSStringFromClass(v.class) containsString:@"DarkLayer"] && CLDInBanner(v)) {
+    if (CLDClassHas(v.class, @"DarkLayer") && CLDInBanner(v)) {
         CGFloat maxA = 0;
         for (id c in colors) {
             CGFloat k[4];
@@ -1325,11 +1328,11 @@ static BOOL CLDBannerFadeToPage(UIView *banner) {
     NSMutableArray<UIView *> *lvl = [NSMutableArray arrayWithArray:banner.subviews];
     for (int d = 0; d < 3 && lvl.count; d++) {
         NSMutableArray *nx = [NSMutableArray array];
-        for (UIView *x in lvl) { if ([NSStringFromClass(x.class) containsString:@"DarkLayer"]) [fades addObject:x]; else [nx addObjectsFromArray:x.subviews]; }
+        for (UIView *x in lvl) { if (CLDClassHas(x.class, @"DarkLayer")) [fades addObject:x]; else [nx addObjectsFromArray:x.subviews]; }
         lvl = nx;
     }
     for (UIView *v in fades) {
-        if (![NSStringFromClass(v.class) containsString:@"DarkLayer"] || ![v.layer isKindOfClass:CAGradientLayer.class]) continue;
+        if (!CLDClassHas(v.class, @"DarkLayer") || ![v.layer isKindOfClass:CAGradientLayer.class]) continue;
         CAGradientLayer *g = (CAGradientLayer *)v.layer;
         NSArray *cols = g.colors;
         if (cols.count < 2) continue;
@@ -1442,13 +1445,29 @@ static BOOL CLDBannerFadeToPage(UIView *banner) {
 }
 %end
 
+// 24.12 (Saved 337150, 337214: some rows of the profile's side menu on a plate, others not): TikTok paints a row in the menu's
+// own ground (UIPageGrouped2, white on white: nothing to see) and only some of them. In the accent's tones that ground is a
+// shade off the page and showed as a plate. A row wears nothing until it is pressed or TikTok marks it (those are see-through
+// or its own colours).
+%hook TTKProfileMenuCell
+- (void)setBackgroundColor:(UIColor *)color {
+    @try {
+        UIColor *c = [color resolvedColorWithTraitCollection:((UIView *)self).traitCollection];
+        CGFloat h = 0, s = 0, b = 0, a = 0;
+        BOOL light = ((UIView *)self).traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark;
+        if ([c getHue:&h saturation:&s brightness:&b alpha:&a] && a > 0.97 && s < 0.35 && (light ? b > 0.9 : b < 0.22)) color = UIColor.clearColor;
+    } @catch (__unused NSException *e) {}
+    %orig(color);
+}
+%end
+
 %hook _TtC12TUXSwiftBase16TUXDarkLayerView
 - (void)updateLayer {
     %orig;
     @try {
         UIView *v = (UIView *)self;
         for (UIView *a = v.superview; a && a.superview != a; a = a.superview) {
-            if ([NSStringFromClass(a.class) containsString:@"ProfileBackgroundView"]) { CLDBannerFadeToPage(a); break; }
+            if (CLDClassHas(a.class, @"ProfileBackgroundView")) { CLDBannerFadeToPage(a); break; }
             if (a == v.window) break;
         }
     } @catch (__unused NSException *e) {}
@@ -1507,7 +1526,7 @@ static UIColor *CLDTextToneAny(UIColor *c) {
     // system semantic colours instead of introducing provider blocks into XPC
     // or wrapping the same colour again when UIKit updates its traits.
     // TikTok-specific dynamic tokens are still tinted by CLDTintAny above.
-    if ([NSStringFromClass(c.class) containsString:@"Dynamic"]) return c;
+    if (CLDClassHas(c.class, @"Dynamic")) return c;
     return CLDTextTone(c);
 }
 

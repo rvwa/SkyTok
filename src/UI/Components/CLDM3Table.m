@@ -2,6 +2,7 @@
 // Sizes and colours: frame 31 of the owner's package. Behaviour: Google's Material 3 Expressive — lists (segmented, gap 2,
 // corners to 16 while held or chosen, the leading picture turns into a check), icon buttons (corners to 12 while held),
 // app bars (the large name goes into the bar as the page scrolls), search, filter chips, floating toolbar.
+#import "CLDField.h"
 #import "CLDM3Table.h"
 #import "CLDBento.h"
 #import "CLDGlyph.h"
@@ -101,7 +102,7 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
     if (!(self = [super initWithFrame:CGRectMake(0, 0, 360, Tall(50))])) return nil;
     _hint = [placeholder copy];
     _lens = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:@"magnifyingglass" box:26]];
-    _field = [UITextField new];
+    _field = [CLDField new];
     _field.font = Face(17, 500);
     _field.delegate = self;
     _field.returnKeyType = UIReturnKeySearch;
@@ -357,8 +358,7 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
         self->_tick.transform = picked || CLDMenuCalm() ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.6, 0.6);
     };
     if (!animated || !change) { look(); [self cldRetheme]; [self rest:&_top bottom:&_bottom]; [self shape]; return; }
-    [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:look completion:nil];
+    CLDSpringRun(CLDSpringFast, look, nil);
     [self cldRetheme];
     [self corners:NO];
 }
@@ -411,7 +411,7 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
     _plate.center = CGPointMake(kSide + W / 2, H / 2);
     [self shape];
     if (!self.showsReorderControl) return;
-    for (UIView *v in self.subviews) if ([NSStringFromClass(v.class) containsString:@"Reorder"])   // the handle stands on the plate, not past it
+    for (UIView *v in self.subviews) if (CLDClassHas(v.class, @"Reorder"))   // the handle stands on the plate, not past it
         v.frame = CGRectMake(kSide + W - 54, 0, 48, H);
 }
 - (void)shape {
@@ -758,10 +758,10 @@ void CLDListDanger(UITableViewCell *c) {
     if (up) { bar.alpha = 0; bar.transform = low; }
     // laid out in this turn, so the spring starts from its own place
     dispatch_async(dispatch_get_main_queue(), ^{
-        [UIView animateWithDuration:up ? 0.45 : 0.2 delay:0 usingSpringWithDamping:up ? 0.78 : 1 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        CLDSpringRun(up ? CLDSpringDefault : CLDSpringEffect, ^{
             bar.alpha = up ? 1 : 0;
             bar.transform = up ? CGAffineTransformIdentity : low;
-        } completion:^(__unused BOOL f) { if (done) done(); }];
+        }, done);
     });
 }
 - (void)viewSafeAreaInsetsDidChange { [super viewSafeAreaInsetsDidChange]; [self.view setNeedsLayout]; }
@@ -790,7 +790,16 @@ void CLDListDanger(UITableViewCell *c) {
         _barRoom = room;
         self.list.tableView.contentInset = in;
     }
-    if (W != _width) { _width = W; [self head:W]; }
+    // 24.12 (iPad): a column in the middle of a wide screen; a finger anywhere on the page still scrolls it
+    CGFloat edge = MAX(0, CLDPageSide(W, kSide) - kSide), col = W - edge * 2;
+    CGRect at = CGRectMake(edge, 0, col, H);
+    UIPanGestureRecognizer *pan = self.list.tableView.panGestureRecognizer;
+    if (edge > 0 && pan.view != self.view) [self.view addGestureRecognizer:pan];
+    if (!CGRectEqualToRect(self.list.view.frame, at)) {
+        self.list.view.frame = at;
+        self.list.tableView.clipsToBounds = edge <= 0;
+    }
+    if (col != _width) { _width = col; [self head:col]; }
 }
 - (void)head:(CGFloat)W {
     CGFloat w = W - 48, y = 77.5, th = High(_title, w), sh = High(_sub, w);

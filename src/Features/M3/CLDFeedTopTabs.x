@@ -284,7 +284,7 @@ static void CLDStyleTopTabs(UIView *host) {
     UIView *draw = row;   // content space of the row: scrolls with the titles
     if (CLDTopTabsOn()) {   // TikTok's empty, narrow tab item right before «Подписки» (0.71)
         for (UIView *sv in row.subviews) {
-            if (![NSStringFromClass(sv.class) containsString:@"TabItem"] || sv.bounds.size.width >= 30) continue;
+            if (!CLDClassHas(sv.class, @"TabItem") || sv.bounds.size.width >= 30) continue;
             BOOL titled = NO;
             for (UIView *x in sv.subviews) if ([x isKindOfClass:UILabel.class] && ((UILabel *)x).text.length) titled = YES;
             if (!titled && sv.alpha > 0) sv.alpha = 0;
@@ -471,6 +471,9 @@ static void CLDStyleTopTabs(UIView *host) {
 // TikTok's places and sat off-centre. When they all fit in the row, the row is moved so they are centred on the screen,
 // never past the row's own space (nothing lands on the LIVE icon or the search button).
 static const void *kTopShiftKey = &kTopShiftKey;
+// CLDHideUI.x centres the same row by itself when a tab is hidden: it takes the row over with this.
+BOOL CLDTopRowShifted(UIView *row) { return objc_getAssociatedObject(row, kTopShiftKey) != nil; }
+void CLDTopRowLetGo(UIView *row) { objc_setAssociatedObject(row, kTopShiftKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
 static void CLDCenterTopRow(UIView *row, CGRect all, BOOL on) {
     if (![row isKindOfClass:UIScrollView.class] || !row.window) return;
     CGAffineTransform t = row.transform;

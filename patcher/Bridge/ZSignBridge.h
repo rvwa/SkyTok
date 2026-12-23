@@ -81,6 +81,11 @@ int ct_sign_app(const CTSignConfig *cfg, CTStageCallback onStage, void *ctx, cha
 // The old file is read whole into memory (the dictionary), the new one is streamed to `out`. 0 = ok.
 int ct_zstd_patch(const char *oldPath, const char *patchPath, const char *outPath, char *errBuf, int errBufLen);
 
+// 1.4.30: the built IPA as a .deb for a rootless jailbreak (DebPackage.cpp). Progress comes as CTStageZip. 0 = ok; a half
+// written file is removed.
+int ct_make_deb(const char *ipaPath, const char *outPath, const char *version, const char *tiktokVersion,
+                CTProgressCallback onProgress, void *ctx, char *errBuf, int errBufLen);
+
 // Reads CFBundleIdentifier / CFBundleShortVersionString of Payload/*.app/Info.plist without unpacking the IPA.
 // Returns 0 ok, -1 not a zip, -2 no app Info.plist, -3 unreadable plist.
 int ct_ipa_info(const char *ipaPath, char *bundleID, int bundleLen, char *version, int versionLen);

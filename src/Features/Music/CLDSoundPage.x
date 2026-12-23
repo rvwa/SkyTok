@@ -15,6 +15,8 @@ UIView *CLDSoundPageBlock(id musicModel, UIView *page);   // CLDProfileMusic.m
 BOOL CLDSoundPagePlayable(id musicModel);
 CGFloat CLDSoundPageBlockHeight(void);
 void CLDSoundPageBlockSet(UIView *block, id musicModel);
+BOOL CLDSoundPageOurs(UIView *block);      // the mod's player holds this page's sound
+void CLDSoundPageHandOver(void);           // it pauses: TikTok's disc was pressed
 
 static const void *kSoundBlockKey = &kSoundBlockKey;
 static BOOL gRawHeight;
@@ -36,7 +38,34 @@ static double CLDRawHeaderHeight(UIView *header) {
     return h;
 }
 
+static CFTimeInterval gDiscPressedAt;   // a press on TikTok's own disc
+static BOOL CLDDiscByHand(void) { return CACurrentMediaTime() - gDiscPressedAt < 6; }
+static BOOL CLDPageSoundIsOurs(id header) { return CLDSoundPageOurs(objc_getAssociatedObject(header, kSoundBlockKey)); }
+
 %hook TikTokMusicDetailNewHeaderViewV2
+- (void)startAutoPlay {
+    if (CLDPageSoundIsOurs(self)) { CLDLog(@"sound page: TikTok's own start left out, the player has the sound"); return; }
+    %orig;
+}
+- (void)startPlaying {
+    if (!CLDDiscByHand() && CLDPageSoundIsOurs(self)) return;
+    %orig;
+}
+- (void)albumPlayClick:(id)sender {
+    gDiscPressedAt = CACurrentMediaTime();
+    if (CLDPageSoundIsOurs(self)) CLDSoundPageHandOver();
+    %orig;
+}
+- (void)playerWrapper:(id)wrapper didChangePlayStatus:(NSUInteger)status {
+    %orig;
+    @try {
+        if (!CLDPageSoundIsOurs(self) || ![wrapper respondsToSelector:@selector(isPlaying)] || !((BOOL (*)(id, SEL))objc_msgSend)(wrapper, @selector(isPlaying))) return;
+        if (CLDDiscByHand()) { CLDSoundPageHandOver(); return; }
+        if (![wrapper respondsToSelector:@selector(pause)]) return;
+        CLDLog(@"sound page: TikTok's disc started over the player, paused");
+        dispatch_async(dispatch_get_main_queue(), ^{ ((void (*)(id, SEL))objc_msgSend)(wrapper, @selector(pause)); });
+    } @catch (__unused NSException *e) {}
+}
 - (double)headerViewHeight {
     double h = %orig;
     if (gRawHeight || !CLDSoundPageOn() || h <= 0 || !CLDSoundModel((UIView *)self)) return h;

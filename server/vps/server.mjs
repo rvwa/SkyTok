@@ -1024,16 +1024,6 @@ const server = http.createServer(async (req, res) => {
       }
       const s = staticFile(p);
       if (s && await sendStatic(req, res, s)) return;
-      // 19.12: an app waiting for review has no published feed yet: its waiting releases («Непроверенные»), signed
-      const uf = p.match(/^\/apps\/([a-z0-9-]{1,32})\/releases\.json$/);
-      if (uf && req.method === "GET") {
-        const feed = await accounts.storeUnreviewedFeed(accountsEnv, uf[1]);
-        if (feed) {
-          await sendResponse(res, new Response(JSON.stringify(feed), { headers: { "content-type": "application/json; charset=utf-8",
-            "cache-control": "no-store", "access-control-allow-origin": "*" } }), "GET", p);
-          return;
-        }
-      }
     }
     // 2.1.21: the way back from Telegram (the bot's «Вернуться в Sky Patcher» button: Telegram buttons take only https).
     if ((req.method === "GET" || req.method === "HEAD") && p === "/open/patcher") {

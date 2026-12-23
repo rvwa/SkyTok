@@ -700,7 +700,7 @@ static void CLDLeaveLockedChats(void) {
             while (top.presentedViewController) top = top.presentedViewController;
             UINavigationController *nav = [top isKindOfClass:UINavigationController.class] ? (UINavigationController *)top : top.navigationController;
             UIViewController *vis = nav.visibleViewController;
-            if ([NSStringFromClass(vis.class) containsString:@"MessageListViewController"] && !objc_getAssociatedObject(vis, @selector(viewDidAppear:))) {
+            if (CLDClassHas(vis.class, @"MessageListViewController") && !objc_getAssociatedObject(vis, @selector(viewDidAppear:))) {
                 id list = [CLDSettings.shared objectForKey:@"privacy.lockedChats"];
                 NSString *h = CLDPeerHandleOfChatVC(vis);
                 if (h && [gChatsOpened containsObject:h]) continue;

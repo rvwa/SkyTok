@@ -13,6 +13,10 @@
 @property (nonatomic) BOOL ntInverted;
 // 22.12 (the reference's M3Switch.inverted): on a coloured tile the switched-on track and knob take the tile's own pair
 - (void)setOnTrack:(UIColor *)track knob:(UIColor *)knob;
+// 24.12: how far the switch has got (0 off … 1 on), and a switch made anew going on from there: a page built again by the
+// switch's own tap cut its movement short
+@property (nonatomic, readonly) CGFloat travelled;
+- (void)goOnFrom:(CGFloat)travelled;
 @end
 
 // The same switch at its whole size, for lists and stacks that lay a system switch out by its intrinsic size.

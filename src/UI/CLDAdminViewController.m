@@ -34,7 +34,7 @@ static NSString *CLDAgo(NSDate *d) {
 // A round picture with the person's first letter, coloured from the uid.
 static UIImage *CLDInitialImage(NSString *text, NSString *uid) {
     static NSCache *cache;
-    if (!cache) cache = [NSCache new];
+    if (!cache) cache = CLDCacheOf(120);
     NSString *key = [NSString stringWithFormat:@"%@|%@", text, uid];
     UIImage *hit = [cache objectForKey:key];
     if (hit) return hit;

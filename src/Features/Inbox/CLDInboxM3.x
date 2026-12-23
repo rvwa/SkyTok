@@ -50,6 +50,7 @@ static NSString *CLDTextOfLabel(UIView *v) {
 // row used to put the app's face on it and the nick code its own, in turns, at every layout.
 UIFont *CLDNickFontWorn(UILabel *l, UIFont *theirs);   // CLDBadgeHook.x
 static BOOL gRowDressing;
+static const void *kPartKey = &kPartKey;   // on a row's label: 1 its name, 2 its time, 3 its message
 static void CLDFontToBox(UILabel *l, CGFloat size, UIFontWeight weight) {
     UIFont *f = [UIFont systemFontOfSize:size weight:weight], *worn = CLDNickFontWorn(l, f);
     NSString *words = CLDTextOfLabel(l);
@@ -75,10 +76,13 @@ static void CLDStyleChatRow(UIView *cell) {
         [q addObjectsFromArray:v.subviews];
     }
     if (labels.count < 2) return;
-    NSMutableString *sig = [NSMutableString string];
-    for (UILabel *l in labels) [sig appendFormat:@"%@|%.1f|%.0f|", CLDTextOfLabel(l), l.font.pointSize, l.bounds.size.width];
-    [sig appendFormat:@"%.0f|%@", cell.bounds.size.width, CLDTheme.shared.textPrimary];
-    if ([objc_getAssociatedObject(cell, kSigKey) isEqualToString:sig]) return;
+    NSString *(^signature)(void) = ^NSString *{
+        NSMutableString *s = [NSMutableString string];
+        for (UILabel *l in labels) [s appendFormat:@"%@|%@|%.1f|%.0f|", CLDTextOfLabel(l), l.font.fontName, l.font.pointSize, l.bounds.size.width];
+        [s appendFormat:@"%.0f|%@", cell.bounds.size.width, CLDTheme.shared.textPrimary];
+        return s;
+    };
+    if ([objc_getAssociatedObject(cell, kSigKey) isEqualToString:signature()]) return;
     UILabel *name = nil, *time = nil;
     CGFloat best = -1;
     for (UILabel *l in labels) {
@@ -100,6 +104,7 @@ static void CLDStyleChatRow(UIView *cell) {
             [box addPointer:(__bridge void *)cell];
             objc_setAssociatedObject(l, kRowOfKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        objc_setAssociatedObject(l, kPartKey, l == name ? @1 : l == time ? @2 : @3, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (l == name) {
             CLDFontToBox(l, 16.5, UIFontWeightSemibold);
         } else if (l == time) {
@@ -111,14 +116,35 @@ static void CLDStyleChatRow(UIView *cell) {
         }
     }
     gRowDressing = NO;
-    objc_setAssociatedObject(cell, kSigKey, [sig copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
+    // 24.12 (Saved 337125 «ники часто меняют размер», 337291): what the row looked like BEFORE it was dressed was kept, so
+    // TikTok's own fonts coming back looked like «nothing changed» and every other refresh left the name in TikTok's size.
+    // What is kept now is the dressed row.
+    objc_setAssociatedObject(cell, kSigKey, signature(), OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
+
+// 24.12: a name's font is changed as TikTok hands it over. TikTok then measures the name's box in the font it is drawn in;
+// before, the box was made for TikTok's smaller font and the bigger one lost its end to «…» until the next refresh.
+static UIFont *CLDNameFontFor(UILabel *l) {
+    if (gRowDressing || !NSThread.isMainThread || [objc_getAssociatedObject(l, kPartKey) integerValue] != 1 || !CLDInboxM3On()) return nil;
+    return [UIFont systemFontOfSize:16.5 weight:UIFontWeightSemibold];
 }
 
 // TikTok gives a row its own fonts again when a chat is refreshed, without laying the row out: the name stood in TikTok's
 // size until something else moved the row. The row is laid out in the same pass now, so the change is never seen.
 %hook UILabel
+- (void)setAttributedText:(NSAttributedString *)text {
+    UIFont *ours = text.length ? CLDNameFontFor(self) : nil;
+    if (!ours) { %orig; return; }
+    NSMutableAttributedString *m = [text mutableCopy];
+    [text enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0, text.length) options:0 usingBlock:^(id f, NSRange r, __unused BOOL *stop) {
+        if ([text attribute:NSAttachmentAttributeName atIndex:r.location effectiveRange:NULL]) return;
+        if (![f isKindOfClass:UIFont.class] || ![[(UIFont *)f fontName] containsString:@"moji"]) [m addAttribute:NSFontAttributeName value:ours range:r];
+    }];
+    %orig(m);
+}
 - (void)setFont:(UIFont *)font {
-    %orig;
+    UIFont *ours = font ? CLDNameFontFor(self) : nil;
+    %orig(ours ?: font);
     if (gRowDressing || !NSThread.isMainThread) return;
     NSPointerArray *box = objc_getAssociatedObject(self, kRowOfKey);
     UIView *cell = box.count ? (__bridge UIView *)[box pointerAtIndex:0] : nil;
@@ -218,7 +244,7 @@ static const void *kFabKey = &kFabKey;
 static void CLDPlaceFAB(UIViewController *vc, BOOL front) {
     UIView *root = vc.viewIfLoaded;
     CLDComposeFAB *fab = objc_getAssociatedObject(vc, kFabKey);
-    if (!CLDInboxM3On()) { fab.hidden = YES; return; }
+    if (!CLDInboxM3On() || ![CLDSettings.shared boolForKey:@"inbox.newChat"]) { fab.hidden = YES; return; }
     if (!root.window) return;   // the page is away: it takes its button with it
     UIControl *native = CLDNativeCompose(root);
     if (!native) {

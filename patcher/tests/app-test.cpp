@@ -2,6 +2,7 @@
 // Host (Linux) driver for SkyStore's app calls (1.4.0): the same bridge code the iOS app links.
 //   app-test sign <folder with Payload/X.app> <out.ipa> [p12 password provision]
 //   app-test zpatch <old file> <patch.zst> <out file>
+//   app-test deb <in.ipa> <out.deb> <version> <TikTok version>
 #include "ZSignBridge.h"
 
 #include <cstdio>
@@ -19,6 +20,11 @@ int main(int argc, char **argv) {
         if (rc) printf("FAIL %s\n", err); else printf("OK\n");
         return rc ? 1 : 0;
     }
+    if (argc == 6 && strcmp(argv[1], "deb") == 0) {
+        int rc = ct_make_deb(argv[2], argv[3], argv[4], argv[5], nullptr, nullptr, err, sizeof(err));
+        if (rc) printf("FAIL %s\n", err); else printf("OK\n");
+        return rc ? 1 : 0;
+    }
     if ((argc == 4 || argc == 7) && strcmp(argv[1], "sign") == 0) {
         CTSignConfig cfg = {};
         cfg.folder = argv[2];
@@ -33,6 +39,6 @@ int main(int argc, char **argv) {
         if (rc) printf("FAIL %s\n", err); else printf("OK\n");
         return rc ? 1 : 0;
     }
-    fprintf(stderr, "usage: %s sign <folder> <out.ipa> [p12 password provision] | zpatch <old> <patch> <out>\n", argv[0]);
+    fprintf(stderr, "usage: %s sign <folder> <out.ipa> [p12 password provision] | zpatch <old> <patch> <out> | deb <ipa> <out.deb> <version> <tiktok>\n", argv[0]);
     return 2;
 }

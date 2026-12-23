@@ -48,9 +48,79 @@ static BOOL CLDGlassGap(CGFloat gap) { return gap >= 40 && gap <= 130; }
 @interface AWENewFeedTableView : UITableView
 @end
 
+// 24.12 (bug report 23.12: «when playing lives on the fy the name and every information shows under the bar»): a LIVE card in the
+// feed is another page than a video's and was never lifted: its column (chips, name, words) stood 12 pt over the page's foot,
+// which runs under the capsule now. The card asks its own -bottomOffset how high that column stands; the band the bar
+// stands on is added there, only for a card in the lengthened feed.
+@interface TTKLivePreviewPageContainerView : UIView
+- (CGFloat)bottomOffset;
+- (void)refreshStackViewBottomOffsetForResize;
+@end
+static BOOL CLDCardUnderBar(UIView *v) {
+    static Class feed;
+    if (!gGlassFeed) return NO;
+    if (!feed) feed = objc_getClass("AWENewFeedTableView");
+    for (UIView *s = v.superview; s && feed; s = s.superview) if ([s isKindOfClass:feed]) return CLDGlassGap(gFeedGap);
+    return NO;
+}
+
+// 24.12 (support chat on 2.4: «в обнове видео почему то вверх смещаются и связано это скорее с новым таббаром»): the pages change
+// their height while the feed is open (the bar is 83, then 64; the design is switched), the rows follow, and the list stays
+// where it was: every page already passed leaves the video that much too high. TikTok puts the list back on its page only on
+// an iPad. Here it is done on every phone: the page that stood on the screen stands on it again.
+static const void *kPageHKey = &kPageHKey;       // on the list: the height its pages were last laid out by
+static const void *kAskedKey = &kAskedKey;       // on the list: the frame TikTok gave it
+static void CLDBackToPage(UITableView *tv, NSInteger page, int tries) {
+    __weak UITableView *w = tv;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UITableView *t = w;
+        if (!t.window || t.isTracking || t.isDragging || t.isDecelerating) return;
+        if (t.numberOfSections < 1 || page >= [t numberOfRowsInSection:0]) return;
+        CGRect row = [t rectForRowAtIndexPath:[NSIndexPath indexPathForRow:page inSection:0]];
+        CGFloat H = t.bounds.size.height, off = row.origin.y - t.contentOffset.y;
+        if (fabs(row.size.height - H) > 1) {   // the rows still have the old height
+            if (tries > 0) { [t setNeedsLayout]; CLDBackToPage(t, page, tries - 1); }
+            return;
+        }
+        if (fabs(off) < 0.5 || fabs(off) > H) return;
+        static int told;
+        if (told++ < 6) CLDLog(@"feed: pages are %.0f high now, page %ld was %.0f pt off, put back", H, (long)page, off);
+        [t setContentOffset:CGPointMake(t.contentOffset.x, row.origin.y) animated:NO];
+    });
+}
+%group FeedPages
+%hook AWENewFeedTableView
+- (void)layoutSubviews {
+    UITableView *tv = (UITableView *)self;
+    CGFloat H = tv.bounds.size.height, was = [objc_getAssociatedObject(tv, kPageHKey) doubleValue];
+    NSInteger page = -1;
+    if (H > 300 && was > 300 && fabs(H - was) > 0.5 && fabs(H - was) <= 130) page = lround(tv.contentOffset.y / was);
+    %orig;
+    if (H > 300 && fabs(H - was) > 0.5) objc_setAssociatedObject(tv, kPageHKey, @(H), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (page < 0) return;
+    if (tv.rowHeight > 300 && fabs(tv.rowHeight - H) > 0.5) tv.rowHeight = H;
+    CLDBackToPage(tv, page, 3);
+}
+%end
+%end
+
 %group GlassFeed
+%hook TTKLivePreviewPageContainerView
+- (CGFloat)bottomOffset {
+    CGFloat o = %orig;
+    return CLDCardUnderBar((UIView *)self) ? o + gFeedGap : o;
+}
+- (void)didMoveToWindow {
+    %orig;
+    // the column is placed while the card is not in the feed yet
+    if (((UIView *)self).window && CLDCardUnderBar((UIView *)self) && [self respondsToSelector:@selector(refreshStackViewBottomOffsetForResize)])
+        [self refreshStackViewBottomOffsetForResize];
+}
+%end
 %hook AWENewFeedTableView
 - (void)setFrame:(CGRect)f {
+    objc_setAssociatedObject(self, kAskedKey, [NSValue valueWithCGRect:f], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!gGlassFeed) { %orig(f); return; }
     UIView *sup = ((UIView *)self).superview;
     if (sup && f.origin.y <= 2 && f.size.height > 300 && fabs(f.size.width - sup.bounds.size.width) < 2) {
         CGFloat gap = sup.bounds.size.height - CGRectGetMaxY(f);
@@ -65,9 +135,10 @@ static BOOL CLDGlassGap(CGFloat gap) { return gap >= 40 && gap <= 130; }
 - (void)didMoveToSuperview {
     %orig;
     UIView *v = (UIView *)self;
-    if (v.superview) [v setFrame:v.frame];
+    if (gGlassFeed && v.superview) [v setFrame:v.frame];
 }
 - (void)setRowHeight:(CGFloat)h {
+    if (!gGlassFeed) { %orig(h); return; }
     UITableView *tv = (UITableView *)self;
     CGFloat H = tv.bounds.size.height, old = tv.rowHeight;
     if (h > 300 && H > h && CLDGlassGap(H - h)) h = H;
@@ -83,6 +154,7 @@ static BOOL CLDGlassGap(CGFloat gap) { return gap >= 40 && gap <= 130; }
 %hook TTKFeedInteractionPlayerContainerElement
 - (NSInteger)p_effectivePlayerScalingMode {
     NSInteger mode = %orig;
+    if (!gGlassFeed) return mode;
     @try {
         UIView *pc = [(id)self valueForKey:@"playerContainerView"];
         UIView *sup = pc.superview;
@@ -102,6 +174,7 @@ static BOOL CLDGlassGap(CGFloat gap) { return gap >= 40 && gap <= 130; }
 %hook AWENewFeedTableViewController
 - (double)cellHeight {
     double h = %orig;
+    if (!gGlassFeed) return h;
     @try {
         UITableView *tv = [(id)self valueForKey:@"tableView"];
         CGFloat H = [tv isKindOfClass:UITableView.class] ? tv.bounds.size.height : 0;
@@ -161,7 +234,8 @@ BOOL CLDModDisabled(void);
 // the blur showed as a hazy band across it. Under the full-screen feed TikTok is not given that blur.
 static id cld_noBlurView(__unused id self, __unused SEL _cmd) { return nil; }
 static void cld_noBlurStep(__unused id self, __unused SEL _cmd) {}
-static void CLDNoBottomBlur(void) {
+static void CLDNoBottomBlur(BOOL off) {
+    static IMP own[3];   // TikTok's own, for a design where the bar keeps its strip
     Class a = objc_getClass("AWEFeedInteractionElementScreenAdaptor");
     struct { Class cls; BOOL meta; const char *sel; IMP imp; } spots[] = {
         { a, YES, "bottomProgressiveBlurViewWithPlayer:model:normalizedSampleRect:blurViewFrame:overlapHeight:", (IMP)cld_noBlurView },
@@ -173,10 +247,45 @@ static void CLDNoBottomBlur(void) {
         if (!spots[i].cls) continue;
         Method m = spots[i].meta ? class_getClassMethod(spots[i].cls, sel_registerName(spots[i].sel)) : class_getInstanceMethod(spots[i].cls, sel_registerName(spots[i].sel));
         if (!m) continue;
-        method_setImplementation(m, spots[i].imp);
+        if (off && !own[i]) own[i] = method_setImplementation(m, spots[i].imp);
+        else if (!off && own[i]) { method_setImplementation(m, own[i]); own[i] = NULL; }
+        else continue;
         n++;
     }
-    CLDLog(@"glass: TikTok's bottom blur off (%d of 3)", n);
+    if (n) CLDLog(@"glass: TikTok's bottom blur %@ (%d of 3)", off ? @"off" : @"on again", n);
+}
+
+static BOOL CLDWantsLongFeed(void) {
+    id fs = [CLDSettings.shared objectForKey:@"feed.fullScreen"];
+    // 22.12 (owner's video of the reference's Material 3 bar: the video ends on the bar's top, the bar keeps its ground): with the
+    // Material 3 navigation bar (Material design, «tabbar.m3Capsule» off) the feed stays above the bar as TikTok lays it out.
+    BOOL flatBar = [CLDSettings.shared integerForKey:@"design.style"] == 0 && ![CLDSettings.shared boolForKey:@"tabbar.m3Capsule"];
+    return (!fs || [fs boolValue]) && [CLDSettings.shared boolForKey:@"feature.m3TabBar"] && !flatBar;
+}
+// 24.12: the feed's length was settled once at the start, so after a switch between Liquid Glass and Material 3 it kept the old
+// design's: under the flat panel, or a black strip under the capsule. Now it follows the design at once.
+static void CLDFeedLengthChanged(void) {
+    BOOL want = CLDWantsLongFeed();
+    if (want == gGlassFeed) return;
+    gGlassFeed = want;
+    CLDNoBottomBlur(want);
+    CLDLog(@"glass: the feed now %@", want ? @"runs under the capsule" : @"ends on the bar");
+    Class feed = objc_getClass("AWENewFeedTableView");
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+        if (![sc isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *win in ((UIWindowScene *)sc).windows) {
+            NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:win];
+            for (NSUInteger n = 0; n < q.count && n < 3000; n++) {
+                UIView *v = q[n];
+                if (![v isKindOfClass:feed]) { [q addObjectsFromArray:v.subviews]; continue; }
+                NSValue *asked = objc_getAssociatedObject(v, kAskedKey);
+                CGRect f = asked ? asked.CGRectValue : v.frame;
+                if (!want && !asked) f.size.height -= gFeedGap;
+                [v setFrame:f];
+                [v setNeedsLayout];
+            }
+        }
+    }
 }
 
 %ctor {
@@ -191,12 +300,12 @@ static void CLDNoBottomBlur(void) {
     // feed is back, with any design of the capsule. What made it go in 2.0 is handled now: the caption and the buttons are
     // lifted above the capsule on every page (M3Lift), and a letterboxed (landscape) video stays centred in the part above
     // the capsule (TTKFeedInteractionPlayerContainerElement below). «feed.fullScreen» switches it off.
-    id fs = [CLDSettings.shared objectForKey:@"feed.fullScreen"];
-    // 22.12 (owner's video of the reference's Material 3 bar: the video ends on the bar's top, the bar keeps its ground): with the
-    // Material 3 navigation bar (Material design, «tabbar.m3Capsule» off) the feed stays above the bar as TikTok lays it out.
-    BOOL flatBar = design == 0 && ![CLDSettings.shared boolForKey:@"tabbar.m3Capsule"];
-    gGlassFeed = (!fs || [fs boolValue]) && [CLDSettings.shared boolForKey:@"feature.m3TabBar"] && !flatBar;
-    if (gGlassFeed) { CLDLog(@"glass: full-screen feed under the capsule"); %init(GlassFeed); CLDNoBottomBlur(); }
+    gGlassFeed = CLDWantsLongFeed();
+    if (objc_getClass("AWENewFeedTableView")) %init(FeedPages);
+    %init(GlassFeed);
+    if (gGlassFeed) { CLDLog(@"glass: full-screen feed under the capsule"); CLDNoBottomBlur(YES); }
+    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) { CLDFeedLengthChanged(); }];
     gGlass = design == 1 && ios26;
     if (!ios26) return;
     // 22.12 (owner: «эти функции не должны просить перезагрузки»): the hooks are always in on iOS 26 and follow the design

@@ -2066,6 +2066,8 @@ function pollEvents() {
     try {
       const e = JSON.parse(line);
       const photo = e && typeof e.photo === "string" && e.photo.startsWith(path.join(process.env.SKYTOK_DATA || "/var/lib/skytok", "bugs") + "/") ? e.photo : undefined;
+      // 24.12 (owner, Saved 337122: «убери уведомления мне о каждом новом скай айди и значке скай айди»)
+      if (e && e.kind === "skyid") continue;
       if (e && e.key && e.text) news(e.key, e.text, photo);
       // 2.1.68: the mod's journal sent with a bug report, as a file right after it
       const bugs = path.join(process.env.SKYTOK_DATA || "/var/lib/skytok", "bugs") + "/";
@@ -2181,12 +2183,12 @@ async function pollBadges() {
   for (const uid of new Set([...Object.keys(now), ...Object.keys(seenBadges)])) {
     const was = new Set(seenBadges[uid] || []), is = new Set(now[uid] || []);
     for (const it of is) {
-      if (was.has(it)) continue;
+      if (was.has(it) || it === "skyid") continue;   // given by linking a TikTok, not by a person
       const src = log[uid]?.[it.replace(/:2$/, "")]?.src || "";
       if (src.startsWith("bot:") || src.startsWith("promo:")) continue;
       news(`badge:${uid}`, `${nameOf(uid)} получил ${titleOf(it, doc[uid])}${src === "panel" ? " (админка мода)" : ""}.`);
     }
-    for (const it of was) if (!is.has(it)) news(`badge:${uid}:-`, `У ${nameOf(uid)} забрали ${titleOf(it, doc[uid])}.`);
+    for (const it of was) if (!is.has(it) && it !== "skyid") news(`badge:${uid}:-`, `У ${nameOf(uid)} забрали ${titleOf(it, doc[uid])}.`);
   }
   seenBadges = now;
   save("news-badges.json", now);

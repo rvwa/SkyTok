@@ -187,7 +187,6 @@ static void CLDReadAllNow(void) {
                     if ([cid isKindOfClass:NSString.class] && [cid length] && (![unread respondsToSelector:@selector(longLongValue)] || [unread longLongValue] > 0))
                         [ids addObject:cid];
                 }
-                if (ids.count) break;
             }
         }
         Class rm = NSClassFromString(@"AWEIMMessageAddedReadManager");
@@ -200,6 +199,18 @@ static void CLDReadAllNow(void) {
             } @catch (__unused NSException *e) {}
         }
         CLDLog(@"read all: IM sdk %d proxy %d · unread chats %lu · batch reader %d", sdk != nil, proxy != nil, (unsigned long)ids.count, reader != nil);
+    }
+
+    // 24.12 (Saved 337291: «после «прочитать всё» исчезает, но после перезахода возвращается»): the badge was only wiped here,
+    // and message requests (TikTok keeps them apart from the chats, and mostly without a row in the inbox) stayed unread on
+    // the server, so the next launch brought them back. Read by TikTok's own call for that section.
+    {
+        Class um = NSClassFromString(@"_TtC17TikTokIMImplSwift29UnreadConversationInfoManager");
+        id counts = [um respondsToSelector:@selector(sharedInstance)] ? ((id (*)(id, SEL))objc_msgSend)(um, @selector(sharedInstance)) : nil;
+        SEL left = NSSelectorFromString(@"strangerUnreadCount"), read = NSSelectorFromString(@"readStranger");
+        long long n = [counts respondsToSelector:left] ? ((long long (*)(id, SEL))objc_msgSend)(counts, left) : -1;
+        if ([counts respondsToSelector:read]) @try { ((void (*)(id, SEL))objc_msgSend)(counts, read); } @catch (__unused NSException *e) {}
+        CLDLog(@"read all: message requests %lld", n);
     }
 
     // Chats.
@@ -229,6 +240,23 @@ static void CLDReadAllNow(void) {
     CLDLog(@"read all: notices manager=%d filters=%@ · read operator=%d list flow=%d · done: %@",
            manager != nil, [filters.array componentsJoinedByString:@","], op != nil, flow != nil,
            [done componentsJoinedByString:@", "]);
+    // what TikTok still counts a moment later, part by part (for the reports)
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSMutableArray<NSString *> *left = [NSMutableArray array];
+        id groups = CLDKV(service, @"countModelDict"), rows = CLDKV(service, @"entranceCountModelDict");
+        if ([groups isKindOfClass:NSDictionary.class] && [service respondsToSelector:unreadOf])
+            for (id k in [(NSDictionary *)groups allKeys]) {
+                if (![k respondsToSelector:@selector(longLongValue)]) continue;
+                long long n = ((long long (*)(id, SEL, long long))objc_msgSend)(service, unreadOf, [k longLongValue]);
+                if (n > 0) [left addObject:[NSString stringWithFormat:@"group %@: %lld", k, n]];
+            }
+        if ([rows isKindOfClass:NSDictionary.class])
+            for (id k in [(NSDictionary *)rows allKeys]) {
+                id n = CLDKV([(NSDictionary *)rows objectForKey:k], @"count");
+                if ([n respondsToSelector:@selector(integerValue)] && [n integerValue] > 0) [left addObject:[NSString stringWithFormat:@"row %@: %@", k, n]];
+            }
+        CLDLog(@"read all: left after 4 s — %@", left.count ? [left componentsJoinedByString:@", "] : @"nothing");
+    });
     CLDDownloadHUD *hud = [CLDDownloadHUD showInKeyWindow];
     if (done.count) [hud finishWithTitle:CLDL(@"Всё прочитано") subtitle:[done componentsJoinedByString:@" · "]];
     else [hud failWithTitle:CLDL(@"TikTok ещё не загрузил входящие — откройте их и повторите")];
@@ -280,7 +308,9 @@ static NSString *CLDTabTitleOf(UIView *btn) {
     return t.lowercaseString ?: @"";
 }
 
+NSInteger CLDTabRoleOfButton(UIView *btn);   // CLDM3Hook.x
 static BOOL CLDIsInboxTab(UIView *btn) {
+    if (CLDTabRoleOfButton(btn) == 2) return YES;
     NSString *t = CLDTabTitleOf(btn);
     return [t hasPrefix:@"вход"] || [t hasPrefix:@"inbox"];
 }

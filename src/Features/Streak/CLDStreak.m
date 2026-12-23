@@ -1595,7 +1595,7 @@ static id CLDStoredLastMessage(id conv) { return CLDKey(CLDKey(conv, @"con"), @"
 
     for (id msg in messages) {
         // Opportunistically capture real sticker objects from existing chat messages
-        if ([NSStringFromClass([msg class]) containsString:@"Sticker"]) {
+        if (CLDClassHas([msg class], @"Sticker")) {
             [self captureStickerCandidateFromObject:msg];
         }
 

@@ -13,4 +13,5 @@ NSString *CLDAdminDeviceName(void);                   // «одобрено» / 
 NSString *CLDAdminTokenNow(NSString *stored);         // the stored token, else the stand-in while approved, else nil
 void CLDAdminSign(NSURLRequest *r);                   // signs a mutable request that carries the stand-in (no-op otherwise)
 void CLDAdminNoteRefusal(NSInteger code, id json);    // 403 "device": the approval is gone, ask again next time
+void CLDAdminRefused(BOOL needsPhone, NSString *why, void (^approved)(void));   // tells the admin a change did not reach the server
 void CLDAdminDeviceEnroll(UIViewController *host, void (^done)(BOOL ok));   // register → code from the bot → confirm

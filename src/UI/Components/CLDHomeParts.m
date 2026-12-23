@@ -136,6 +136,7 @@ UIColor *CLDArtToneInk(CLDArtTone tone) {
 @end
 
 @implementation CLDHeroHeader {
+    CGFloat _skyWide;
     CAGradientLayer *_ground;
     CAShapeLayer *_waveMask;
     CALayer *_shapes;
@@ -289,7 +290,10 @@ static const CGFloat kListTop = 18;
 // dark one; the cloud in its cookie stands left of the name, the links lie over the sky's foot. The other designs keep their 52.
 - (BOOL)slim { return _rounded && CLDTheme.shared.design == CLDDesignMaterial; }
 - (CGFloat)barHeight { return self.slim ? 46 : 52; }
-- (CGFloat)side { return self.slim ? 15 : 16; }
+- (CGFloat)side {
+    CGFloat own = self.slim ? 15 : 16;
+    return self.window ? CLDPageSide(self.window.bounds.size.width, own) : own;
+}
 - (CGSize)intrinsicContentSize {
     CGFloat lift = MAX(0, self.safeTop + 6 - kListTop);
     if (self.slim) return CGSizeMake(UIViewNoIntrinsicMetric, lift + kCLDHeroSlim);
@@ -438,6 +442,13 @@ static const CGFloat kListTop = 18;
     if (self.slim && local.size.height > 1) _ground.startPoint = CGPointMake(0.5, 400 / local.size.height);   // the fade begins at the screen's top
     [CATransaction commit];
     CGFloat skyTop = self.slim ? 400 : kListTop + 400 - lift;
+    if (_built && _rounded && fabs(_skyWide - local.size.width) > 0.5) {   // turned on its side: the shapes take their places anew
+        _built = NO;
+        for (CALayer *l in [_shapes.sublayers copy]) [l removeFromSuperlayer];
+        __weak CLDHeroHeader *ws = self;
+        dispatch_async(dispatch_get_main_queue(), ^{ if (ws.window) [ws startMotion]; });
+    }
+    _skyWide = local.size.width;
     if (!_built) { _built = YES; if (_rounded) [self blobsIn:local top:skyTop]; else [self scatterShapesIn:local top:skyTop]; }
     else if (_rounded) {   // 22.12: the shapes keep their places as fractions of the sky, which is taller while pulled
         CGFloat top = skyTop, h = local.size.height - top;
@@ -511,7 +522,7 @@ static const CGFloat kListTop = 18;
 // one, at the reference's places and sizes (fractions of the sky's width and height); each drifts and turns slowly.
 - (void)blobsIn:(CGRect)r top:(CGFloat)top {
     CGRect sky = CGRectMake(r.origin.x, top, r.size.width, CGRectGetMaxY(r) - top);
-    CGFloat w = sky.size.width, h = sky.size.height;
+    CGFloat w = sky.size.width, h = sky.size.height, big = MIN(w, 560);   // 24.12: on a wide screen the shapes stay a phone's size
     UIColor *base = CLDTheme.shared.accentBright;
     UIColor *cloud = [CLDBlend(base, UIColor.whiteColor, 0.58) colorWithAlphaComponent:0.345];
     UIColor *soft = [CLDBlend(base, UIColor.whiteColor, 0.45) colorWithAlphaComponent:0.22];
@@ -522,11 +533,13 @@ static const CGFloat kListTop = 18;
         soft = [[UIColor alloc] initWithWhite:1 alpha:0.08];
     }
     struct { NSInteger lobes; CGFloat amp, fx, fy, fr; } B[] = {
-        { 9, 0.10, 0.34, 0.23, 0.075 }, { 9, 0.10, 0.84, 0.44, 0.125 }, { 12, 0.16, 0.16, 0.72, 0.21 },
+        // 24.12 (owner: «мд3 формы сверху меню сделай более не резкими»): the lobes are as shallow as the reference's (its depth
+        // 0.05 and 0.04 × 1.15, tips on the radius); they stood two and three times as deep
+        { 9, 0.0526, 0.34, 0.23, 0.0713 }, { 9, 0.0526, 0.84, 0.44, 0.1188 }, { 12, 0.0482, 0.16, 0.72, 0.2003 },
     };
     for (int i = 0; i < 4; i++) {
         CAShapeLayer *l = [CAShapeLayer layer];
-        CGFloat rad = i < 3 ? w * B[i].fr : w * 0.036;
+        CGFloat rad = big * (i < 3 ? B[i].fr : 0.036);
         CGRect box = CGRectMake(0, 0, rad * 2, rad * 2);
         l.bounds = box;
         l.path = i < 3 ? [CLDShapes sparkPathInRect:box lobes:B[i].lobes amplitude:B[i].amp].CGPath : [UIBezierPath bezierPathWithOvalInRect:box].CGPath;

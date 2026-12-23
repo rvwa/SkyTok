@@ -1,6 +1,7 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 #import "CLDM3Table.h"
 #import "CLDAdminDevice.h"
+#import "CLDPanel.h"
 #import <Security/Security.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <sys/utsname.h>
@@ -64,8 +65,10 @@ static NSData *CLDAdminPublic(void) {
     return raw.length == 65 ? raw : nil;
 }
 static NSString *CLDAdminID(void) {
+    static NSString *kept;   // the key does not change while the app runs
+    if (kept) return kept;
     NSData *p = CLDAdminPublic();
-    return p ? [CLDHex(CLDSHA(p)) substringToIndex:24] : nil;
+    return kept = p ? [CLDHex(CLDSHA(p)) substringToIndex:24] : nil;
 }
 static NSString *CLDApprovedKey(NSString *uid) { return [@"admin.device.ok." stringByAppendingString:uid ?: @""]; }
 BOOL CLDAdminDeviceReady(void) {
@@ -76,8 +79,10 @@ BOOL CLDAdminDeviceReady(void) {
 }
 NSString *CLDAdminDeviceName(void) { return CLDAdminDeviceReady() ? CLDL(@"одобрено") : CLDL(@"не одобрено"); }
 NSString *CLDAdminTokenNow(NSString *stored) {
-    if ([stored isKindOfClass:NSString.class] && stored.length) return stored;
-    return CLDAdminDeviceReady() ? CLDAdminSignedToken : nil;
+    // 24.12 (owner, Saved 337333: «через админ панель почему-то не выдаются бейджи»): the server takes changes from an approved
+    // phone only, and a token once pasted here went first, so an approved phone was refused with its old token.
+    if (CLDAdminDeviceReady()) return CLDAdminSignedToken;
+    return [stored isKindOfClass:NSString.class] && stored.length ? stored : nil;
 }
 
 static void CLDSignInto(NSMutableURLRequest *r, NSString *uid) {
@@ -196,6 +201,30 @@ static void CLDAskCode(UIViewController *host, NSString *uid, NSString *dev, NSS
         send(code);
     }]];
     [host presentViewController:a animated:YES completion:nil];
+}
+// 24.12 (337333): the server refused a grant. Said at once and in words: it used to look given on the admin's own phone.
+void CLDAdminRefused(BOOL needsPhone, NSString *why, void (^approved)(void)) {
+    static BOOL open;
+    if (open || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    CLDPanel *p = [CLDPanel withTitle:CLDL(@"Изменения не ушли на сервер")];
+    [p subtitle:needsPhone ? CLDL(@"Сервер принимает выдачу только с одобренного телефона. Одобри этот телефон кодом из бота, и изменения уйдут сами.")
+                           : [NSString stringWithFormat:CLDL(@"Причина: %@"), why ?: @""]];
+    open = YES;
+    p.onClosed = ^{ open = NO; };
+    __weak CLDPanel *wp = p;
+    if (needsPhone) {
+        [p primary:CLDL(@"Одобрить телефон") keepOpen:YES tap:^{
+            [wp closeThen:^{
+                UIViewController *top = nil;
+                for (UIScene *sc in UIApplication.sharedApplication.connectedScenes)
+                    if ([sc isKindOfClass:UIWindowScene.class]) for (UIWindow *w in ((UIWindowScene *)sc).windows) if (w.isKeyWindow) top = w.rootViewController;
+                while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) top = top.presentedViewController;
+                CLDAdminDeviceEnroll(top, ^(BOOL ok) { if (ok && approved) approved(); });
+            }];
+        }];
+        [p quiet:CLDL(@"Позже") tap:nil];
+    } else [p primary:CLDL(@"Понятно") keepOpen:NO tap:nil];
+    [p show];
 }
 void CLDAdminDeviceEnroll(UIViewController *host, void (^done)(BOOL ok)) {
     done = done ?: ^(__unused BOOL ok) {};

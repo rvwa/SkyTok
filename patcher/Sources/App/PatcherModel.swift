@@ -25,6 +25,7 @@ enum BuildMode {
     case install    // sign with the user's certificate, install over itms-services
     case export     // ad-hoc, hand the file to AltStore / SideStore / eSign
     case jailbreak  // ad-hoc per-binary fakesign (entitlements kept), install via AppSync Unified on a jailbreak
+    case deb        // the same build packed into a .deb (1.4.30), saved where the user chooses
 }
 
 enum Phase: Equatable {
@@ -123,6 +124,8 @@ final class PatcherModel: ObservableObject {
     @Published var exportedWithExtensions = false
     /// 1.0.17: the result card is the jailbreak build (TrollStore-ready + «через AppSync»), not a plain export.
     @Published var exportedForJailbreak = false
+    /// 1.4.30: the IPA is built and is being packed into a .deb.
+    @Published private(set) var packingDeb = false
     private var jailbreakBuild: (url: URL, release: GHRelease, version: String)?
 
     // One app-wide file importer (two .fileImporter modifiers in a hierarchy break each other in SwiftUI).
@@ -960,7 +963,7 @@ final class PatcherModel: ObservableObject {
             let tiktokSize = tiktok?.size ?? 0
             // Only the newest build is kept: each one is ~0.5 GB.
             (try? fm.contentsOfDirectory(at: Self.builtDir, includingPropertiesForKeys: nil))?
-                .filter { $0.pathExtension == "ipa" }.forEach { try? fm.removeItem(at: $0) }
+                .filter { ["ipa", "deb"].contains($0.pathExtension) }.forEach { try? fm.removeItem(at: $0) }
             // A cert install stores the IPA uncompressed (bigger, much faster to pack): more room. 1.0.15: the
             // jailbreak build is compressed — TrollStore copies AND unpacks it, a stored 1.3 GB file left too little room.
             // 1.4.11: the last build's unpacked app (and leftovers of a killed one) are deleted before the space is
@@ -986,7 +989,7 @@ final class PatcherModel: ObservableObject {
             exportedWithExtensions = !opts.removeExtensions
             let safeName = options.displayName.isEmpty ? "Skytok" : options.displayName
                 .replacingOccurrences(of: "/", with: "-")
-            let suffix = mode == .export ? (opts.removeExtensions ? "-unsigned" : "-unsigned-ext") : mode == .jailbreak ? "-jailbreak" : ""
+            let suffix = mode == .export ? (opts.removeExtensions ? "-unsigned" : "-unsigned-ext") : mode == .jailbreak || mode == .deb ? "-jailbreak" : ""
             let output = Self.builtDir.appendingPathComponent("\(safeName)-\(release.version)\(suffix).ipa")
             let iconFile: URL? = {
                 switch options.icon {
@@ -1000,7 +1003,7 @@ final class PatcherModel: ObservableObject {
             let report = try await IPAPatcher.patch(
                 tiktok: Self.tiktokURL, modDir: modDir, output: output, workDir: work,
                 options: opts, iconFile: iconFile, credentials: creds, zipLevel: mode == .install ? 0 : 1,
-                preSigned: mode == .jailbreak,
+                preSigned: mode == .jailbreak || mode == .deb,
                 displayVersion: release.displayVersion, updateName: release.updateName,
                 betaTicket: betaTicket(for: release),
                 onStage: { stage in
@@ -1028,6 +1031,28 @@ final class PatcherModel: ObservableObject {
                 // завершаю». The result is now shown without an animated transition.
                 phase = .exported(output)
                 BuildLog.add("export ready")
+                dropTikTokIfNotKept()
+                Haptics.success()
+                endBackgroundWork()
+                return
+            }
+
+            // 3a2. .deb with TikTok inside (1.4.30, owner 24.12): the jailbreak build packed for Sileo / Filza.
+            if mode == .deb {
+                let have = FileChecks.freeSpace(), size = ((try? fm.attributesOfItem(atPath: output.path))?[.size] as? NSNumber)?.int64Value ?? 0
+                if have < size + (200 << 20) { throw DownloadError.noSpace(need: size + (200 << 20), have: have) }
+                let deb = Self.builtDir.appendingPathComponent("skytok-tiktok-\(release.version).deb")
+                packProgress = 0
+                packingDeb = true
+                defer { packingDeb = false }
+                try await IPAPatcher.makeDeb(ipa: output, output: deb, version: release.version, tiktok: report.inputVersion) { fraction in
+                    Task { @MainActor [weak self] in self?.packProgress = fraction }
+                }
+                try? fm.removeItem(at: output)
+                try Task.checkCancellation()
+                exportedForJailbreak = false
+                phase = .exported(deb)
+                BuildLog.add("deb ready")
                 dropTikTokIfNotKept()
                 Haptics.success()
                 endBackgroundWork()

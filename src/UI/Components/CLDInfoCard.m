@@ -254,11 +254,11 @@ static UIColor *CLDOnAccent(UIColor *a) {
     _card.alpha = 0;
     _card.transform = _bottom ? CGAffineTransformMakeTranslation(0, _card.bounds.size.height + 40) : CGAffineTransformMakeScale(0.92, 0.92);
     CLDHapticLight();
-    [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+    [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self->_dim.alpha = 1;
         self->_card.alpha = 1;
     } completion:nil];
-    [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.3
+    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.88 initialSpringVelocity:0
                         options:UIViewAnimationOptionAllowUserInteraction animations:^{
         self->_card.transform = CGAffineTransformIdentity;
     } completion:nil];

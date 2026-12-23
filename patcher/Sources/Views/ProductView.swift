@@ -140,7 +140,6 @@ struct ProductView: View {
                             .transition(.opacity)
                     }
                     hero
-                    if product.unreviewed == true { UnreviewedNotice() }
                     }
                     if isSkyTok {
                         if model.phase != .idle {
@@ -475,6 +474,9 @@ struct DownloadSheet: View {
                            detail: T("Для AltStore, SideStore, eSign, Feather или TrollStore."), blocker: model.exportBlocker)
                     method(.jailbreak, icon: "terminal.fill", title: T("Джейлбрейк"),
                            detail: T("Для Dopamine: SkyStore ставит мод сам, без TrollStore и без ошибки 175."), blocker: model.jailbreakBlocker)
+                    method(.deb, icon: "shippingbox.fill", title: T("Файл .deb с TikTok"),
+                           detail: T("Для джейлбрейка: TikTok, в который мод уже встроен, одним пакетом. SkyStore соберёт его, и ты выберешь, куда сохранить."),
+                           blocker: model.exportBlocker)
                     if let r = model.selectedRelease, let deb = r.debPackage { DebRow(release: r, asset: deb) }
                 }
                 .padding(.horizontal, 16)
@@ -519,7 +521,7 @@ struct DownloadSheet: View {
     }
 }
 
-/// 1.4.29: «Файл .deb» — the same row as the install methods, but it only saves a file: the download, its error and the
+/// 1.4.29: «Только мод, .deb» — the same row as the install methods, but it only saves a file: the download, its error and the
 /// result stay in the row, and the sheet stays open under the system picker.
 struct DebRow: View {
     @StateObject private var deb = DebDownload()
@@ -530,9 +532,9 @@ struct DebRow: View {
         VStack(alignment: .leading, spacing: 12) {
             Button { deb.tap(release, asset) } label: {
                 HStack(spacing: 14) {
-                    SparkIcon(systemName: "shippingbox.fill", size: 40)
+                    SparkIcon(systemName: "puzzlepiece.extension.fill", size: 40)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(T("Файл .deb")).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
+                        Text(T("Только мод, .deb")).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
                         Text(status).font(Font2.rounded(13)).foregroundColor(isFailed ? Palette.warning : Palette.muted)
                             .fixedSize(horizontal: false, vertical: true)
                             .multilineTextAlignment(.leading)
@@ -584,7 +586,7 @@ struct DebRow: View {
 
     private var status: String {
         switch deb.state {
-        case .idle: return T("Для джейлбрейка, %@. Выбери, куда сохранить.", Format.bytes(asset.size))
+        case .idle: return T("Без TikTok: мод ставится поверх обычного из App Store. %@.", Format.bytes(asset.size))
         case .downloading(let got, let total): return T("Загрузка %@ из %@", Format.bytes(got), Format.bytes(total))
         case .verifying: return T("Проверяю SHA-256…")
         case .ready: return T("Скачан. Нажми, чтобы выбрать, куда сохранить.")
@@ -659,15 +661,5 @@ struct VerifiedMark: View {
     var body: some View {
         Image(systemName: "checkmark.seal.fill").font(.system(size: size)).foregroundColor(Palette.sky)
             .accessibilityLabel(T("Проверено"))
-    }
-}
-
-/// On the page of an app nobody has reviewed yet.
-struct UnreviewedNotice: View {
-    var body: some View {
-        Text(T("Это приложение ещё никто не проверял. В нём может быть что угодно, вплоть до вирусов."))
-            .font(Font2.rounded(15)).foregroundColor(Palette.text).fixedSize(horizontal: false, vertical: true)
-            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Palette.danger.opacity(0.18)))
     }
 }

@@ -248,7 +248,7 @@ static UIFont *CLDAppleEmojiAt(CGFloat size) {
 static UIFont *CLDEmojiFontAt(CGFloat size) {
     static NSCache<NSNumber *, UIFont *> *cache;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ cache = [NSCache new]; });
+    dispatch_once(&once, ^{ cache = CLDCacheOf(48); });
     if (!(gEmojiDesc || gAppleRuns) || size <= 0) return nil;
     NSNumber *k = @(round(size * 4) / 4);
     UIFont *f = [cache objectForKey:k];
@@ -1113,7 +1113,7 @@ BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;   // 2.1.1 version gate: a revoked version installs nothing
     @autoreleasepool {
-        gEmojiCache = [NSCache new];
+        gEmojiCache = CLDCacheOf(256);
         CLDEmojiEnsure();
         if (gEmojiDesc) gRunPS = gEmojiDesc.postscriptName;
         else {

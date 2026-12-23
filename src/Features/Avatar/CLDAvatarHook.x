@@ -91,7 +91,7 @@ static BOOL CLDGroupConv(id c) {
     id t = [c respondsToSelector:NSSelectorFromString(@"chatTypeForET")] ? CLDKV(c, @"chatTypeForET") : nil;
     if ([t isKindOfClass:NSString.class] && [[(NSString *)t lowercaseString] containsString:@"group"]) return YES;
     id g = [c respondsToSelector:NSSelectorFromString(@"groupType")] ? CLDKV(c, @"groupType") : nil;
-    return [g respondsToSelector:@selector(integerValue)] && [g integerValue] > 0 && [NSStringFromClass([c class]) containsString:@"Conversation"];
+    return [g respondsToSelector:@selector(integerValue)] && [g integerValue] > 0 && CLDClassHas([c class], @"Conversation");
 }
 static BOOL CLDInGroupRow(UIView *v) {
     for (int n = 0; v && n < 14; n++, v = v.superview) {
@@ -1286,6 +1286,17 @@ void CLDAvatarLearnUser(id user, NSString *uid) {
                 for (id u in list) { NSString *f = [u isKindOfClass:NSString.class] ? CLDFileOfURL(u) : nil; if (f && CLDFileUIDSet(f, uid)) learned = YES; }
             }
         }
+        // 24.12 (Saved 337125: «в списке чатов не отображены рамки»): a chat's person is another model of TikTok's
+        // (TTKIMContactUser), with plain lists of addresses; none of the names above exist there, so nobody met only in
+        // messages was ever known by their picture.
+        for (NSString *k in @[@"avatarURLList", @"avatarURLListMedium", @"avatarURL"]) {
+            id v = [user respondsToSelector:NSSelectorFromString(k)] ? [user valueForKey:k] : nil;
+            for (id u in [v isKindOfClass:NSArray.class] ? v : v ? @[v] : @[]) {
+                NSString *s = [u isKindOfClass:NSURL.class] ? [(NSURL *)u absoluteString] : [u isKindOfClass:NSString.class] ? u : nil;
+                NSString *f = s ? CLDFileOfURL(s) : nil;
+                if (f && CLDFileUIDSet(f, uid)) learned = YES;
+            }
+        }
     } @catch (__unused NSException *e) {}
     if (learned && (gFrame > 0 || gSocialFrames) && CLDFrameKindForUID(uid) > 0) CLDRelayoutAllSoon();
 }
@@ -2295,7 +2306,7 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             // picture's owner comes from its address only (the map learned from the users' models, and what the load named);
             // the same picture shown again keeps its glow through kAngelPicKey below.
             BOOL onProfile = NO;
-            for (UIView *v = target; v; v = v.superview) if ([NSStringFromClass(v.class) containsString:@"ProfileHeader"]) { onProfile = YES; break; }
+            for (UIView *v = target; v; v = v.superview) if (CLDClassHas(v.class, @"ProfileHeader")) { onProfile = YES; break; }
             if (onProfile && passed.length) uid = passed;   // 2.1.124: the page's own account, whatever the picture says
             // Your own avatar, wherever it is shown (0.99). 2.1.6: no longer behind the old self-picked frame switch
             // (always off since 2.1.4), which kept your own glow from ever being found.
@@ -2919,7 +2930,18 @@ static void CLDReshapeSkylight(id cell) {
     }
 }
 
+// 24.12 (Saved 337125: «сверху в историях рамки не видно»): whose story it is, told by the cell's own model.
+static void CLDLearnSkylight(id model) {
+    if (!model || !NSThread.isMainThread) return;
+    @try {
+        id user = CLDKV(model, @"user") ?: CLDKV(model, @"author") ?: CLDKV(CLDKV(model, @"aweme"), @"author");
+        NSString *uid = user ? [CLDRegistry.shared uidFromUser:user] : nil;
+        if (uid.length) CLDAvatarLearnUser(user, uid);
+    } @catch (__unused NSException *e) {}
+}
 %hook TTKInboxSkylightStoryCell
+- (void)setInboxModel:(id)model { CLDLearnSkylight(model); %orig; }
+- (void)setModel:(id)model { CLDLearnSkylight(model); %orig; }
 - (void)setTtk_isTransiting:(BOOL)on {
     %orig;
     @try { CLDReshapeSkylight(self); } @catch (__unused NSException *e) {}
@@ -2950,7 +2972,7 @@ static BOOL CLDNearAvatar(UIView *v) {
     for (UIView *x = v.superview; x && n < 6; x = x.superview, n++) {
         NSString *c = NSStringFromClass(x.class);
         if ([c containsString:@"Avatar"] || [c containsString:@"StoryPublishProgress"]) return YES;
-        for (UIView *s in x.subviews) if (s != v && [NSStringFromClass(s.class) containsString:@"Avatar"]) return YES;
+        for (UIView *s in x.subviews) if (s != v && CLDClassHas(s.class, @"Avatar")) return YES;
     }
     return NO;
 }
@@ -3205,7 +3227,7 @@ static void CLDBlankBorder(UIView *border, BOOL blankOn) {
 static NSArray<UIView *> *CLDRingBorders(UIView *container) {
     NSMutableArray<UIView *> *out = [NSMutableArray array];
     for (UIView *v in container.subviews)
-        if ([NSStringFromClass(v.class) containsString:@"GradientBorderView"] || objc_getAssociatedObject(v, kRingColorsKey))
+        if (CLDClassHas(v.class, @"GradientBorderView") || objc_getAssociatedObject(v, kRingColorsKey))
             [out addObject:v];
     return out;
 }

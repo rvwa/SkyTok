@@ -968,6 +968,21 @@ struct AllAppsList: View {
     @State private var query = ""
     @State private var status = "all"
     @State private var apps: [StoreApp]?
+    @State private var removing: StoreApp?
+    @State private var failure: String?
+
+    private func load() async {
+        apps = (try? await StoreAPI.all(status: status, query: query.trimmingCharacters(in: .whitespaces))) ?? []
+    }
+
+    private func remove(_ a: StoreApp) async {
+        do {
+            try await StoreAPI.delete(a.id)
+            failure = nil
+            Haptics.success()
+            await load()
+        } catch { failure = StoreAPI.message(error); Haptics.error() }
+    }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -987,6 +1002,10 @@ struct AllAppsList: View {
                     }
                 }
                 .padding(.horizontal, 16)
+            }
+            if let failure {
+                Text(failure).font(Font2.rounded(14)).foregroundColor(Palette.warning)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
             }
             if let apps {
                 if apps.isEmpty { Text(T("Ничего")).font(Font2.rounded(15)).foregroundColor(Palette.muted).padding(24) }
@@ -1012,6 +1031,9 @@ struct AllAppsList: View {
                                 .ripple(cornerRadius: 0)
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(role: .destructive) { removing = a } label: { Label(T("Удалить"), systemImage: "trash") }
+                            }
                         }
                     }
                 }
@@ -1022,8 +1044,12 @@ struct AllAppsList: View {
         .task(id: "\(status)|\(query)") {
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
-            apps = (try? await StoreAPI.all(status: status, query: query.trimmingCharacters(in: .whitespaces))) ?? []
+            await load()
         }
+        .confirmationDialog(T("Удалить «%@»?", removing?.name ?? ""), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                            titleVisibility: .visible, presenting: removing) { a in
+            Button(T("Удалить"), role: .destructive) { Task { await remove(a) } }
+        } message: { _ in Text(T("Приложение, его выпуски и файлы удалятся с сервера.")) }
     }
 }
 

@@ -20,7 +20,7 @@ check() { if eval "$2"; then echo "  ok:   $1"; else echo "  FAIL: $1"; fail=1; 
 
 echo "== build host driver"
 Z="$P/vendor/zsign/src"
-SRCS="$P/Bridge/ZSignBridge.cpp $(ls "$Z"/*.cpp | grep -v '/zsign.cpp$') $Z/common/*.cpp"
+SRCS="$P/Bridge/ZSignBridge.cpp $P/Bridge/DebPackage.cpp $(ls "$Z"/*.cpp | grep -v '/zsign.cpp$') $Z/common/*.cpp"
 ZS="$P/vendor/zstd/lib"   # 1.4.0: the bridge also links zstd's decompressor (SkyStore app deltas)
 for c in ioapi unzip zip; do
   gcc -O1 -w -c "$Z/third-party/minizip/$c.c" -o "$W/$c.o" || { echo "host build failed"; exit 1; }
@@ -149,6 +149,19 @@ check "patch succeeded" 'grep -q "^OK" "$W/log2e"'
 inspect "$W/out4.ipa"
 check "Info.plist TSPreAppliedExploitType = 2 (CMS_SIGNERINFO_V1)" '[ "$(INFO TSPreAppliedExploitType)" = 2 ]'
 check "Info.plist TSBundlePreSigned = True" '[ "$(INFO TSBundlePreSigned)" = True ]'
+
+echo "== case 2e: the same build as a .deb with TikTok inside (1.4.30)"
+check "deb made" '"$W/app-test" deb "$W/out4.ipa" "$W/t.deb" 2.1.194 "$TKVER" | grep -q "^OK"'
+if command -v dpkg-deb >/dev/null; then
+  check "dpkg-deb reads it: package, version, architecture" '[ "$(dpkg-deb -f "$W/t.deb" Package Version Architecture | tr "\n" " ")" = "Package: site.skytok.tiktok Version: 2.1.194 Architecture: iphoneos-arm64 " ]'
+  mkdir -p "$W/debx" "$W/debc"; dpkg-deb -x "$W/t.deb" "$W/debx"; dpkg-deb -e "$W/t.deb" "$W/debc"
+  check "the IPA inside is the built one, byte for byte" 'cmp -s "$W/out4.ipa" "$W/debx/var/jb/usr/share/skytok/SkyTok.ipa"'
+  check "nothing else inside" '[ "$(find "$W/debx" -type f | wc -l)" = 1 ]'
+  check "the scripts are runnable shell" '[ -x "$W/debc/preinst" ] && [ -x "$W/debc/postinst" ] && sh -n "$W/debc/preinst" && sh -n "$W/debc/postinst"'
+else
+  echo "  FAIL: dpkg-deb is missing"; fail=1
+fi
+check "a bad version is refused" '! "$W/app-test" deb "$W/out4.ipa" "$W/b.deb" "2 0" "$TKVER" >/dev/null && [ ! -e "$W/b.deb" ]'
 
 echo "== case 3: error paths"
 "$W/patch-test" "$IPA" "$W/mod" "$W/o.ipa" "$W/work" - - - "$W/test.p12" WRONG "$W/test.mobileprovision" > "$W/log3"

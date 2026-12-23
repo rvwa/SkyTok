@@ -118,7 +118,7 @@ static const void *kBGKey = &kBGKey;
 static const void *kClearedKey = &kClearedKey;
 
 static UIView *CLDFindArch(UIView *root, int depth) {
-    if ([NSStringFromClass(root.class) containsString:@"CommentArchContainer"]) return root;
+    if (CLDClassHas(root.class, @"CommentArchContainer")) return root;
     if (depth <= 0) return nil;
     for (UIView *s in root.subviews) { UIView *f = CLDFindArch(s, depth - 1); if (f) return f; }
     return nil;
@@ -149,7 +149,7 @@ static BOOL CLDBGActive(void) { return gBGActive; }
         for (int k = 0; q.count && k < 80; k++) {
             UIView *v = q.firstObject; [q removeObjectAtIndex:0];
             if (v == bg) continue;
-            if ([v isKindOfClass:UIScrollView.class] || [NSStringFromClass(v.class) containsString:@"Passthrough"]) {
+            if ([v isKindOfClass:UIScrollView.class] || CLDClassHas(v.class, @"Passthrough")) {
                 if (!objc_getAssociatedObject(v, kClearedKey)) { v.backgroundColor = UIColor.clearColor; objc_setAssociatedObject(v, kClearedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
                 if ([v isKindOfClass:UITableView.class]) continue;   // rows clear themselves below
             }

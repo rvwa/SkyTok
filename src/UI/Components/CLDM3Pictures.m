@@ -50,12 +50,32 @@ static void Seat(UIView *v, CGRect r) {   // a view that may carry a transform
     v.bounds = (CGRect){ CGPointZero, r.size };
     v.center = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
 }
-// From the pose of now to the next one on the package's curve; at once when nothing should move.
-static void Move(UIView *v, BOOL animated, NSTimeInterval s, void (^b)(void)) {
+static void Told(UIView *v, NSMapTable *was, BOOL after) {   // the words and pictures that change with the pose
+    for (UIView *s in v.subviews) {
+        id now = [s isKindOfClass:UILabel.class] ? (id)((UILabel *)s).text : [s isKindOfClass:UIImageView.class] ? (id)((UIImageView *)s).image : nil;
+        if (!after) { if (now) [was setObject:now forKey:s]; }
+        else {
+            id old = [was objectForKey:s];
+            if (old && now != old && ![now isEqual:old]) {
+                CATransition *f = [CATransition animation];
+                f.type = kCATransitionFade;
+                f.duration = 0.24;
+                f.timingFunction = CLDCurveFunction(CLDCurveBoth);
+                [s.layer addAnimation:f forKey:@"cld.words"];
+            }
+        }
+        Told(s, was, after);
+    }
+}
+// From the pose of now to the next one; at once when nothing should move. 24.12 (owner: «в предпросмотрах сделай более плавные
+// анимации»): on Material's slow spatial spring, which takes over from a change still running (the 0.3 s curve began each one
+// anew), and words and pictures that change fade over the old ones instead of jumping.
+static void Move(UIView *v, BOOL animated, void (^b)(void)) {
     if (!animated || CLDMenuCalm() || !v.window) { [UIView performWithoutAnimation:b]; return; }
-    UIViewPropertyAnimator *a = [[UIViewPropertyAnimator alloc] initWithDuration:s timingParameters:CLDCurveTiming(CLDCurveE)];
-    [a addAnimations:b];
-    [a startAnimation];
+    NSMapTable *was = [NSMapTable strongToStrongObjectsMapTable];
+    Told(v, was, NO);
+    CLDSpringRun(CLDSpringSlow, b, nil);
+    Told(v, was, YES);
 }
 
 #pragma mark - the ground
@@ -65,7 +85,6 @@ static void Move(UIView *v, BOOL animated, NSTimeInterval s, void (^b)(void)) {
 - (void)build;
 - (void)place;            // frames and colours from the state
 - (BOOL)read;             // the settings; YES when the picture changes
-- (NSTimeInterval)pace;   // how long a change takes
 - (void)live:(BOOL)on;    // on screen or not: the endless movements
 - (NSString *)saying;
 @end
@@ -147,13 +166,14 @@ static void Move(UIView *v, BOOL animated, NSTimeInterval s, void (^b)(void)) {
         CLDM3Picture *me = ws;
         if (!me || ![me read]) return;
         me.accessibilityLabel = [me saying];
-        Move(me, YES, [me pace], ^{ [me place]; });
+        Move(me, YES, ^{ [me place]; });
         [me live:me.window != nil];
     });
 }
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     if (self.window && [self read]) [self setNeedsLayout];
+    [self turn:self.window != nil];
     [self live:self.window != nil];
 }
 - (void)layoutSubviews {
@@ -167,7 +187,8 @@ static void Move(UIView *v, BOOL animated, NSTimeInterval s, void (^b)(void)) {
     _ground.frame = self.bounds;
     _ground.colors = @[(id)Role(thanks ? CLDRoleHeroStart : CLDRolePreviewStart).CGColor, (id)Role(thanks ? CLDRoleHeroEnd : CLDRolePreviewEnd).CGColor];
     for (int i = 0; i < 4; i++) {
-        _cookies[i].frame = at[i];
+        _cookies[i].bounds = (CGRect){ CGPointZero, at[i].size };   // it carries a turn: placed by its middle
+        _cookies[i].position = CGPointMake(CGRectGetMidX(at[i]), CGRectGetMidY(at[i]));
         _cookies[i].path = CLDCookiePath(at[i].size.width, 10).CGPath;
         _cookies[i].fillColor = [UIColor colorWithWhite:1 alpha:light ? day[i] : night[i]].CGColor;
     }
@@ -184,7 +205,25 @@ static void Move(UIView *v, BOOL animated, NSTimeInterval s, void (^b)(void)) {
 - (void)build {}
 - (void)place {}
 - (BOOL)read { return NO; }
-- (NSTimeInterval)pace { return 0.36; }
+// The four shapes of the ground turn as slowly as the sky's (3.6° a second) while the picture is on the screen.
+- (void)turn:(BOOL)on {
+    const CGFloat speed[4] = { 2.25, -3.15, 3.6, -3.6 };
+    static CFTimeInterval born;   // one clock: a picture made anew goes on from where the last one stood
+    if (!born) born = CACurrentMediaTime();
+    for (int i = 0; i < 4; i++) {
+        CALayer *c = _cookies[i];
+        if (!on || CLDMenuCalm() || [CLDSettings.shared perfMode]) { [c removeAnimationForKey:@"cld.turn"]; continue; }
+        if ([c animationForKey:@"cld.turn"]) continue;
+        CABasicAnimation *t = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        t.byValue = @(speed[i] > 0 ? M_PI * 2 : -M_PI * 2);
+        t.duration = 360 / fabs(speed[i]);
+        t.repeatCount = HUGE_VALF;
+        t.removedOnCompletion = NO;
+        t.beginTime = [c convertTime:born fromLayer:nil];
+        if (@available(iOS 15.0, *)) t.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
+        [c addAnimation:t forKey:@"cld.turn"];
+    }
+}
 - (void)live:(__unused BOOL)on {}
 - (NSString *)saying { return CLDL(@"Предпросмотр"); }
 // The nick given as a view, kept inside the picture.
@@ -273,7 +312,6 @@ static void Move(UIView *v, BOOL animated, NSTimeInterval s, void (^b)(void)) {
     _ambient = a;
     return ch;
 }
-- (NSTimeInterval)pace { return 0.32; }
 - (void)place {
     CGFloat W = self.bounds.size.width;
     CGRect p = CGRectMake((W - 114) / 2, 17, 114, 229);
@@ -330,7 +368,6 @@ static void Move(UIView *v, BOOL animated, NSTimeInterval s, void (^b)(void)) {
     _on = on; _sticker = st; _text = [x copy];
     return ch;
 }
-- (NSTimeInterval)pace { return 0.46; }
 - (void)place {
     CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
     _ava.image = self.avatar;
@@ -402,7 +439,6 @@ static NSString *const kHide[4] = { @"notices.hideLikes", @"notices.hideComments
     for (int i = 0; i < 4; i++) { BOOL h = [CLDSettings.shared boolForKey:kHide[i]]; if (h != _hidden[i]) ch = YES; _hidden[i] = h; }
     return ch;
 }
-- (NSTimeInterval)pace { return 0.34; }
 - (void)place {
     CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
     NSInteger n = 0, at = 0;
@@ -464,7 +500,6 @@ static NSString *const kHide[4] = { @"notices.hideLikes", @"notices.hideComments
     _new = n;
     return ch;
 }
-- (NSTimeInterval)pace { return 0.34; }
 - (void)place {
     CGFloat W = self.bounds.size.width;
     // the Material inbox: every chat on a card of its own; TikTok's: a plain list
@@ -816,7 +851,7 @@ static CGFloat CutFor(NSInteger h) {   // how many of the twenty bars are too ol
             self->_tiles[i].accessibilityValue = on ? CLDL(@"скрыто") : CLDL(@"видно");
         }
     };
-    if (animated) Move(self, YES, 0.28, b); else b();
+    if (animated) Move(self, YES, b); else b();
 }
 - (CGFloat)noteHeight:(CGFloat)w { return ceil([_note sizeThatFits:CGSizeMake(w, CGFLOAT_MAX)].height); }
 - (CGFloat)height { return MAX(151, 116 + [self noteHeight:UIScreen.mainScreen.bounds.size.width - 30 - 32] + 17); }

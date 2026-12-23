@@ -20,7 +20,7 @@ ZSTD = vendor/zstd/lib
 APPLICATION_NAME = SkytokPatcher
 
 SkytokPatcher_FILES = $(shell find Sources -name '*.swift') \
-	Bridge/ZSignBridge.cpp \
+	Bridge/ZSignBridge.cpp Bridge/DebPackage.cpp \
 	$(filter-out $(ZSIGN)/zsign.cpp,$(wildcard $(ZSIGN)/*.cpp)) \
 	$(wildcard $(ZSIGN)/common/*.cpp) \
 	$(MINIZIP)/ioapi.c $(MINIZIP)/unzip.c $(MINIZIP)/zip.c \

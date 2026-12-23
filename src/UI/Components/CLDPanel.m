@@ -4,6 +4,7 @@
 // and bottom, corners of 28, at most 78 % of the screen tall, 16 pt inside; the grip 32 × 4 in a strip of 28; the title in
 // 24 pt; words in 14 pt muted; rows 56 pt and up, tiles of one list 2 pt apart (16 at the list's ends, 4 inside); the
 // choice ring 24 pt with a 2 pt edge; the field outlined, 56 tall, corners of 4; buttons 48 tall, corners of 20.
+#import "CLDField.h"
 #import "CLDTouch.h"
 #import "CLDGlyph.h"
 #import "CLDPanel.h"
@@ -319,7 +320,7 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
 - (UITextField *)field:(NSString *)placeholder text:(NSString *)text {
     [self endGroup];
     CLDTheme *t = CLDTheme.shared;
-    UITextField *f = [UITextField new];
+    UITextField *f = [CLDField new];
     f.placeholder = placeholder;
     f.text = text;
     f.font = [t menuFontOfSize:16 weight:UIFontWeightRegular];

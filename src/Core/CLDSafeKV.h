@@ -10,40 +10,10 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-static inline id CLDSafeKV(id o, NSString *k) {
-    if (!o || !k.length) return nil;
-    @try {
-        if ([o isKindOfClass:NSDictionary.class]) return [(NSDictionary *)o objectForKey:k];
-        SEL sel = NSSelectorFromString(k);
-        Class cls = object_getClass(o);
-        Method m = class_isMetaClass(cls) ? class_getClassMethod((Class)o, sel) : class_getInstanceMethod(cls, sel);
-        if (m) {
-            if (method_getNumberOfArguments(m) != 2) return nil;
-            char t[32] = {0};
-            method_getReturnType(m, t, sizeof t);
-            const char *p = t;
-            while (*p == 'r' || *p == 'n' || *p == 'N' || *p == 'o' || *p == 'O' || *p == 'R' || *p == 'V') p++;
-            if (*p == '@' || *p == '#') return ((id (*)(id, SEL))objc_msgSend)(o, sel);
-            switch (*p) {   // numbers: KVC boxes them through the getter itself
-                case 'c': case 'C': case 's': case 'S': case 'i': case 'I': case 'l': case 'L':
-                case 'q': case 'Q': case 'f': case 'd': case 'B':
-                    return [o valueForKey:k];
-                default:
-                    return nil;   // structs, pointers, unknown Swift types
-            }
-        }
-        if (class_isMetaClass(cls)) return nil;
-        // No getter: only an object-typed ivar, «_key» or «key».
-        for (NSString *name in @[[@"_" stringByAppendingString:k], k]) {
-            Ivar iv = class_getInstanceVariable(cls, name.UTF8String);
-            if (!iv) continue;
-            const char *enc = ivar_getTypeEncoding(iv);
-            if (enc && enc[0] == '@') return object_getIvar(o, iv);
-            return nil;
-        }
-    } @catch (__unused NSException *e) {}
-    return nil;
-}
+#ifdef __cplusplus
+extern "C"
+#endif
+id CLDSafeKV(id o, NSString *k);   // CLDFast.m (24.12: how a class answers a key is looked up once)
 
 #include <malloc/malloc.h>
 // 2.1.38 (owner's crash log 27.11 10:56, 2.1.36: objc_retain of 0x3a6e0062190 on the main thread, from the avatar hooks'

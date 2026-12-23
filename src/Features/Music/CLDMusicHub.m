@@ -7,6 +7,8 @@
 //   • Search «Песни и исполнители» in TikTok (its own sound search), SoundCloud (its web API, no account) and YouTube Music
 //     (2.1.88, as the reference: its web search; the sound through the visionOS / iOS apps' player).
 //   • The tab lies over TikTok's last tab, under the bar (CLDMusicTabShow, called by the M3 bar).
+#import "CLDM3Motion.h"
+#import "CLDField.h"
 #import "../../UI/Components/CLDGlyph.h"
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
@@ -723,6 +725,8 @@ static void CLDKeepOffline(NSDictionary *t, void (^done)(BOOL ok)) {
     });
 }
 
+static void CLDToast(UIViewController *host, NSString *text);
+void CLDMusicTell(UIViewController *host, NSString *text) { CLDToast(host, text); }
 static void CLDToast(UIViewController *host, NSString *text) {
     UIView *root = host.view.window ?: host.view;
     if (!root) return;
@@ -1760,7 +1764,7 @@ typedef NS_ENUM(NSInteger, CLDMusicSource) { CLDMusicSourceTikTok, CLDMusicSourc
     glass.tintColor = t.textMuted;
     glass.tag = 7;
     glass.contentMode = UIViewContentModeCenter;
-    _search = [UITextField new];
+    _search = [CLDField new];
     _search.attributedPlaceholder = [[NSAttributedString alloc] initWithString:CLDL(@"Песни и исполнители") attributes:@{ NSForegroundColorAttributeName: t.textMuted }];
     _search.font = [t bodyFontOfSize:16 weight:UIFontWeightRegular];
     _search.textColor = t.textPrimary;
@@ -1856,7 +1860,7 @@ typedef NS_ENUM(NSInteger, CLDMusicSource) { CLDMusicSourceTikTok, CLDMusicSourc
     UIWindow *win = self.view.window;
     if (!win) for (UIWindow *w in UIApplication.sharedApplication.windows) if (w.isKeyWindow) { win = w; break; }
     top = MAX(top, win.safeAreaInsets.top);
-    CGFloat W = self.view.bounds.size.width, y = top + 8;
+    CGFloat W = [self column].size.width, y = top + 8;   // 24.12: the list's column on an iPad
     _big.frame = CGRectMake(20, y, W - 90, 64);
     _close.frame = CGRectMake(W - 60, y + 12, 40, 40);
     y += 64 + 4;
@@ -1876,16 +1880,24 @@ typedef NS_ENUM(NSInteger, CLDMusicSource) { CLDMusicSourceTikTok, CLDMusicSourc
         _chipBar.contentSize = CGSizeMake(x + 8, 32);
         y += 32 + 8;
     }
-    _head.frame = CGRectMake(0, 0, W, y);
+    _head.frame = CGRectMake([self column].origin.x, 0, W, y);
+}
+// 24.12 (iPad): the page is a column in the middle of a wide screen; a finger beside it still scrolls the list
+- (CGRect)column {
+    CGFloat w = self.view.bounds.size.width, x = MAX(0, CLDPageSide(w, 16) - 16);
+    return CGRectMake(x, 0, w - x * 2, self.view.bounds.size.height);
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    CGRect b = self.view.bounds;
+    CGRect b = self.view.bounds, col = [self column];
     [self layoutHead];
     CGFloat top = CGRectGetMaxY(_head.frame);
-    _table.frame = CGRectMake(0, top, b.size.width, MAX(0, b.size.height - top));
+    if (col.origin.x > 0 && _table.panGestureRecognizer.view != self.view) [self.view addGestureRecognizer:_table.panGestureRecognizer];
+    BOOL turned = _table.frame.size.width > 0 && fabs(_table.frame.size.width - col.size.width) > 0.5;
+    _table.frame = CGRectMake(col.origin.x, top, col.size.width, MAX(0, b.size.height - top));
+    if (turned) [_table reloadData];   // its cards are measured by the list's width
     CGFloat room = (self.inTab ? self.bottomRoom : self.view.safeAreaInsets.bottom) + 8;
-    _mini.frame = CGRectMake(12, b.size.height - room - 68, b.size.width - 24, 68);
+    _mini.frame = CGRectMake(col.origin.x + 12, b.size.height - room - 68, col.size.width - 24, 68);
     _table.contentInset = UIEdgeInsetsMake(0, 0, room + (_mini.hidden ? 0 : 76), 0);
     _table.scrollIndicatorInsets = _table.contentInset;
 }

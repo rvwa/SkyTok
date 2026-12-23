@@ -109,8 +109,8 @@ test("release: draft, upload, the moderator downloads, then approves into the fe
   const up = await upload(USER, rid, { bundle_id: "com.example.proga", version: "1.0", build: 1 });
   assert.equal(up.j.status, "pending");
   assert.ok(events.some((e) => /выпуск на проверке/.test(e)));
-  // the author, moderators and, while the app itself waits for review, anyone get the file
-  assert.ok((await store.downloadable(OTHER, rid, BADGES)).ok);   // the app waits for review: its waiting release is open to all
+  // only the author and the moderators get the file before it is approved
+  assert.equal((await store.downloadable(OTHER, rid, BADGES)).status, 403);
   const d = await store.downloadable(DEV, rid, BADGES);
   assert.ok(d.ok && fs.existsSync(d.path) && d.name === "moya-proga-1.0.ipa");
   const q = await call(DEV, "GET", "/store/queue.json");
@@ -198,27 +198,21 @@ test("old submissions become apps", async () => {
   assert.equal(j.apps[0].status, "pending");
 });
 
-test("unreviewed: everyone sees waiting apps page by page, installs their waiting release; the owner deletes", async () => {
+test("unreviewed: a waiting app is for its author and the moderators only; the owner deletes", async () => {
   const { store, call, upload, dir, db } = setup();
-  for (let i = 0; i < 3; i++) await call(String(500 + i), "POST", "/store/apps", good({ name: `App ${i}`, bundle: `u.a${i}`, icon: png(512, 512) }));
+  await call("500", "POST", "/store/apps", good({ name: "App 0", bundle: "u.a0", icon: png(512, 512) }));
   const p1 = await call(null, "GET", "/store/unreviewed.json", null, "/store/unreviewed.json?limit=2");
-  assert.equal(p1.j.apps.length, 2);
-  assert.equal(p1.j.next, 2);
-  assert.ok(p1.j.apps[0].unreviewed && p1.j.apps[0].icon.startsWith("/store/media/"));
-  const p2 = await call(null, "GET", "/store/unreviewed.json", null, "/store/unreviewed.json?offset=2&limit=2");
-  assert.equal(p2.j.apps.length, 1);
-  assert.equal(p2.j.next, null);
-  assert.equal(await store.unreviewedFeed("app-0"), null);   // no release yet
+  assert.deepEqual(p1.j, { apps: [], next: null });
   const rid = (await call("500", "POST", "/store/apps/app-0/releases", { version: "1.0" })).j.id;
   await upload("500", rid, { bundle_id: "u.a0", version: "1.0", build: 3 });
-  const feed = await store.unreviewedFeed("app-0");
-  assert.equal(feed[0].build, 3);
-  assert.equal(feed[0].ipa.url, `/store/releases/${rid}/file`);
-  assert.ok((await store.downloadable(null, rid, BADGES)).ok);   // anyone, no session
-  // approved: it leaves «Непроверенные», the waiting release is no longer open to all
-  await call(OWNER, "POST", "/store/admin/apps/app-0", { action: "approve" });
   assert.equal((await store.downloadable(null, rid, BADGES)).status, 401);
-  assert.equal(await store.unreviewedFeed("app-0"), null);
+  assert.equal((await store.downloadable("501", rid, BADGES)).status, 403);
+  assert.ok((await store.downloadable("500", rid, BADGES)).ok);
+  assert.ok((await store.downloadable(OWNER, rid, BADGES)).ok);
+  assert.ok(!(await store.products([])).some((a) => a.id === "app-0"));
+  await call(OWNER, "POST", "/store/admin/apps/app-0", { action: "approve" });
+  store.invalidate?.();
+  assert.ok((await store.products([])).some((a) => a.id === "app-0"));
   // delete: the app, its releases, files and reviews are gone
   await db.put("reviews/app-0", JSON.stringify({ "500": { stars: 5 } }));
   assert.equal((await call(OWNER, "POST", "/store/admin/apps/app-0", { action: "delete" })).j.deleted, "app-0");

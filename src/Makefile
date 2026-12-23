@@ -27,6 +27,7 @@ SkyTok_FILES = Tweak.x \
                   Features/Video/CLDAdaptiveUI.x \
                   Core/CLDLoc.m \
                   Core/CLDSettings.m \
+                  Core/CLDFast.m \
                   Core/CLDUpdate.m Core/CLDRemoteConfig.m \
                   Core/CLDRebind.c \
                   Features/Guard/CLDBrandLock.m \
@@ -113,7 +114,7 @@ SkyTok_FILES = Tweak.x \
                   Features/Inbox/CLDMessageTime.x Features/Inbox/CLDInAppPushText.x \
                   UI/Components/CLDInfoCard.m \
                   UI/Components/CLDColorPicker.m UI/Components/CLDNickGradEditor.m \
-                  UI/Components/CLDPanel.m \
+                  UI/Components/CLDField.m UI/Components/CLDPanel.m \
                   Features/Video/CLDVideoMeta.x \
                   Features/Video/CLDVideoStats.m \
                   Features/Video/CLDRoundCovers.x \
@@ -136,7 +137,7 @@ SkyTok_FILES = Tweak.x \
                   Features/M3/CLDHideUI.x \
                   Features/Fun/CLDMotionFX.x
 
-SkyTok_CFLAGS = -fobjc-arc -I. -ICore -ITheme -IUI -IUI/Components -IFeatures/Download -IFeatures/OLED -IFeatures/Fonts -IFeatures/Avatar -IFeatures/Badges -IFeatures/Region -IFeatures/Streak -IFeatures/Auth -IFeatures/Loader -IFeatures/Fun -IFeatures/Guard -Wno-deprecated-declarations -fvisibility=hidden -Os
+SkyTok_CFLAGS = -fobjc-arc -include Core/CLDFast.h -I. -ICore -ITheme -IUI -IUI/Components -IFeatures/Download -IFeatures/OLED -IFeatures/Fonts -IFeatures/Avatar -IFeatures/Badges -IFeatures/Region -IFeatures/Streak -IFeatures/Auth -IFeatures/Loader -IFeatures/Fun -IFeatures/Guard -Wno-deprecated-declarations -fvisibility=hidden -Os
 SkyTok_LDFLAGS = -Wl,-dead_strip
 SkyTok_LIBRARIES = z
 SkyTok_FRAMEWORKS = MetricKit Network CoreHaptics UIKit Foundation Metal UserNotifications QuartzCore Photos CoreTelephony Security AVFoundation CoreText UniformTypeIdentifiers PhotosUI CoreMotion ImageIO CoreVideo CoreMedia AVKit Vision CoreImage AudioToolbox Accelerate Speech LocalAuthentication MediaPlayer StoreKit

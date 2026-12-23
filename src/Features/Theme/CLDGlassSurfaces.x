@@ -52,6 +52,18 @@ static UIColor *CLDPanelTone(BOOL light) {
                  : [UIColor colorWithHue:h saturation:MIN(0.6, sat * 0.75) brightness:0.15 alpha:1];
 }
 
+// 24.12 (Saved 337317, 337320: «как убрать тёмные комменты», the light theme's black words on a dark grey sheet): the glass
+// takes the brightness of what is behind it, and over a black video the light sheet came out at 28 % white; in the dark theme a
+// white video did the opposite. A veil of the theme's own colour now lies in the glass: black words stand on at least 86 %
+// white, white ones on at least 62 % black (9 : 1 over a white video), and the video still shows through.
+static void CLDPanelVeil(UIVisualEffectView *g, BOOL light) {
+    UIColor *tone = CLDPanelTone(light) ?: [UIColor colorWithWhite:light ? 1 : 0 alpha:1];
+    UIColor *want = [tone colorWithAlphaComponent:light ? 0.86 : 0.62];
+    g.contentView.layer.name = @"cld.commentTint";
+    if (![g.contentView.backgroundColor isEqual:want]) g.contentView.backgroundColor = want;
+}
+static const void *kGlassLightKey = &kGlassLightKey;   // on the glass: the theme its tint was made for
+
 // Fills the background view for the mode (no animation here; the flow is added by the caller).
 static void CLDPanelPaint(UIView *bg, CLDPanelMode mode, BOOL light) {
     if (mode == CLDPanelAdaptive) {
@@ -66,6 +78,8 @@ static void CLDPanelPaint(UIView *bg, CLDPanelMode mode, BOOL light) {
         UIVisualEffectView *g = (UIVisualEffectView *)bg;
         if (CLDTheme.hasNativeGlass) g.effect = [CLDTheme glassEffectTint:tint clear:NO interactive:NO];
         else g.backgroundColor = ad ? [ad colorWithAlphaComponent:light ? 0.3 : 0.38] : [UIColor colorWithWhite:light ? 1 : 0 alpha:light ? 0.45 : 0.35];
+        CLDPanelVeil(g, light);
+        objc_setAssociatedObject(g, kGlassLightKey, @(light), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 
@@ -145,7 +159,7 @@ static void CLDGlassPanel(UIViewController *vc) {
         objc_setAssociatedObject(g, kGlassBGKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(root, kGlassBGKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CLDPanelPaint(g, mode, light);
-    } else if (mode != CLDPanelGlass) {
+    } else if (mode != CLDPanelGlass || [objc_getAssociatedObject(g, kGlassLightKey) boolValue] != light) {
         CLDPanelPaint(g, mode, light);   // the theme may have changed; same colour = no change
     }
     if (g.superview != sheet) [sheet insertSubview:g atIndex:0];

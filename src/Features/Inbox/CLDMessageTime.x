@@ -137,7 +137,7 @@ static CGRect CLDBubbleIn(UIView *row, UIView *skip) {
             BOOL wide = f.size.width >= W - 2;
             BOOL avatarish = fabs(z.width - z.height) < 2 && z.width <= 56;
             CGFloat area = z.width * z.height;
-            if (!wide && [NSStringFromClass(v.class) containsString:@"Bubble"] && area > namedArea) { namedArea = area; named = f; }
+            if (!wide && CLDClassHas(v.class, @"Bubble") && area > namedArea) { namedArea = area; named = f; }
             if (!wide && !avatarish && d <= 2 && area > anyArea) { anyArea = area; any = f; }
             [next addObjectsFromArray:v.subviews];
         }
@@ -271,7 +271,7 @@ static BOOL CLDSentByMe(id msg, UIView *cell, CGRect bubble) {
             for (int n = 0; q.count && n < 120; n++) {
                 UIView *v = q.firstObject; [q removeObjectAtIndex:0];
                 if (v == l || v.hidden || v.alpha < 0.05) continue;
-                if ([NSStringFromClass(v.class) containsString:@"Reaction"] && v.bounds.size.height >= 6) {
+                if (CLDClassHas(v.class, @"Reaction") && v.bounds.size.height >= 6) {
                     CGRect f = [v convertRect:v.bounds toView:me];
                     if (CGRectGetMaxY(f) <= H - 1) foot = MAX(foot, CGRectGetMaxY(f));
                     continue;

@@ -157,7 +157,7 @@ static BOOL CLDBlurPlace(UIScrollView *sv) {
     NSString *n = NSStringFromClass(sv.class);
     if ([n containsString:@"FeedTableView"] || [n isEqualToString:@"TTKStory2FeedCollectionView"]) ok = YES;
     id dl = [sv respondsToSelector:@selector(delegate)] ? sv.delegate : nil;
-    if (!ok && dl && [NSStringFromClass([dl class]) containsString:@"Comment"]) ok = YES;
+    if (!ok && dl && CLDClassHas([dl class], @"Comment")) ok = YES;
     if (!ok && sv.window && ![sv isKindOfClass:UITextView.class]) {
         CGFloat H = sv.window.bounds.size.height, W = sv.window.bounds.size.width;
         BOOL scrollsY = sv.contentSize.height > sv.bounds.size.height * 1.2;

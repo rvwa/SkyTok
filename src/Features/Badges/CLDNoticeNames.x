@@ -366,8 +366,8 @@ static id CLDFlagOverride(NSString *key) {
             if ([key isEqualToString:@"enable_self_repost"]) {
                 id on = [CLDSettings.shared objectForKey:@"repost.own"];
                 if (!on || [on boolValue]) return @1;
-            } else if ([key isEqualToString:@"profile_left_align"] && [CLDSettings.shared boolForKey:@"feature.m3Profile"]) {
-                return @1;
+            } else if ([key isEqualToString:@"profile_left_align"]) {
+                return [CLDSettings.shared boolForKey:@"feature.m3Profile"] ? @1 : @0;   // off: TikTok's centred header
             }
         }
         // 2.1.55 (owner: «через A/B-флаги принудительно вруби цветную вспышку»; the reference's value): TikTok's selfie fill

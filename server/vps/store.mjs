@@ -11,7 +11,7 @@
 //
 //   GET  /store/config.json                 the store's data (store-config.json beside this file), signed
 //   GET  /store/media/<file>                icons and banners
-//   GET  /store/unreviewed.json?offset=&limit=  everyone: apps nobody has reviewed yet (the third tab), page by page
+//   GET  /store/unreviewed.json             always empty since 24.12: SkyStore before 1.4.30 still has the tab
 //   GET  /store/apps/mine.json              session: my apps (any status) with their releases
 //   POST /store/apps                        session: a request {name, bundle, source, license, summary, description, icon, banner?, test?}
 //   GET  /store/apps/<id>.json              session: one app for its author or a moderator (all releases)
@@ -25,8 +25,8 @@
 //   POST /store/admin/releases/<rid>        {action: approve | reject, note?}
 //   POST /store/products/<id>/media         the author or the owner: {icon?: base64, banner?: base64 | null}
 // Texts in several languages are {main, ru, uk, en, be}: "main" as written, the rest translations.
-// An app waiting for review is shown to everyone in «Непроверенные» with its waiting releases: their feed is
-// /apps/<id>/releases.json made here (unreviewedFeed) and signed like the others, the IPA comes from /store/releases/<rid>/file.
+// 24.12 (owner, Saved 337276: «убери из скайстора не проверенные приложения, во вкладке «все» только проверенные»): an app
+// waiting for review is seen and downloaded by its author and the moderators only.
 
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -198,33 +198,13 @@ export function createStore({ kv, serialized, json, event = () => {}, now = () =
     return { ...a, releases: list };
   }
 
-  /// An app as the catalog shows it (the approved ones in /products.json, the waiting ones in /store/unreviewed.json).
+  /// An app as the catalog shows it (/products.json).
   const entry = (a) => ({
     id: a.id, name: a.name, kind: "app", icon: a.icon || null, banner: a.banner || null,
     author: { name: a.author_name || "", uid: a.uid }, telegram: null, source: a.source || null, site: null,
     license: a.license || null, bundle: a.bundle || null, summary: localized(a.summary), description: localized(a.description),
     buttons: a.buttons || [], verified: !!a.verified, official: !!a.official, community: true,
-    ...(a.status === "pending" ? { unreviewed: true } : {}),
   });
-  /// Waiting releases of a waiting app that may be installed by anyone (newest first).
-  const unchecked = (a, rels) => a.status === "pending" && !a.test
-    ? Object.values(rels).filter((r) => r.app === a.id && r.status === "pending" && r.sha256 && fs.existsSync(fileOf(r.id)))
-      .sort((x, y) => String(y.uploaded || "").localeCompare(String(x.uploaded || "")))
-    : [];
-
-  /// The feed of a waiting app, in app-release.py's format; null when it has no such release.
-  async function unreviewedFeed(id) {
-    const a = (await appsDoc())[id];
-    if (!a) return null;
-    const list = unchecked(a, await relsDoc()).slice(0, 5);
-    if (!list.length) return null;
-    return list.map((r) => ({
-      version: r.ipa_version || r.version, build: r.ipa_build || 0, bundle_id: a.bundle, published_at: r.uploaded || r.created,
-      notes: localized(r.notes), unreviewed: true,
-      ipa: { name: `${a.id}-${r.ipa_version || r.version}.ipa`, size: r.size, sha256: r.sha256, url: `/store/releases/${r.id}/file` }, delta: null,
-    }));
-  }
-
   /// The catalog: the built-in products, the approved apps, the authors' icons and banners on top.
   async function products(base) {
     if (cache.list && now() - cache.at < 15_000) return cache.list;
@@ -303,15 +283,13 @@ export function createStore({ kv, serialized, json, event = () => {}, now = () =
     });
   }
 
-  /// A not yet published IPA for its author or a moderator, or for anyone when the app itself waits for review
-  /// («Непроверенные») → path, or an error.
+  /// A not yet published IPA for its author or a moderator → path, or an error.
   async function downloadable(uid, rid, badges) {
     const rels = await relsDoc();
     const r = rels[rid];
     if (!r || !r.sha256) return { status: 404, error: "not_found" };
     const a = (await appsDoc())[r.app];
-    const open = a && unchecked(a, rels).some((x) => x.id === rid);
-    if (!a || (!open && (!uid || (a.uid !== uid && !modRole(uid, badges))))) return { status: uid ? 403 : 401, error: uid ? "forbidden" : "login_required" };
+    if (!a || !uid || (a.uid !== uid && !modRole(uid, badges))) return { status: uid ? 403 : 401, error: uid ? "forbidden" : "login_required" };
     if (!fs.existsSync(fileOf(rid))) return { status: 410, error: "gone" };
     return { ok: true, path: fileOf(rid), name: `${a.id}-${r.version}.ipa`.replace(/[^A-Za-z0-9._-]/g, "_") };
   }
@@ -343,17 +321,7 @@ export function createStore({ kv, serialized, json, event = () => {}, now = () =
 
     if (p === "/store/unreviewed.json") {
       if (m !== "GET" && m !== "HEAD") return json({ error: "method" }, 405);
-      const offset = Math.max(0, Math.min(10000, parseInt(ctx.url?.searchParams.get("offset") || "0", 10) || 0));
-      const limit = Math.max(1, Math.min(50, parseInt(ctx.url?.searchParams.get("limit") || "20", 10) || 20));
-      const media = await readDoc("store/media");
-      const all = Object.values(await appsDoc()).filter((a) => a.status === "pending" && !a.test)
-        .sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
-      const page = all.slice(offset, offset + limit).map((a) => {
-        const e = entry(a);
-        if (media[a.id]?.icon) e.icon = media[a.id].icon;
-        return e;
-      });
-      const r = json({ apps: page, next: offset + limit < all.length ? offset + limit : null });
+      const r = json({ apps: [], next: null });
       r.headers.set("cache-control", "no-store");
       return r;
     }
@@ -624,5 +592,5 @@ export function createStore({ kv, serialized, json, event = () => {}, now = () =
     return Object.values(apps).filter((a) => a.status === "pending").length + Object.values(rels).filter((r) => r.status === "pending").length;
   }
 
-  return { handle, products, invalidate, canUpload, uploaded, downloadable, unreviewedFeed };
+  return { handle, products, invalidate, canUpload, uploaded, downloadable };
 }

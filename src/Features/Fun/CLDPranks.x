@@ -377,7 +377,7 @@ static UIImage *CLDAlarmLocalized(UIImage *img, BOOL dark) {
     NSString *head = CLDL(@"ЭКСТРЕННОЕ ОБНОВЛЕНИЕ");
     if ([head isEqualToString:@"ЭКСТРЕННОЕ ОБНОВЛЕНИЕ"] || img.size.width < 100) return img;   // Russian: the picture itself
     static NSCache *made;
-    if (!made) made = [NSCache new];
+    if (!made) made = CLDCacheOf(2);
     NSString *key = [NSString stringWithFormat:@"%@|%d", head, dark];
     UIImage *had = [made objectForKey:key];
     if (had) return had;

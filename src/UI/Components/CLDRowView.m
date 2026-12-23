@@ -4,6 +4,7 @@
 #import "CLDRowView.h"
 #import "../../Core/CLDLoc.h"
 #import "CLDM3Motion.h"
+#import <objc/runtime.h>
 #import "CLDBento.h"
 #import "CLDSparkChip.h"
 #import "CLDTheme.h"
@@ -50,6 +51,7 @@ static UIImage *CLDTick(void) {
     CGFloat _p, _held, _dragFrom;
     BOOL _dragging;
     UIPanGestureRecognizer *_drag;
+    CFTimeInterval _turned;     // when it last began to move
 }
 - (void)setOnTrack:(UIColor *)track knob:(UIColor *)knob { _onTrack = track; _onKnob = knob; [self setNeedsLayout]; }
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -131,7 +133,7 @@ static UIImage *CLDTick(void) {
     }
     CGFloat from = _p;
     __weak CLDSealToggle *ws = self;
-    CLDMotionRun(self, @"on", 0.3, ^(CGFloat x) {
+    CLDMotionRun(self, @"on", 0.4, ^(CGFloat x) {   // 24.12 (owner: «плавное переключение ползунков»): 0.3 snapped over
         CLDSealToggle *me = ws;
         if (!me) return;
         me->_p = from + (to - from) * CLDSpatial(x);
@@ -279,8 +281,25 @@ static UIImage *CLDTick(void) {
     _m3Check.frame = _knob.bounds;
 }
 - (void)setOn:(BOOL)on { [self setOn:on animated:NO]; }
+- (CGFloat)travelled {
+    if (CLDTheme.shared.design == CLDDesignMaterial) return _p;
+    return CACurrentMediaTime() - _turned < 0.25 ? (_on ? 0 : 1) : (_on ? 1 : 0);
+}
+- (void)goOnFrom:(CGFloat)at {
+    if (fabs(at - (_on ? 1 : 0)) < 0.02 || !self.window) return;
+    if (CLDTheme.shared.design == CLDDesignMaterial) {
+        _p = at;
+        [self m3GoTo:_on ? 1 : 0 animated:YES];
+        return;
+    }
+    BOOL on = _on;
+    _on = !on;
+    [self paint];
+    [self setOn:on animated:YES];
+}
 - (void)setOn:(BOOL)on animated:(BOOL)animated {
     BOOL same = _on == on;
+    if (!same && animated) _turned = CACurrentMediaTime();
     _on = on;
     CLDDesign d = CLDTheme.shared.design;
     if (d == CLDDesignMaterial) {
@@ -1505,6 +1524,37 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
 // numbers, which are Google's: a 16 pt track broken at the handle by 8 pt each side of its centre, 8 pt corners outside and
 // 2 pt at the break, a dot where the track ends, a handle 4 × 44 that narrows to 2 while it is held. The break is painted by
 // the handle's picture in the colour of the ground, so it stands exactly where the handle is.
+static char kHandleTurn;
+@interface CLDHandleTurn : NSObject
+@property (nonatomic, weak) UISlider *slider;
+@property (nonatomic, copy) NSArray<UIImage *> *pictures;   // from the resting handle to the held one
+@end
+@implementation CLDHandleTurn {
+    CGFloat _held;
+    NSInteger _shown;
+}
+- (void)show { _shown = -1; [self draw]; }
+- (void)draw {
+    NSInteger i = lround(_held * (self.pictures.count - 1));
+    if (i == _shown || !self.pictures.count) return;
+    _shown = i;
+    [self.slider setThumbImage:self.pictures[i] forState:UIControlStateNormal];
+    [self.slider setThumbImage:self.pictures[i] forState:UIControlStateHighlighted];
+}
+- (void)to:(CGFloat)to {
+    if (CLDMenuCalm()) { CLDMotionStop(self, @"held"); _held = to; [self draw]; return; }
+    CGFloat from = _held;
+    __weak CLDHandleTurn *ws = self;
+    CLDMotionRun(self, @"held", 0.16, ^(CGFloat x) {
+        CLDHandleTurn *me = ws;
+        if (!me) return;
+        me->_held = from + (to - from) * CLDCurveValue(CLDCurveE, x);
+        [me draw];
+    }, nil);
+}
+- (void)down { [self to:1]; }
+- (void)up { [self to:0]; }
+@end
 void CLDStyleSlider(UISlider *sl, UIColor *ground) {
     CLDTheme *t = CLDTheme.shared;
     if (t.design != CLDDesignMaterial || !sl) return;
@@ -1541,8 +1591,17 @@ void CLDStyleSlider(UISlider *sl, UIColor *ground) {
     };
     [sl setMinimumTrackImage:track(on, NO) forState:UIControlStateNormal];
     [sl setMaximumTrackImage:track(off, YES) forState:UIControlStateNormal];
-    [sl setThumbImage:handle(4) forState:UIControlStateNormal];
-    [sl setThumbImage:handle(2) forState:UIControlStateHighlighted];
+    // 24.12: the handle draws in from 4 to 2 under the finger and back; it jumped between two pictures
+    CLDHandleTurn *turn = objc_getAssociatedObject(sl, &kHandleTurn);
+    if (!turn) {
+        turn = [CLDHandleTurn new];
+        turn.slider = sl;
+        objc_setAssociatedObject(sl, &kHandleTurn, turn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [sl addTarget:turn action:@selector(down) forControlEvents:UIControlEventTouchDown];
+        [sl addTarget:turn action:@selector(up) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    }
+    turn.pictures = @[handle(4), handle(3.6), handle(3.2), handle(2.8), handle(2.4), handle(2)];
+    [turn show];
 }
 
 // 2.1.32 (owner's photos 27.11: the icons, accents and design systems lay over each other, with a hole after them): each

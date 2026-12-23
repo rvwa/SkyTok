@@ -300,8 +300,15 @@ static const void *kCollapsedKey = &kCollapsedKey;
 // Now it is the screen's middle; a narrow bar is moved whole, so its touches go with it.
 static const void *kCenterShiftKey = &kCenterShiftKey;
 static CGFloat CLDShiftOf(UIView *v) { return objc_getAssociatedObject(v, kCenterShiftKey) ? v.transform.tx : 0; }
+BOOL CLDTopRowShifted(UIView *row);   // CLDFeedTopTabs.x
+void CLDTopRowLetGo(UIView *row);
 static void CLDShift(UIView *v, CGFloat dx) {
     BOOL ours = objc_getAssociatedObject(v, kCenterShiftKey) != nil;
+    if (!ours && dx != 0 && CLDTopRowShifted(v)) {   // moved by the tabs' own look, with every tab still there: one of the two keeps it
+        dx += v.transform.tx;
+        CLDTopRowLetGo(v);
+        v.transform = CGAffineTransformIdentity;
+    }
     if (!ours && (dx == 0 || !CGAffineTransformIsIdentity(v.transform))) return;   // TikTok's own transform: left alone
     if (ours && fabs(v.transform.tx - dx) < 0.5 && dx != 0) return;
     v.transform = dx != 0 ? CGAffineTransformMakeTranslation(dx, 0) : CGAffineTransformIdentity;
@@ -343,6 +350,22 @@ static void CLDCenterTabsSoon(UIView *bar) {
         @try { CLDCenterTabs(b, CLDTabItems(b), CLDHiddenTabs().count > 0); } @catch (__unused NSException *e) {}
     });
 }
+
+// 24.12 (bug report 23.12, photo: «строка, где написано рекомендации и подписки, сдвинута вбок», the log measured the 29 pt each
+// time and the row stayed): TikTok gives the row its frame again without a layout pass. UIKit reads a frame as what is seen,
+// so on a shifted row it moved the centre back by the same 29 pt. The frame goes to the row as TikTok means it, unshifted.
+%hook TikTokFeedFadeScrollView
+- (void)setFrame:(CGRect)f {
+    UIView *v = (UIView *)self;
+    CGAffineTransform t = v.transform;
+    BOOL ours = t.tx != 0 && t.a == 1 && t.d == 1 && (objc_getAssociatedObject(v, kCenterShiftKey) || CLDTopRowShifted(v));
+    if (!ours) { %orig; return; }
+    if (CGRectEqualToRect(f, v.frame)) return;   // its own frame, read a moment ago and given back
+    v.transform = CGAffineTransformIdentity;
+    %orig;
+    v.transform = t;
+}
+%end
 
 %hook TikTokFeedTabControl
 // Fallback when the tab is still in TikTok's list: TikTok measures it as zero wide, so ITS layout closes the row
@@ -638,6 +661,49 @@ static id CLDWithoutTako(id list) {
     CLDLogOnce(@"Tako chat left out of the inbox");
     return m;
 }
+// 24.12 (Saved 337291: «посмотрел все уведомления, а всё равно остаётся 3 непрочитанных»): a chat the mod leaves out of the
+// inbox (Tako's, groups) still counted on the inbox button, and there was no row to read it from. Its unread messages are
+// taken off TikTok's own count.
+BOOL CLDInboxLeftOut(id chat) {
+    return (CLDHideTakoOn() && CLDIsTakoChat(chat)) || ([CLDSettings.shared boolForKey:@"inbox.hideGroups"] && CLDIsGroupChat(chat));
+}
+static void CLDLeftOutUnread(NSInteger *messages, NSInteger *chats) {
+    *messages = *chats = 0;
+    if (!CLDHideTakoOn() && ![CLDSettings.shared boolForKey:@"inbox.hideGroups"]) return;
+    Class m = objc_getClass("AWEIMInboxDataManager");
+    SEL shared = @selector(sharedInstance), all = NSSelectorFromString(@"getAllChatModels");
+    id inbox = [m respondsToSelector:shared] ? ((id (*)(id, SEL))objc_msgSend)(m, shared) : nil;
+    NSArray *list = [inbox respondsToSelector:all] ? ((id (*)(id, SEL))objc_msgSend)(inbox, all) : nil;
+    if (![list isKindOfClass:NSArray.class]) return;
+    for (id c in list) {
+        @try {
+            NSInteger n = [c respondsToSelector:NSSelectorFromString(@"unreadCount")] ? [[c valueForKey:@"unreadCount"] integerValue] : 0;
+            if (n <= 0 || n > 100000 || !CLDInboxLeftOut(c)) continue;
+            if ([c respondsToSelector:NSSelectorFromString(@"mute")] && [[c valueForKey:@"mute"] boolValue]) continue;   // TikTok does not count it
+            *messages += n; (*chats)++;
+        } @catch (__unused NSException *e) {}
+    }
+}
+static NSInteger CLDCountShown(id me, NSInteger n) {
+    if (n <= 0 || !NSThread.isMainThread) return n;
+    NSInteger messages, chats;
+    CLDLeftOutUnread(&messages, &chats);
+    if (!messages) return n;
+    // TikTok counts messages or chats, by its own switch: the one its number is nearer to is what is taken off
+    SEL cm = NSSelectorFromString(@"inboxUnreadCount"), cc = NSSelectorFromString(@"inboxUnreadConversationCount");
+    NSInteger am = [me respondsToSelector:cm] ? ((NSInteger (*)(id, SEL))objc_msgSend)(me, cm) : n;
+    NSInteger ac = [me respondsToSelector:cc] ? ((NSInteger (*)(id, SEL))objc_msgSend)(me, cc) : am;
+    NSInteger left = MAX(0, n - (labs(n - ac) < labs(n - am) ? chats : messages));
+    static int told;
+    if (told++ < 3) CLDLog(@"inbox count: %ld, of it in chats left out %ld in %ld → %ld", (long)n, (long)messages, (long)chats, (long)left);
+    return left;
+}
+%group InboxCount
+%hook CLDUnreadInfo
+- (NSInteger)countForNumber:(id)item { return CLDCountShown(self, %orig); }
+%end
+%end
+
 %group HideTakoInbox
 %hook AWEIMInboxDataManager
 - (id)getChatModelsWithPageID:(id)pid { return CLDWithoutTako(%orig); }
@@ -792,10 +858,12 @@ BOOL CLDModDisabled(void);
         for (UIWindow *w in UIApplication.sharedApplication.windows) CLDHideRefresh(w, 22, tabs);
     }];
     dispatch_async(dispatch_get_main_queue(), ^{ (void)CLDRefreshTabsIfChanged(); });   // remember the starting set
-    if (objc_getClass("TikTokFeedTabControl") && objc_getClass("TTKFeedTabCornerItemView") && objc_getClass("TTKMultiTabChannelManager")) %init(HideTabs);
+    if (objc_getClass("TikTokFeedTabControl") && objc_getClass("TTKFeedTabCornerItemView") && objc_getClass("TTKMultiTabChannelManager") && objc_getClass("TikTokFeedFadeScrollView")) %init(HideTabs);
     Class tako = objc_getClass("TTKFeedTakoEntranceButton");
     if (tako) %init(HideTako);
     if (objc_getClass("AWEIMInboxDataManager") && objc_getClass("AWEIMInboxChatCollectionViewCell")) %init(HideTakoInbox);
+    Class unread = objc_getClass("_TtC17TikTokIMImplSwift29UnreadConversationInfoManager");
+    if (unread && [unread instancesRespondToSelector:@selector(countForNumber:)]) %init(InboxCount, CLDUnreadInfo = unread);
     CLDCloseTakoGates();
     %init(HideTakoTips);   // 2.1.1: every Tako view, not only the guides (they exist in every 47.x)
 }

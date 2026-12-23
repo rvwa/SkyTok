@@ -29,7 +29,7 @@ UIFont *CLDMenuFont(CGFloat size, CGFloat wght) {
     static NSCache<NSString *, UIFont *> *kept;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        kept = [NSCache new];
+        kept = CLDCacheOf(96);
         NSURL *file = [CLDResBundle() URLForResource:@"cld_rubik" withExtension:@"ttf"];
         NSData *d = file ? [NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:nil] : nil;
         if (d) base = (__bridge_transfer id)CTFontManagerCreateFontDescriptorFromData((__bridge CFDataRef)d);

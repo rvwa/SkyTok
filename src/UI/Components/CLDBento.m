@@ -32,7 +32,7 @@ void CLDBentoTones(UIColor *fill, UIColor **top, UIColor **bottom) {
 }
 
 @implementation CLDPressControl {
-    CAShapeLayer *_wave;
+    CALayer *_wave;
 }
 - (void)press:(BOOL)held {
     if (CLDMenuCalm()) return;   // the wave alone answers the finger
@@ -63,6 +63,14 @@ void CLDBentoTones(UIColor *fill, UIColor **top, UIColor **bottom) {
     CGSize s = self.bounds.size;
     if (s.width < 2 || s.height < 2) return;
     CGFloat R = hypot(MAX(p.x, s.width - p.x), MAX(p.y, s.height - p.y));
+    // 24.12 (owner's photo: a big grey circle behind the «SkyTok» capsule): the wave was cut only where the control cuts its
+    // own children; it lies in a box of the control's shape now, whatever the control does
+    CALayer *box = [CALayer layer];
+    box.frame = self.layer.bounds;
+    box.cornerRadius = MIN(self.layer.cornerRadius, MIN(s.width, s.height) / 2);
+    box.cornerCurve = self.layer.cornerCurve;
+    box.maskedCorners = self.layer.maskedCorners;
+    box.masksToBounds = YES;
     CAShapeLayer *dot = [CAShapeLayer layer];
     dot.bounds = CGRectMake(0, 0, R * 2, R * 2);
     dot.position = p;
@@ -74,11 +82,12 @@ void CLDBentoTones(UIColor *fill, UIColor **top, UIColor **bottom) {
     grow.duration = 0.3;
     grow.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :0 :0 :1];
     if (!CLDMenuCalm()) [dot addAnimation:grow forKey:@"cld.wave"];
-    [self.layer addSublayer:dot];
-    _wave = dot;
+    [box addSublayer:dot];
+    [self.layer addSublayer:box];
+    _wave = box;
 }
 - (void)waveAway {
-    CAShapeLayer *w = _wave;
+    CALayer *w = _wave;
     _wave = nil;
     if (!w) return;
     [CATransaction begin];

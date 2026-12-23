@@ -1247,9 +1247,16 @@ static BOOL CLDFieldIn(UIView *v, UIView *except) {   // a field with the caret 
     [self.scroll setContentOffset:at animated:NO];
 }
 
+- (void)placeSides {
+    CGFloat side = CLDPageSide(self.view.bounds.size.width, CLDMd() ? 15 : 16);
+    if (_sideLeft.constant == side) return;
+    _sideLeft.constant = side;
+    _sideRight.constant = -side;
+}
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     self.glow.frame = self.view.bounds;
+    [self placeSides];
     if (!self.page) {
         // 19.12: the list's search scrolls with the list; over the results (no header) the list starts under the status bar
         BOOL inList = self.search.superview != self.view;
@@ -1582,8 +1589,7 @@ static NSString *CLDHexOfColor(UIColor *c) {
     if ([key isEqualToString:@"accent.custom"]) CLDSettings.shared.accent = CLDAccentCustom;
     [CLDSettings.shared flush];
     CLDLog(@"colour %@ = %@", key, hex);
-    [self rebuild];
-    [self applyChrome];
+    [self recolour];
 }
 - (NSArray<NSString *> *)fontFamilyNames {
     NSMutableArray *a = [@[CLDL(@"Системный"), CLDL(@"Скруглённый"), CLDL(@"С засечками"), CLDL(@"Моноширинный")] mutableCopy];
@@ -1607,6 +1613,11 @@ static NSString *CLDHexOfColor(UIColor *c) {
 - (NSInteger)fontScalePct {
     NSInteger pct = [CLDSettings.shared integerForKey:@"font.scalePct"];
     return (pct < 50 || pct > 200) ? 100 : pct;
+}
+- (NSInteger)commentScalePct {   // the comments' own size, or the app-wide one while none was chosen
+    NSInteger own = [CLDSettings.shared integerForKey:@"comments.scalePct"];
+    if (own >= 70 && own <= 160) return own;
+    return [CLDSettings.shared boolForKey:kFlagGlobalFont] ? MIN(140, MAX(80, [self fontScalePct])) : 100;
 }
 - (NSInteger)oledLevel {   // 1..4 pt
     NSInteger i = [CLDSettings.shared integerForKey:@"oled.intensity"];
@@ -2355,7 +2366,7 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
 - (UIControl *)dockView {
     if (_dock) return _dock;
     CLDTheme *t = CLDTheme.shared;
-    BOOL md = CLDMd();   // 23.12 (frame 3): 120 × 44 in the row of the page's buttons, on the right
+    BOOL md = CLDMd();   // 23.12 (frame 3): 120 × 44; 24.12 (owner: «оно должно быть как в эталоне, посередине»): in the middle
     UIControl *pill = md ? [CLDPressControl new] : [UIControl new];
     pill.backgroundColor = md ? [t role:CLDRoleSelection] : t.menuAccent;
     pill.layer.cornerRadius = md ? 22 : 26;
@@ -2383,8 +2394,7 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
     [self.view addSubview:pill];
     [NSLayoutConstraint activateConstraints:@[
         [pill.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:md ? 11 : 6],
-        md ? [pill.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-15]
-           : [pill.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [pill.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [pill.heightAnchor constraintEqualToConstant:md ? CLDHigh(44) : 52],
         [row.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor constant:md ? 12 : 16],
         [row.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor constant:md ? -16 : -22],
@@ -2404,10 +2414,11 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
         [sv setContentOffset:sv.contentOffset animated:NO];   // a glide stops where it is
         __weak UIScrollView *wsv = sv;
         __weak CLDSettingsViewController *wme = me;
-        CLDMotionRun(me, @"top", MIN(0.7, 0.26 + (from - top) / 2200.0), ^(CGFloat x) {   // the reference counts in pixels: 260 + px / 6 ms
+        // 24.12 (owner: «плавно вверх перекидывать, а не резко»): the reference's length, but the curve that also sets off gently
+        CLDMotionRun(me, @"top", MIN(0.85, 0.4 + (from - top) / 2200.0), ^(CGFloat x) {
             UIScrollView *s = wsv;
             if (s.isTracking) { if (wme) CLDMotionStop(wme, @"top"); return; }
-            s.contentOffset = CGPointMake(0, from + (top - from) * CLDCurveValue(CLDCurveEM, x));
+            s.contentOffset = CGPointMake(0, from + (top - from) * CLDCurveAt(0.45, 0, 0.1, 1, x));
         }, nil);
     }] forControlEvents:UIControlEventTouchUpInside];
     pill.alpha = 0;
@@ -2477,13 +2488,10 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
     if (want) {
         d.hidden = NO;
         if (!animated || CLDMenuCalm()) { CLDMotionStop(d, @"dock"); d.alpha = 1; d.transform = CGAffineTransformIdentity; return; }
-        if (CLDMd()) {   // O(1.4)
-            __weak UIControl *wd = d;
-            CLDMotionRun(d, @"dock", 0.32, ^(CGFloat x) {
-                CGFloat k = CLDOver(1.4, x), s = 0.85 + 0.15 * k;
-                wd.alpha = MIN(1, k);
-                wd.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, -18 * (1 - k)), s, s);
-            }, ^{ wd.alpha = 1; wd.transform = CGAffineTransformIdentity; });
+        if (CLDMd()) {   // from 18 above and 0.85, on the default spatial spring: a scroll back and forth turns it round where it is
+            if (d.alpha < 0.01) d.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, -18), 0.85, 0.85);
+            CLDSpringRun(CLDSpringSlowEffect, ^{ d.alpha = 1; }, nil);
+            CLDSpringRun(CLDSpringDefault, ^{ d.transform = CGAffineTransformIdentity; }, nil);
             return;
         }
         d.alpha = 0;
@@ -2495,12 +2503,8 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
         if (!animated || CLDMenuCalm()) { CLDMotionStop(d, @"dock"); d.alpha = 0; d.hidden = YES; return; }
         __weak typeof(self) ws = self;
         if (CLDMd()) {
-            __weak UIControl *wd = d;
-            CLDMotionRun(d, @"dock", 0.18, ^(CGFloat x) {
-                CGFloat k = CLDCurveValue(CLDCurveIn, x), s = 1 - 0.1 * k;
-                wd.alpha = 1 - k;
-                wd.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, -14 * k), s, s);
-            }, ^{ CLDSettingsViewController *me = ws; if (me && !me->_dockShown) wd.hidden = YES; });
+            CLDSpringRun(CLDSpringDefault, ^{ d.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, -14), 0.9, 0.9); }, nil);
+            CLDSpringRun(CLDSpringSlowEffect, ^{ d.alpha = 0; }, ^{ CLDSettingsViewController *me = ws; if (me && !me->_dockShown) d.hidden = YES; });
             return;
         }
         [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn
@@ -2593,7 +2597,12 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
         CLDQuickChip *sb = [[CLDQuickChip alloc] initWithTitle:CLDL(@"Спонсор-блок") symbol:@"forward.fill" key:@"sponsor.skip"
                                                           gear:^{ [ws openFunctionPage:[@"fn:" stringByAppendingString:CLDL(@"Спонсор-блок")]]; }];
         CLDQuickChip *sick = [[CLDQuickChip alloc] initWithTitle:CLDL(@"Укачивание") symbol:@"circle.circle" key:@"fun.motionCues" gear:nil];
-        UIStackView *grid = [[UIStackView alloc] initWithArrangedSubviews:@[[self tileRow:@[ghost, fast] height:96], [self tileRow:@[sb, sick] height:96]]];
+        // 24.12 (Saved 337186: «в md3 автоогонёк в главном меню сразу виден, а в ликвид глас его нет»)
+        CLDQuickChip *streak = [[CLDQuickChip alloc] initWithTitle:CLDL(@"Авто огонёк") symbol:@"flame.fill" key:@"feature.streak"
+                                                              gear:^{ [ws openSection:CLDL(@"Огонёк") from:nil]; }];
+        CLDQuickChip *gone = [[CLDQuickChip alloc] initWithTitle:CLDL(@"Удалённые сообщения") symbol:@"envelope.open.fill" key:@"feature.keepDeleted"
+                                                            gear:^{ [ws openSection:CLDL(@"Приватность") from:nil]; }];
+        UIStackView *grid = [[UIStackView alloc] initWithArrangedSubviews:@[[self tileRow:@[ghost, streak] height:96], [self tileRow:@[gone, fast] height:96], [self tileRow:@[sb, sick] height:96]]];
         grid.axis = UILayoutConstraintAxisVertical;
         grid.spacing = 8;
         return grid;
@@ -3620,6 +3629,7 @@ static const CGFloat kListRadius = 26;   // iOS 26's inset grouped list
     return @{
         @"feature.accentTint": CLDL(@"Перекрашивает элементы TikTok в цвет акцента мода: лайк, кнопку подписки, полосу перемотки (волной) и т. п."),
         @"feature.m3TabBar": CLDL(@"Нижняя панель Material 3 во всю ширину: значок выбранной вкладки в пилюле, подписи под значками, «+» плашкой; подложка под панелью остаётся. Применяется после перезапуска TikTok."),
+        @"tabbar.musicSecond": CLDL(@"Вторая вкладка внизу открывает музыку: поиск, «Моя волна», твои плейлисты. Выключи, и на её месте снова будут «Друзья»."),
         @"tabbar.m3Capsule": CLDL(@"Возвращает прежнюю плавающую капсулу: выбранная вкладка раскрывается с подписью, лента идёт под таббаром. Применяется после перезапуска TikTok."),
         @"feature.m3Profile": CLDL(@"Счётчики и описание профиля на плашках в тонах акцента, кнопки «Изменить» и «Поделиться» капсулами, аватарку можно поставить слева или справа. Применяется сразу."),
         @"feature.downloads": CLDL(@"«Поделиться» → «Скачать» открывает меню мода: видео или фото без водяного знака, аудио или скачивание как в TikTok. В историях появляется своя кнопка «Скачать»."),
@@ -3642,6 +3652,9 @@ static const CGFloat kListRadius = 26;   // iOS 26's inset grouped list
         @"feature.accentSurfaces": CLDL(@"Фоны, серые плашки, кнопки и чипы TikTok (профиль, комментарии, входящие) — в светлых или тёмных тонах акцента. Текст не меняется. Полностью — после перезапуска."),
         @"feature.videoMeta": CLDL(@"Рядом с ником автора на любом видео — сколько ему и флаг страны, откуда оно выложено. На видео из профиля заменяет надпись TikTok «· N назад»."),
         @"feature.roundCovers": CLDL(@"Обложки видео в профилях, поиске и других списках — со скруглёнными углами. Степень скругления — строкой ниже."),
+        @"feature.fillVideo": CLDL(@"Высокое видео растягивается на весь экран, края по бокам обрезаются. Выключи, и видео будет видно целиком, с полосами сверху и снизу. Меняется со следующего видео."),
+        @"inbox.newChat": CLDL(@"Большая кнопка внизу «Входящих», которая открывает новый чат. Выключи, и она пропадёт; та же кнопка TikTok останется вверху."),
+        @"avatar.hideThoughts": CLDL(@"Облачка «мыслей» над аватарками в профиле и во «Входящих». Когда скрыты, своих тоже не добавить."),
         @"feature.readAll": CLDL(@"Зажми вкладку «Входящие» — мод предложит прочитать все уведомления и чаты на сервере, чтобы счётчик не висел. Работает и с режимом призрака: на время чтения он отступает."),
         @"feature.konata": CLDL(@"Над таббаром прыгают конаты на волне цвета акцента. Нажми — звук; зажми и перетащи — после броска она упадёт обратно. Всё остальное — в «Настройки конат»."),
         @"perf.mode": CLDL(@"Все функции остаются включёнными, тяжёлые эффекты становятся легче: размытие в движении короче и реже, Ambient смотрит на видео раз в секунду, конаты и невесомость идут на 60 кадрах, частиц вдвое меньше, ники переливаются плавно, но реже, у стеклянного таббара нет изгиба по краю."),
@@ -3732,7 +3745,7 @@ static BOOL CLDThemeGroundOn(void) {
     mat.on = [CLDTheme materialSeedIndex] >= 0;
     mat.onToggle = ^(BOOL on) {
         [CLDTheme setMaterialColours:on];
-        dispatch_async(dispatch_get_main_queue(), ^{ [ws rebuild]; [ws applyChrome]; });
+        dispatch_async(dispatch_get_main_queue(), ^{ [ws recolour]; });
     };
     [rows addObject:mat];
     if ([CLDTheme materialSeedIndex] >= 0) {
@@ -3784,7 +3797,7 @@ static BOOL CLDThemeGroundOn(void) {
         for (NSString *k in @[@"theme.ground", @"theme.preset"]) [st setObject:nil forKey:k];
         [st setBool:NO forKey:@"theme.material"];
         [st setBoolFromTouch:YES forKey:@"feature.accentSurfaces"];
-        dispatch_async(dispatch_get_main_queue(), ^{ [ws rebuild]; [ws applyChrome]; });
+        dispatch_async(dispatch_get_main_queue(), ^{ [ws recolour]; });
     };
     return row;
 }
@@ -3811,8 +3824,7 @@ static BOOL CLDThemeGroundOn(void) {
         CLDThemeSetRole(role, h, dark);
         [CLDSettings.shared flush];
         CLDLog(@"theme: %@ (%@) = %@", role, dark ? @"dark" : @"light", h);
-        [ws rebuild];
-        [ws applyChrome];
+        [ws recolour];
     } onCancel:nil];
 }
 // The reference's ready themes (0 classic, 1 blue): a ground and words for the light and the dark theme each (23.12: both at
@@ -3840,8 +3852,7 @@ static BOOL CLDThemeGroundOn(void) {
     }
     [CLDSettings.shared flush];
     CLDLog(@"theme: preset %ld", (long)i);
-    [self rebuild];
-    [self applyChrome];
+    [self recolour];
 }
 
 // 22.12: a page shows one section; the rows of the others are not built for it (the home page needs every section's name).
@@ -4154,7 +4165,7 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
 - (void)chooseMaterialSeed:(NSInteger)i {
     [CLDTheme applyMaterialSeed:i];
     CLDLog(@"theme: material seed %ld", (long)i);
-    [self rebuild]; [self applyChrome];
+    [self recolour];
 }
 - (void)chooseAccentRow:(NSInteger)row {
     __weak typeof(self) ws = self; (void)ws;
@@ -4168,7 +4179,7 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
         CLDThemeSetLiveAccent(nil);
     }
     CLDSettings.shared.accent = (CLDAccent)i;
-    [self rebuild]; [self applyChrome];
+    [self recolour];
 }
 
 // 2.1.26: a preview tile at the top of a group (the reference's live pictures of a setting).
@@ -4269,7 +4280,11 @@ static void CLDRelayoutWindowNow(UIWindow *w) {
                 [CLDSettings.shared setInteger:i forKey:@"design.style"];
     [NSNotificationCenter.defaultCenter postNotificationName:CLDDesignDidChangeNotification object:nil];
     // The whole menu in the new style at once (no relaunch); the bar follows by itself.
+    // 24.12: quick picks one after another each repainted the whole menu; now only the last one does
+    static NSUInteger turn;
+    NSUInteger mine = ++turn;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (mine != turn) return;
         [UIView transitionWithView:ws.view duration:NO /* 2.1.31: Reduce Motion does not change the mod (owner) */ ? 0 : 0.3
                            options:UIViewAnimationOptionTransitionCrossDissolve
                         animations:^{ [ws applyChrome]; [ws rebuild]; } completion:nil];
@@ -4437,13 +4452,22 @@ static UIColor *CLDTowardWhite(UIColor *c, CGFloat k) {   // k of the way to whi
     if (!CLDIconsHere())
         return [self valueRow:@"app.badge" title:CLDL(@"Иконка") value:[self appIconName] tap:^{ [ws pickAppIcon]; }];
     NSMutableArray *imgs = [NSMutableArray array];
+    // 24.12 (the server's logs: half a second of standing still on every repaint of the menu): each small picture was cut
+    // from its full-size icon anew each time. Drawn once, kept while there is memory.
+    static NSCache<NSString *, UIImage *> *drawn;
+    if (!drawn) drawn = CLDCacheOf(24);
     for (NSString *ident in [self appIconIDs]) {
-        UIImage *img = ident.length ? CLDResImage([@"cld_icon_" stringByAppendingString:ident]) : CLDResImage(@"cld_logo");
-        [imgs addObject:[[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(52, 52)] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
-            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 52, 52) cornerRadius:12] addClip];
-            if (img) [img drawInRect:CGRectMake(0, 0, 52, 52)];
-            else { [CLDTheme.shared.menuAccent setFill]; UIRectFill(CGRectMake(0, 0, 52, 52)); }
-        }]];
+        UIImage *small = [drawn objectForKey:ident];
+        if (!small) {
+            UIImage *img = ident.length ? CLDResImage([@"cld_icon_" stringByAppendingString:ident]) : CLDResImage(@"cld_logo");
+            small = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(52, 52)] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
+                [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 52, 52) cornerRadius:12] addClip];
+                if (img) [img drawInRect:CGRectMake(0, 0, 52, 52)];
+                else { [CLDTheme.shared.menuAccent setFill]; UIRectFill(CGRectMake(0, 0, 52, 52)); }
+            }];
+            if (img) [drawn setObject:small forKey:ident];
+        }
+        [imgs addObject:small];
     }
     CLDTileChoice *tiles = [[CLDTileChoice alloc] initWithImages:imgs labels:[self appIconNames]
                                                           chosen:(NSInteger)[[self appIconIDs] indexOfObject:[self currentIconID]] tile:CGSizeMake(80, 96)];
@@ -5129,7 +5153,7 @@ static const NSInteger kGroupTag = 7707;
         @"Лента и видео": @[
             @[@"Контент", @"#kinds", @"^60", @"Без LIVE", @"Без ИИ-видео", @"Без подборок", @"Фильтр хэштегов", @"Скрытые авторы"],
             @[@"Видео", @"_21", @"^62", @"Загрузки", @"+quality", @"Полные числа", @"Описание по ⓘ"],
-            @[@"Воспроизведение", @"_21", @"^61", @"Анти-HDR", @"Спонсор-блок", @"Волна в перемотке"],
+            @[@"Воспроизведение", @"_21", @"^61", @"Видео на весь экран", @"Анти-HDR", @"Спонсор-блок", @"Волна в перемотке"],
             @[@"Дата и регион", @"_24", @"^61", @"Дата и регион", @"Формат даты", @"Точные даты", @"Регион", @"Страна"],
             @[@"Фильтр по дате", @"_24", @"#ages"], @[@"", @"_36", @"^76", @"Статистика для всех"],
             @[@"", @"_22", @"#phone"], @[@"", @"_15", @"^75", @"Ambient-режим", @"Вибрация в такт"],
@@ -5169,7 +5193,7 @@ static const NSInteger kGroupTag = 7707;
         ],
         @"Оформление": @[
             @[@"", @"#lookcard"], @[@"", @"_16", @"^60", @"Язык", @">Шрифт", @"Насыщенность", @">Иконка приложения"],
-            @[@"Навигация", @"_19", @"^57", @"Новый таббар", @"Таббар-капсула", @"Видео под таббаром", @"Кнопка «+»", @"Новые вкладки сверху", @"Вкладки сверху",
+            @[@"Навигация", @"_19", @"^57", @"Новый таббар", @"Таббар-капсула", @"Вкладка «Музыка»", @"Видео под таббаром", @"Кнопка «+»", @"Новые вкладки сверху", @"Вкладки сверху",
               @"Скрыть Tako"],
             @[@"Тема", @"~Тема"], @[@"Акцент", @"Лайк в цвет акцента", @"Цвет акцента на все фоны"], @[@"Движение", @"~Движение"],
         ],
@@ -5186,7 +5210,8 @@ static const NSInteger kGroupTag = 7707;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         names = [NSSet setWithArray:@[@"Фильтр по дате", @"Какие уведомления приходят", @"Что мод видел", @"Мои значки", @"Рамка", @"Частицы", @"Где",
-                                      @"Поддержать по SkyID", @"ЮMoney", @"Звёзды Telegram", @"Подарочный код", @"Иконка", @"Порядок и показ", @"Экспорт", @"Импорт"]];
+                                      @"Поддержать по SkyID", @"ЮMoney", @"Звёзды Telegram", @"Подарочный код", @"Иконка", @"Порядок и показ", @"Экспорт", @"Импорт",
+                                      @"Дизайн-система"]];   // 24.12 (bug report 23.12): the look card at the top has the three designs
     });
     return names;
 }
@@ -6648,7 +6673,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         CLDRowView *link = [[CLDRowView alloc] initWithSymbol:row.symbolName ?: @"circle" title:row.titleText subtitle:sub trailing:CLDTrailingChevron];
         link.preview = row.preview;
         link.detail = row.detail;
-        link.onInfo = row.onInfo;
+        __weak CLDRowView *wl = link;
+        if (row.onInfo) link.onInfo = ^{ [ws showDetailOf:wl]; };
         link.onTap = ^{ [ws openFunctionPage:page]; };
         return link;
     }
@@ -6663,7 +6689,10 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     }
     head.preview = row.preview;
     head.detail = row.detail;
-    head.onInfo = row.onInfo;
+    // 24.12 (Saved 337297: «описание функции не открывается», the ⓘ at «Загрузки»): the row it was made from is gone by the
+    // time the ⓘ is pressed, and its block knew only that row
+    __weak CLDRowView *wh = head;
+    if (row.onInfo) head.onInfo = ^{ [ws showDetailOf:wh]; };
     head.onTap = ^{ [ws openFunctionPage:page]; };
     return head;
 }
@@ -6930,7 +6959,47 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
         return YES;
     };
 }
+// 24.12 (owner: «плавное переключение ползунков, смены цветов и тд»): a page built again by a switch's tap stopped the switch
+// half way: the new one of the same name goes on from where the old one had got.
+static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle *t, NSString *name)) {
+    if ([v isKindOfClass:CLDSealToggle.class]) { if (name.length) each((CLDSealToggle *)v, name); return; }
+    NSString *own = [v isKindOfClass:CLDRowView.class] ? ((CLDRowView *)v).titleText : [v isKindOfClass:UIControl.class] ? v.accessibilityLabel : nil;
+    for (UIView *s in v.subviews) CLDSwitchesIn(s, own.length ? own : name, each);
+}
 - (void)rebuild {
+    NSMutableDictionary<NSString *, NSNumber *> *was = [NSMutableDictionary dictionary];
+    if (self.stack.window) CLDSwitchesIn(self.stack, nil, ^(CLDSealToggle *t, NSString *name) { was[name] = @(t.travelled); });
+    [self buildPage];
+    if (!was.count) return;
+    __block BOOL laid = NO;
+    CLDSwitchesIn(self.stack, nil, ^(CLDSealToggle *t, NSString *name) {
+        NSNumber *at = was[name];
+        if (!at || fabs(at.doubleValue - (t.on ? 1 : 0)) < 0.02) return;
+        if (!laid) { laid = YES; [self.view layoutIfNeeded]; }
+        [t goOnFrom:at.doubleValue];
+    });
+}
+// The colours of the menu changed: the whole screen passes from the old ones to the new at once, where it stands (the list,
+// the bars and the page's ground changed one after another).
+- (void)recolour {
+    CGPoint at = self.scroll.contentOffset;
+    void (^paint)(void) = ^{
+        BOOL fades = self->_animateRebuilds;
+        self->_animateRebuilds = NO;
+        [self applyChrome];
+        [self rebuild];
+        self->_animateRebuilds = fades;
+        [self.view layoutIfNeeded];
+        CGFloat top = -self.scroll.adjustedContentInset.top,
+                foot = MAX(top, self.scroll.contentSize.height + self.scroll.adjustedContentInset.bottom - self.scroll.bounds.size.height);
+        [self.scroll setContentOffset:CGPointMake(at.x, MIN(MAX(at.y, top), foot)) animated:NO];
+    };
+    if (!self.view.window || CLDMenuCalm()) { paint(); return; }
+    [UIView transitionWithView:self.view duration:0.34
+                       options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseInOut
+                    animations:paint completion:nil];
+}
+- (void)buildPage {
     // Crossfade the stack in place. (The old full-screen snapshot overlay got stuck
     // over the scroll view during rubber-band overscroll and blurred everything.)
     if (_animateRebuilds && self.stack.window) {
@@ -6948,8 +7017,7 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
     _tiles = [NSMutableArray array];
     [_dock removeFromSuperview]; _dock = nil; _dockShown = NO;   // 21.12: made again in the colours of now
     self.designerChunks = nil;
-    _sideLeft.constant = CLDMd() ? 15 : 16;
-    _sideRight.constant = -_sideLeft.constant;
+    [self placeSides];
     [_pinRows removeAllObjects]; [_pinSections removeAllObjects];
     _mdRows = nil; _mdOwn = nil; _mdMade = nil; _mdGiving = nil;
 
@@ -7126,8 +7194,7 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
                                    subtitle:(CLDRegistry.shared.serverURL.length ? CLDRegistry.shared.serverURL : CLDL(@"не задан — значки только локально"))
                                         tap:^{ [ws ownerAskServer]; }]];
             [server addObject:[self linkRow:@"arrow.up.circle" title:CLDL(@"Опубликовать сейчас") subtitle:nil tap:^{
-                [CLDRegistry.shared publishNow];
-                [ws say:CLDL(@"Отправлено") text:CLDL(@"Список уходит на сервер.")];
+                [CLDRegistry.shared publishNowThen:^{ [ws say:CLDL(@"Опубликовано") text:CLDL(@"Список на сервере обновлён.")]; [ws rebuild]; }];
             }]];
             [server addObject:[self linkRow:@"arrow.down.circle" title:CLDL(@"Обновить с сервера") subtitle:nil tap:^{
                 [CLDRegistry.shared refreshShared];
@@ -7402,7 +7469,7 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
                               format:^NSString *(float v) { return [NSString stringWithFormat:@"%.0f%%", v]; }
                             onChange:^(float v) {
                 [CLDSettings.shared setObject:@(v / 100.0) forKey:@"accent.saturation"];
-                [ws rebuild]; [ws applyChrome];
+                [ws recolour];
             }],
         // 2.1.19 (owner: «если вырублен акцент к лайку — то и к этой анимации он должен быть вырублен»)
         [self toggleRow:@"heart" title:CLDL(@"Лайк в цвет акцента") subtitle:CLDL(@"кнопка лайка и его анимации в тонах акцента") key:@"like.accent"],
@@ -7415,6 +7482,8 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
         // 22.12 (owner: «старый можно вернуть отдельным переключателем»)
         [self toggleRow:@"capsule" title:CLDL(@"Таббар-капсула")
                subtitle:CLDL(@"прежняя плавающая капсула вместо панели · после перезапуска") key:@"tabbar.m3Capsule"],
+        [self toggleRow:@"music.note.list" title:CLDL(@"Вкладка «Музыка»")
+               subtitle:CLDL(@"вместо «Друзей» в нижней панели") key:@"tabbar.musicSecond"],
         [self toggleRow:@"rectangle.bottomhalf.filled" title:CLDL(@"Видео под таббаром")
                subtitle:CLDL(@"лента на весь экран, без полосы под таббаром · после перезапуска") key:@"feed.fullScreen"],
         [self valueRow:@"plus.app" title:CLDL(@"Кнопка «+»") value:[self plusModeName] tap:^{
@@ -7469,6 +7538,7 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
         ]],
         [self toggleRow:@"rays" title:CLDL(@"Ambient-режим") subtitle:CLDL(@"поля вокруг видео светятся его цветами") key:@"video.ambient"],
         // 2.1.6 (owner: «анти-HDR: HDR-видео показывается как обычное, без бешеной яркости»).
+        [self toggleRow:@"arrow.up.left.and.arrow.down.right" title:CLDL(@"Видео на весь экран") subtitle:CLDL(@"без полос, края немного обрезаются") key:@"feature.fillVideo"],
         [self toggleRow:@"sun.max.trianglebadge.exclamationmark" title:CLDL(@"Анти-HDR") subtitle:CLDL(@"HDR-видео как обычные, без слепящей яркости") key:@"video.antiHDR"],
         // 22.12 (owner: «функцию спонсор блок полностью переделай… возьми его, и его настройки с маргита полностью»): the
         // reference's section «Реклама в видео» — its picture, the main switch and, under it, its four
@@ -7559,6 +7629,9 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
         [self groupRow:CLDL(@"Входящие")],
         // 2.1.127: the four «Активность» filters moved into «Уведомления» → «Какие уведомления приходят» (tiles)
         [self toggleRow:@"person.3" title:CLDL(@"Без групп") subtitle:CLDL(@"групповые чаты не показываются во «Входящих»") key:@"inbox.hideGroups"],
+        // 24.12 (Saved 337301: «сделай, чтобы эту кнопку можно было убрать»; 337311: «мысли»)
+        [self toggleRow:@"square.and.pencil" title:CLDL(@"Кнопка «Новый чат»") subtitle:CLDL(@"плавающая кнопка внизу «Входящих»") key:@"inbox.newChat"],
+        [self toggleRow:@"bubble.middle.bottom" title:CLDL(@"Скрывать «мысли»") subtitle:CLDL(@"облачка с текстом над аватарками") key:@"avatar.hideThoughts"],
         [self toggleRow:@"clock" title:CLDL(@"Точное время сообщений") subtitle:CLDL(@"под каждым сообщением в чате время до секунды") key:@"chat.exactTime"],
         [self linkRow:@"folder.badge.plus" title:CLDL(@"Новая папка чатов") subtitle:CLDL(@"чипом рядом с фильтрами «Входящих»")
                   tap:^{ CLDChatFolderCreate(ws); }],
@@ -7799,6 +7872,9 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
                 [CLDSettings.shared setInteger:lroundf(v) forKey:@"font.scalePct"];
                 [CLDSettings.shared setBool:YES forKey:kFlagGlobalFont];
             }],
+        [self sliderRow:@"text.bubble" title:CLDL(@"Размер в комментариях") min:80 max:150 step:5 value:[self commentScalePct]
+                              format:^NSString *(float v) { return [NSString stringWithFormat:@"%.0f%%", v]; }
+                            onChange:^(float v) { [CLDSettings.shared setInteger:lroundf(v) forKey:@"comments.scalePct"]; }],
         [self valueRow:@"face.smiling" title:CLDL(@"Шрифт эмодзи") value:[self emojiName] tap:^{ [ws pickEmojiFont]; }],
         [self linkRow:@"square.and.arrow.down" title:CLDL(@"Импорт шрифта") subtitle:CLDL(@".ttf / .otf из Файлов")
                   tap:^{ [ws importFont]; }],
@@ -8639,12 +8715,20 @@ static void CLDSetHidden(UIView *v, BOOL hidden) { if (v.hidden != hidden) v.hid
         [row addArrangedSubview:b];
     }
     __weak UIButton *wGallery = tiles[1];
+    __weak UITextView *wWords = words;
+    __weak CLDPanel *formPanel = p;
     void (^choose)(NSInteger) = ^(NSInteger i) {
         CLDHapticSelect();
         if (i == 1) {
             typeof(self) me = ws;
             if (!me) return;
+            // 24.12 (bug report 23.12: «если сначала выбрать фото, а потом начать писать, клавиатуру не открывает и предлагает
+            // только autofill»): the gallery took the screen while the words still held the keyboard. It came back to a field that
+            // counted as being typed in, so a tap on it asked for the menu, not for the keyboard. The words let go of it first and
+            // take it anew once the gallery is gone.
+            [wWords resignFirstResponder];
             CLDPickPhoto(me, ^(UIImage *img) {
+                [me whenNoSheet:^{ [formPanel focus]; } tries:0];
                 if (!img) return;
                 chosen = img; pick = 1;
                 UIButtonConfiguration *c = wGallery.configuration;

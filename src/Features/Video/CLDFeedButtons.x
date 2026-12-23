@@ -150,7 +150,7 @@ static UISlider *CLDProgressOf(UIView *rest) {
         for (int n = 0; q.count && n < 600; n++) {
             UIView *x = q.firstObject; [q removeObjectAtIndex:0];
             if (x.hidden || (x != root && x == list)) continue;   // never down into the list's other cells
-            if ([x isKindOfClass:UISlider.class] && [NSStringFromClass(x.class) containsString:@"Progress"] && x.bounds.size.width > 100) return (UISlider *)x;
+            if ([x isKindOfClass:UISlider.class] && CLDClassHas(x.class, @"Progress") && x.bounds.size.width > 100) return (UISlider *)x;
             [q addObjectsFromArray:x.subviews];
         }
     }
@@ -177,7 +177,7 @@ static BOOL CLDVideoPaused(UIView *rest) {
     NSMutableArray *q = [NSMutableArray arrayWithObject:root ?: rest];
     for (int n = 0; q.count && n < 300; n++) {
         UIView *x = q.firstObject; [q removeObjectAtIndex:0];
-        if ([NSStringFromClass(x.class) containsString:@"PauseIcon"]) return !x.hidden && x.alpha > 0.3;
+        if (CLDClassHas(x.class, @"PauseIcon")) return !x.hidden && x.alpha > 0.3;
         [q addObjectsFromArray:x.subviews];
     }
     return NO;

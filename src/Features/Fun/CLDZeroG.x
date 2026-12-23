@@ -73,6 +73,14 @@ static BOOL CLDFloatable(UIView *v) {
 // 0.69 (owner: «при невесомости в ленте само видео тоже падает, а оно должно быть на месте»): the
 // video stays — a view that shows it (the player's layer, its render / cover / photo views, any big
 // picture) neither flies nor is looked into.
+// 24.12 (bug report 23.12: «баннер в профиле не падает при функции невесомость»): the profile's banner is a big picture too, and
+// was taken for a video's cover. It is told by where it stands: a still picture inside TikTok's banner (TTKProfileBackgroundView).
+static BOOL CLDIsBannerPicture(UIView *v) {
+    if (![v isKindOfClass:UIImageView.class] || !((UIImageView *)v).image) return NO;
+    int d = 0;
+    for (UIView *u = v; u && d < 6; u = u.superview, d++) if (CLDClassHas(u.class, @"Banner") || CLDClassHas(u.class, @"ProfileBackground")) return YES;
+    return NO;
+}
 static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
     NSString *lc = NSStringFromClass(v.layer.class);
     if ([lc containsString:@"AVPlayerLayer"] || [lc containsString:@"MetalLayer"] || [lc containsString:@"AVSampleBuffer"]) return YES;
@@ -80,7 +88,7 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
         NSString *ln = NSStringFromClass(l.class);
         if ([ln containsString:@"AVPlayerLayer"] || [ln containsString:@"MetalLayer"] || [ln containsString:@"AVSampleBuffer"]) return YES;
     }
-    if (area < screenArea * 0.08) return NO;
+    if (area < screenArea * 0.08 || CLDIsBannerPicture(v)) return NO;
     // Only the player's own surfaces by name (a cell or page named «…Video…» holds the buttons,
     // which must still fly).
     NSString *n = NSStringFromClass(v.class);
@@ -138,7 +146,7 @@ static NSArray<UIView *> *CLDZeroGRoots(UIWindow *win) {
             CGFloat area = f.size.width * f.size.height;
             BOOL root = v == win || d == 0;
             if (!root && CLDIsVideoSurface(v, area, screenArea)) continue;   // the video stays put
-            if (!root && CLDFloatable(v) && f.size.width >= 6 && f.size.height >= 6 && area < screenArea * 0.15) {
+            if (!root && CLDFloatable(v) && f.size.width >= 6 && f.size.height >= 6 && area < screenArea * (CLDIsBannerPicture(v) ? 0.4 : 0.15)) {
                 // a picture of it, taken once (a live snapshot went blank once its original was hidden)
                 CGSize sz = v.bounds.size;
                 if (sz.width < 1 || sz.height < 1) continue;

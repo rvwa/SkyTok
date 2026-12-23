@@ -12,8 +12,11 @@
 //     a drawing of the player only when the engine gives no frame;
 //   • where the picture is comes from the video's own size (aspect-fit into TikTok's video view), not from guessing rows;
 //   • the glow lies ABOVE the video view, masked to the bars only, so it shows whatever TikTok paints there and never
-//     covers the picture; a vignette darkens it towards the screen's edges.
-//   • 2.1.9: one deep colour per scene, flowing slowly into the next scene's (CLDAmbientGlow -offer:).
+//     covers the picture.
+// 24.12 (owner: «возьми опять эмбиент с эталона полностью»; report 0604B403: grey and black bars instead of the glow, its log:
+// «player not in its place», a drawing 540 high in a page of 932): the reference measures nothing but the bars themselves. The
+// same here now: a picture of any height is lit, bars at the sides too, a paused video keeps its glow, a sheet over the video
+// leaves it as it was, the glow takes the whole cell of the feed, and photo posts are lit as well (each page once).
 // Nothing runs while the feed scrolls, while another screen / sheet covers it, in the background, or with the switch off.
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
@@ -33,41 +36,21 @@ static BOOL CLDAmbientOn(void) {
 static NSHashTable *gEngines;                  // TTVideoEngine instances that started playing (weak)
 static const void *kGlowKey = &kGlowKey;       // on the host view: our glow
 
-// 2.1.9 (owner: «эмбиент не должен переливаться, один цвет под сцену на видео, только плавные густые переходы»): the bars
-// take ONE deep colour of the scene (no picture of the frame any more, which shimmered with every sample). Small changes
-// in the frame leave it alone; a new colour that holds for about a second is a new scene, and the bars flow into it
-// slowly. A new video starts from its own colour.
+// The reference's look: a 20 × 20 picture of the frame, softened, stretched over the whole page round the video, a new one
+// fading over the last in 0.9 s, under a dimming (0x6E of black) that keeps the video the brightest thing on the screen.
 @interface CLDAmbientGlow : UIView
-@property (nonatomic, strong) UIView *fill;
-@property (nonatomic, strong) CALayer *pic, *dim;   // 2.1.92: the reference's look — the frame, blurred, under a dimming
-@property (nonatomic, strong) CAGradientLayer *vignette;
-@property (nonatomic, strong) CAShapeLayer *hole;
-@property (nonatomic, strong) UIColor *current, *candidate;
-@property (nonatomic) int candidateHits;
 @property (nonatomic, weak) id engine;
 @end
-@implementation CLDAmbientGlow
+@implementation CLDAmbientGlow {
+    CALayer *_pic, *_dim;
+    CAShapeLayer *_hole;
+}
 - (instancetype)initWithFrame:(CGRect)f {
     if ((self = [super initWithFrame:f])) {
         self.userInteractionEnabled = NO;
+        self.accessibilityElementsHidden = YES;
         self.backgroundColor = UIColor.blackColor;
         self.clipsToBounds = YES;
-        _fill = [[UIView alloc] initWithFrame:self.bounds];
-        _fill.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        _fill.backgroundColor = UIColor.blackColor;
-        _fill.alpha = 0;
-        [self addSubview:_fill];
-        // Calm in the middle of each bar, dark towards the screen's edges, as on YouTube.
-        _vignette = [CAGradientLayer layer];
-        _vignette.type = kCAGradientLayerRadial;
-        _vignette.startPoint = CGPointMake(0.5, 0.5);
-        _vignette.endPoint = CGPointMake(1.15, 1.15);
-        _vignette.colors = @[ (id)[UIColor colorWithWhite:0 alpha:0.12].CGColor, (id)[UIColor colorWithWhite:0 alpha:0.62].CGColor ];
-        [self.layer addSublayer:_vignette];
-        // 2.1.92 (owner: «с эталона эмбиент режим полностью скопируй»): the reference stretches a 20×20 picture of the frame,
-        // softened, over the whole page round the video, a new one fading over the last, and dims it (0x6E black) so the
-        // video stays the brightest thing on screen. No one colour per scene, no vignette.
-        _vignette.hidden = YES;
         _pic = [CALayer layer];
         _pic.contentsGravity = kCAGravityResize;
         _pic.magnificationFilter = kCAFilterLinear;
@@ -75,9 +58,6 @@ static const void *kGlowKey = &kGlowKey;       // on the host view: our glow
         _dim = [CALayer layer];
         _dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0x6E / 255.0].CGColor;
         [self.layer addSublayer:_dim];
-        _hole = [CAShapeLayer layer];
-        _hole.fillRule = kCAFillRuleEvenOdd;
-        self.layer.mask = _hole;
     }
     return self;
 }
@@ -85,14 +65,17 @@ static const void *kGlowKey = &kGlowKey;       // on the host view: our glow
     [super layoutSubviews];
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    _vignette.frame = self.bounds;
-    _pic.frame = self.bounds;
-    _dim.frame = self.bounds;
-    _hole.frame = self.bounds;
+    _pic.frame = _dim.frame = _hole.frame = self.bounds;
     [CATransaction commit];
 }
 // The picture's rect (own coordinates): the glow is everything around it.
 - (void)setBand:(CGRect)band {
+    if (!_hole) {
+        _hole = [CAShapeLayer layer];
+        _hole.fillRule = kCAFillRuleEvenOdd;
+        _hole.frame = self.bounds;
+        self.layer.mask = _hole;
+    }
     UIBezierPath *p = [UIBezierPath bezierPathWithRect:self.bounds];
     [p appendPath:[UIBezierPath bezierPathWithRect:CGRectInset(band, 0.5, 0.5)]];
     [CATransaction begin];
@@ -100,27 +83,11 @@ static const void *kGlowKey = &kGlowKey;       // on the host view: our glow
     _hole.path = p.CGPath;
     [CATransaction commit];
 }
-static CGFloat CLDColorDistance(UIColor *a, UIColor *b) {
-    CGFloat r1 = 0, g1 = 0, b1 = 0, r2 = 0, g2 = 0, b2 = 0;
-    [a getRed:&r1 green:&g1 blue:&b1 alpha:NULL];
-    [b getRed:&r2 green:&g2 blue:&b2 alpha:NULL];
-    // Weighted like the eye (green counts most), 0…~1.
-    return sqrt(0.30 * (r1 - r2) * (r1 - r2) + 0.59 * (g1 - g2) * (g1 - g2) + 0.11 * (b1 - b2) * (b1 - b2));
-}
-- (void)flowTo:(UIColor *)c duration:(NSTimeInterval)d {
-    self.current = c;
-    self.candidate = nil;
-    self.candidateHits = 0;
-    [UIView animateWithDuration:d delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState |
-                                                   UIViewAnimationOptionCurveEaseInOut
-                     animations:^{ self.fill.backgroundColor = c; self.fill.alpha = 1; } completion:nil];
-}
-// 2.1.92: the frame's picture as the reference makes it — 20×20, three passes of a 5-wide box blur each way.
-static CGImageRef CLDSoftened(UIImage *img) CF_RETURNS_RETAINED {
-    CGImageRef cg = img.CGImage;
+// Three passes of a box 5 wide, across and down.
+static CGImageRef CLDSoftened(CGImageRef cg) CF_RETURNS_RETAINED {
     if (!cg) return NULL;
     enum { N = 20 };
-    static uint8_t a[N * N * 4], b[N * N * 4];
+    uint8_t a[N * N * 4], b[N * N * 4];
     memset(a, 0, sizeof a);
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx = CGBitmapContextCreate(a, N, N, 8, N * 4, cs, kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
@@ -136,8 +103,8 @@ static CGImageRef CLDSoftened(UIImage *img) CF_RETURNS_RETAINED {
             for (int d = -2; d <= 2; d++) {
                 int xx = across ? x + d : x, yy = across ? y : y + d;
                 if (xx < 0 || yy < 0 || xx >= N || yy >= N) continue;
-                const uint8_t *p = from + (yy * N + xx) * 4;
-                r += p[0]; g += p[1]; bl += p[2]; n++;
+                const uint8_t *q = from + (yy * N + xx) * 4;
+                r += q[0]; g += q[1]; bl += q[2]; n++;
             }
             uint8_t *o = to + (y * N + x) * 4;
             o[0] = r / n; o[1] = g / n; o[2] = bl / n; o[3] = 255;
@@ -149,14 +116,14 @@ static CGImageRef CLDSoftened(UIImage *img) CF_RETURNS_RETAINED {
     if (ctx) CGContextRelease(ctx);
     return out;
 }
-// A new picture of the frame (every 0.35 s): it fades over the last one in 0.9 s; a new video's first one comes in at once.
-- (void)offerPicture:(UIImage *)img engine:(id)e {
-    CGImageRef soft = CLDSoftened(img);
+// The first picture comes up out of the black, a new video's stands at once, the next ones flow over the last.
+- (void)takeSoft:(CGImageRef)soft engine:(id)e {
     if (!soft) return;
-    BOOL fresh = e != self.engine || !_pic.contents;
+    BOOL first = !_pic.contents, fresh = first || e != self.engine;
     self.engine = e;
+    CATransition *fade = nil;
     if (!fresh) {
-        CATransition *fade = [CATransition animation];
+        fade = [CATransition animation];
         fade.type = kCATransitionFade;
         fade.duration = 0.9;
         [_pic addAnimation:fade forKey:@"cld.fade"];
@@ -165,53 +132,21 @@ static CGImageRef CLDSoftened(UIImage *img) CF_RETURNS_RETAINED {
     [CATransaction setDisableActions:YES];
     _pic.contents = (__bridge id)soft;
     [CATransaction commit];
-    CGImageRelease(soft);
-}
-// One sample of the scene's colour (every 0.5 s).
-- (void)offer:(UIColor *)c engine:(id)e {
-    if (!c) return;
-    if (!self.current || e != self.engine) {   // the first colour of a video: straight in, softly
-        self.engine = e;
-        [self flowTo:c duration:self.current ? 0.9 : 0.7];
-        return;
+    if (first) {
+        CABasicAnimation *up = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        up.fromValue = @0;
+        up.toValue = @1;
+        up.duration = 0.35;
+        up.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        [_pic addAnimation:up forKey:@"cld.up"];
     }
-    if (CLDColorDistance(c, self.current) < 0.10) { self.candidate = nil; self.candidateHits = 0; return; }   // the same scene
-    if (self.candidate && CLDColorDistance(c, self.candidate) < 0.08) self.candidateHits++;
-    else { self.candidate = c; self.candidateHits = 1; }
-    if (self.candidateHits >= 2) [self flowTo:self.candidate duration:1.6];   // held ~1 s: a new scene
 }
 @end
 
-// The scene's one colour from the small frame: an average that favours coloured parts over grey and black ones, then
-// deepened (richer, never bright) so the bars stay calm around the picture.
-__attribute__((unused)) static UIColor *CLDSceneColor(UIImage *img) {
-    CGImageRef cg = img.CGImage;
-    if (!cg) return nil;
-    const size_t W = 16, H = 16;
-    uint8_t px[W * H * 4];
-    memset(px, 0, sizeof px);
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGContextRef ctx = CGBitmapContextCreate(px, W, H, 8, W * 4, cs, kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
-    CGColorSpaceRelease(cs);
-    if (!ctx) return nil;
-    CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
-    CGContextDrawImage(ctx, CGRectMake(0, 0, W, H), cg);
-    CGContextRelease(ctx);
-    double r = 0, g = 0, b = 0, wsum = 0;
-    for (size_t i = 0; i < W * H; i++) {
-        double pr = px[i * 4] / 255.0, pg = px[i * 4 + 1] / 255.0, pb = px[i * 4 + 2] / 255.0;
-        double mx = MAX(pr, MAX(pg, pb)), mn = MIN(pr, MIN(pg, pb));
-        double sat = mx > 0.001 ? (mx - mn) / mx : 0;
-        double w = 0.2 + 1.6 * sat * (mx > 0.08 ? 1 : 0.2);
-        r += pr * w; g += pg * w; b += pb * w; wsum += w;
-    }
-    if (wsum <= 0) return nil;
-    UIColor *avg = [UIColor colorWithRed:r / wsum green:g / wsum blue:b / wsum alpha:1];
-    CGFloat h = 0, sa = 0, br = 0;
-    if (![avg getHue:&h saturation:&sa brightness:&br alpha:NULL]) return avg;
-    sa = MIN(1.0, sa * 1.25 + 0.06);
-    br = MAX(0.10, MIN(0.58, br * 0.9 + 0.04));
-    return [UIColor colorWithHue:h saturation:sa brightness:br alpha:1];
+// Bars on two sides, much alike: the picture lies in the middle (the reference's own rule).
+static BOOL CLDBarred(CGFloat a, CGFloat b, CGFloat whole) {
+    CGFloat least = MIN(a, b), most = MAX(a, b);
+    return least > whole * 0.03 && least >= most * 0.5;
 }
 
 // A number a method returns, whatever its C type (TikTok's engine answers ints, longs or doubles depending on the build).
@@ -271,7 +206,6 @@ static UIViewController *CLDTopVCOf(UIWindow *w) {
     return top;
 }
 
-static const void *kHostRectKey = &kHostRectKey;   // on the host: where it was at the last look
 static CFTimeInterval gWhyAt;
 static void CLDAmbientWhy(NSString *why) {   // once a minute: why a playing video got no glow (for the developer report)
     CFTimeInterval now = CACurrentMediaTime();
@@ -280,29 +214,24 @@ static void CLDAmbientWhy(NSString *why) {   // once a minute: why a playing vid
     CLDLog(@"ambient: no glow (%@)", why);
 }
 
-// The video view resting full-screen and visible (no sheet / page over it), playing.
-static id CLDRestingEngine(UIView **viewOut, UIView **hostOut) {
+// The video on the screen: the playing one, else a paused one. `covered`: there is one, under a sheet or a page.
+static id CLDRestingEngine(UIView **viewOut, UIView **hostOut, BOOL *paused, BOOL *covered) {
     NSString *why = nil;
-    for (id e in gEngines.allObjects) {
+    for (int pass = 0; pass < 2; pass++) for (id e in gEngines.allObjects) {
+        // 1 = playing, 2 = paused
+        if (CLDNumberFrom(e, NSSelectorFromString(@"playbackState")) != pass + 1) continue;
         UIView *pv = CLDSafeKV(e, @"playerView");
         if (![pv isKindOfClass:UIView.class] || !pv.window || pv.hidden || !pv.window.isKeyWindow) continue;
-        if (CLDNumberFrom(e, NSSelectorFromString(@"playbackState")) != 1) continue;   // 1 = playing
         UIView *host = CLDAmbientHost(pv);
-        if (!host) { why = @"no full-screen block around the video"; continue; }
+        if (!host) { if (!pass) why = @"no full-screen block around the video"; continue; }
         // on the screen shown on top (a sheet or a page presented over it hides it)
         UIViewController *top = CLDTopVCOf(host.window);
-        if (top.view && ![host isDescendantOfView:top.view]) { why = [@"covered by " stringByAppendingString:NSStringFromClass(top.class)]; continue; }
-        // 2.1.45 (owner: «когда ставишь видео на ×2, эмбиент пропадает»): the probe in the middle of the picture hit the
-        // speed's own label there and the video was taken for covered. A screen shown on top is the only cover now.
-        // (owner's video 1: black boxes flew about while a video opened from search zoomed in and out): a video whose block
-        // is moving (TikTok's zoom from a grid, a swipe back) gets no glow; only a block resting where it was 0.5 s ago.
-        // 2.1.126 (owner 10.12: «эмбиент переделай, возьми его принцип работы и отображения полностью с эталона»; his log still
-        // «no glow (the video is moving)»): the reference never waits for the page to rest — its glow is the cell's own
-        // background and moves with it. Ours lies inside the player's block too, so the block's drift and its pages' slides
-        // no longer stop it; only an animation between the player and its block (the comments closing) does, in the tick.
-        (void)kHostRectKey;
+        if (top.view && ![host isDescendantOfView:top.view]) { *covered = YES; continue; }
+        // 2.1.45: a probe in the middle of the picture hit the «×2» label; a screen shown on top is the only cover.
+        // 2.1.126: the glow moves with its cell, so a page on the move does not stop it.
         *viewOut = pv;
         *hostOut = host;
+        *paused = pass == 1;
         return e;
     }
     if (why) CLDAmbientWhy(why);
@@ -462,9 +391,9 @@ static BOOL CLDCommentsOpen(UIWindow *w) {
     if (!panelB) panelB = NSClassFromString(@"TTKCommentPanelViewController");
     UIViewController *top = CLDTopVCOf(w);
     for (UIViewController *vc = top; vc; vc = vc.presentingViewController)
-        if ([NSStringFromClass(vc.class) containsString:@"CommentPanel"]) return YES;
+        if (CLDClassHas(vc.class, @"CommentPanel")) return YES;
     for (UIViewController *c in top.childViewControllers)
-        if ([NSStringFromClass(c.class) containsString:@"CommentPanel"] && c.view.window && !c.view.hidden) return YES;
+        if (CLDClassHas(c.class, @"CommentPanel") && c.view.window && !c.view.hidden) return YES;
     return NO;
 }
 // 2.1.61 (owner: «не пофикшен эмбиент после комментариев, то что он на пол видео»): TikTok shrinks the player with a
@@ -513,10 +442,28 @@ static BOOL CLDPlayerAnimating(UIView *pv, UIView *host) {
     return NO;
 }
 static BOOL gSampling;
+BOOL CLDM3FlatBar(void);   // CLDM3Hook.x
+// The whole cell of the feed (the reference's cellOf), when nothing between cuts it off. Under the flat bar there is nothing
+// to see: the block alone.
+static CGRect CLDGlowArea(UIView *host) {
+    CGRect hb = host.bounds;
+    if (CLDM3FlatBar()) return hb;
+    UIView *v = host;
+    while (v && ![v isKindOfClass:UITableViewCell.class] && ![v isKindOfClass:UICollectionViewCell.class]) {
+        if (v.clipsToBounds) return hb;
+        v = v.superview;
+    }
+    return v ? CGRectUnion(hb, [v convertRect:v.bounds toView:host]) : hb;
+}
 static void CLDAmbientTick(void) {
     BOOL active = CLDAmbientOn() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     UIView *pv = nil, *host = nil;
-    id e = active ? CLDRestingEngine(&pv, &host) : nil;
+    BOOL paused = NO, covered = NO;
+    id e = active ? CLDRestingEngine(&pv, &host, &paused, &covered) : nil;
+    if (!e && covered) {   // a sheet over the video: the glow stays as it is; the comments make the player small, so not then
+        for (UIView *h in gHosts.allObjects) if (!h.window || CLDCommentsOpen(h.window)) CLDAmbientOff(h);
+        return;
+    }
     for (UIView *h in gHosts.allObjects) if (h != host) CLDAmbientOff(h);
     if (!e || CLDInMotion(host) || gSampling) return;
     if (CLDCommentsOpen(host.window) || CLDPlayerAnimating(pv, host)) { CLDAmbientOff(host); return; }
@@ -528,21 +475,15 @@ static void CLDAmbientTick(void) {
     if (!zoomed) {
         CGRect pf = [pv convertRect:pv.bounds toView:host], hb0 = host.bounds;
         CGRect df = [pv convertRect:CLDDrawingRect(pv) toView:host];
-        // 2.1.109 (owner: «эмбиент не работает»; his log: «no glow (player not in its place)» every minute): under the
-        // full-screen feed a landscape video's player is the part above the capsule while the view that draws it keeps the
-        // page's height, and a filled video draws wider than the player — neither passed. A drawing as wide as the player
-        // and up to the page's height is in place; a wider one is a filled video (no bars), left without a word.
-        if (df.size.width > pf.size.width + 4) { CLDAmbientOff(host); return; }
-        // 2.1.117 (owner 09.12: «эмбиент не ворк», still «player not in its place»): with the bar's backing gone the page and
-        // the player are laid out by TikTok's full-screen feed, and the player could start lower than 60 pt or be shorter
-        // than the page by more than the bar. In place now: as wide as the page, nothing on the way shrunk (the comments'
-        // transform), at least 60 % of the page tall, wholly on it; the drawing as wide as the player and no taller than the page.
+        // a drawing wider than the player is a filled video (no bars), left without a word
+        if (df.size.width > hb0.size.width + 4) { CLDAmbientOff(host); return; }
+        // In place: nothing on the way shrunk (the comments' transform), the drawing wholly on the page and in the middle of
+        // its width. 24.12: how tall it is does not matter; TikTok draws many videos in a view no bigger than the picture,
+        // and those were all refused here.
         BOOL shrunk = NO;
         for (UIView *v = pv; v && v != host && !shrunk; v = v.superview) if (v.transform.a < 0.98 || v.transform.d < 0.98) shrunk = YES;
-        BOOL inPlace = !shrunk && fabs(pf.size.width - hb0.size.width) <= 4 && fabs(CGRectGetMinX(pf)) <= 4
-                    && pf.size.height >= hb0.size.height * 0.6 && CGRectGetMinY(pf) >= -4 && CGRectGetMaxY(pf) <= hb0.size.height + 4
-                    && fabs(df.size.width - pf.size.width) <= 4
-                    && df.size.height >= pf.size.height * 0.6 && df.size.height <= hb0.size.height + 4;
+        BOOL inPlace = !shrunk && fabs(CGRectGetMidX(df) - CGRectGetMidX(hb0)) <= 4 && df.size.height > 40
+                    && CGRectGetMinY(df) >= -4 && CGRectGetMaxY(df) <= MAX(hb0.size.height, CGRectGetMaxY(pf)) + 4;
         if (!inPlace) {
             CLDAmbientOff(host);
             CLDAmbientWhy([NSString stringWithFormat:@"player not in its place: player %@ drawing %@ page %@%@", NSStringFromCGRect(pf),
@@ -552,8 +493,6 @@ static void CLDAmbientTick(void) {
     }
     // 2.1.8: a FILLED video (-[TTVideoEngine scaleMode] 2, cropped by TikTok) has no bars and gets no glow — except while it
     // is zoomed by hand, when the glow stays round what is shown
-    double mode = CLDNumberFrom(e, NSSelectorFromString(@"scaleMode"));
-    if ((mode >= 2 || CLDDrawnFilled(pv)) && !zoomed) { CLDAmbientOff(host); return; }
     SEL cp = NSSelectorFromString(@"copyPixelBuffer");
     CVPixelBufferRef pbuf = [e respondsToSelector:cp] ? ((CVPixelBufferRef (*)(id, SEL))objc_msgSend)(e, cp) : NULL;
     CGSize vs = pbuf ? CGSizeMake(CVPixelBufferGetWidth(pbuf), CVPixelBufferGetHeight(pbuf)) : CGSizeZero;
@@ -563,11 +502,19 @@ static void CLDAmbientTick(void) {
     }
     if (vs.width < 8 || vs.height < 8) { if (pbuf) CVPixelBufferRelease(pbuf); CLDAmbientOff(host); return; }
     CGRect pbnd = CLDDrawingRect(pv);
+    // a view cut to the picture's own shape shows all of it, whatever mode the engine names
+    BOOL exact = pbnd.size.height > 1 && fabs(pbnd.size.width / pbnd.size.height - vs.width / vs.height) < 0.02 * vs.width / vs.height;
+    if (!zoomed && !exact && (CLDNumberFrom(e, NSSelectorFromString(@"scaleMode")) >= 2 || CLDDrawnFilled(pv))) {
+        if (pbuf) CVPixelBufferRelease(pbuf);
+        CLDAmbientOff(host);
+        return;
+    }
+    if (paused && objc_getAssociatedObject(host, kGlowKey)) { if (pbuf) CVPixelBufferRelease(pbuf); return; }   // the same frame
     CGFloat k = MIN(pbnd.size.width / vs.width, pbnd.size.height / vs.height);
     CGRect fit = CGRectMake(pbnd.origin.x + (pbnd.size.width - vs.width * k) / 2, pbnd.origin.y + (pbnd.size.height - vs.height * k) / 2, vs.width * k, vs.height * k);
     __weak UIView *wpv = pv, *whost = host;
     __weak id we = e;
-    void (^apply)(UIImage *) = ^(UIImage *img) {
+    void (^apply)(UIImage *, id) = ^(UIImage *img, id softened) {
         UIView *pv2 = wpv, *host2 = whost;
         id e2 = we;
         if (!pv2 || !host2 || !e2 || !pv2.window) return;
@@ -577,24 +524,23 @@ static void CLDAmbientTick(void) {
         CLDPictureRows(img, &top, &bottom);
         CGRect pic = CGRectMake(fit.origin.x, fit.origin.y + fit.size.height * top, fit.size.width, fit.size.height * (bottom - top));
         CGRect band = [pv2 convertRect:pic toView:host2];
-        CGRect hb = host2.bounds;
-        // 2.1.54 (owner: «всё так же чуток рамку по бокам видео эмбиент создаёт», «эмбиент вообще на масштаб видео не должен
-        // влиять»): the band measured from the engine's size could come out a little narrower than the picture TikTok
-        // draws, and the glow then covered its sides (as if the video were cropped or zoomed). The glow fills only the
-        // bars above and below: the band always spans the whole width.
-        band.origin.x = CGRectGetMinX(hb);
-        band.size.width = hb.size.width;
-        BOOL bars = band.size.height < hb.size.height - 48;
+        CGRect hb = host2.bounds, area = CLDGlowArea(host2);
+        // Bars at the sides count only when they are real ones. 2.1.54: a picture measured a little narrower than it is drawn
+        // must not have its sides covered, so any other band spans the whole width.
+        BOOL sides = CLDBarred(CGRectGetMinX(band) - CGRectGetMinX(hb), CGRectGetMaxX(hb) - CGRectGetMaxX(band), hb.size.width);
+        if (!sides) { band.origin.x = CGRectGetMinX(hb); band.size.width = hb.size.width; }
+        CGFloat above = CGRectGetMinY(band) - CGRectGetMinY(area), below = CGRectGetMaxY(area) - CGRectGetMaxY(band);
+        BOOL bars = sides || CLDBarred(above, below, area.size.height) || MAX(above, below) > 48;
         if (!bars) { CLDAmbientOff(host2); return; }
         // 2.1.52 (owner: «иногда все видео в эмбиент-режиме на секунду падает и только квадратик остаётся»): while the player
         // is between sizes (a page coming, a rotation) the picture's band came out tiny, and the black glow covered all but
         // that square. A band that is not a believable picture (too small, or off the screen's middle) shows no glow.
-        BOOL believable = band.size.height >= hb.size.height * 0.18
+        BOOL believable = band.size.height >= hb.size.height * 0.15
                        && CGRectContainsPoint(CGRectInset(band, -hb.size.width * 0.1, -hb.size.height * 0.1), CGPointMake(CGRectGetMidX(hb), CGRectGetMidY(hb)));
         if (!believable) { CLDAmbientOff(host2); CLDAmbientWhy(@"picture band not believable"); return; }
         CLDAmbientGlow *g = objc_getAssociatedObject(host2, kGlowKey);
         if (!g) {
-            g = [[CLDAmbientGlow alloc] initWithFrame:hb];
+            g = [[CLDAmbientGlow alloc] initWithFrame:area];
             objc_setAssociatedObject(host2, kGlowKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (!gHosts) gHosts = [NSHashTable weakObjectsHashTable];
             [gHosts addObject:host2];
@@ -604,19 +550,22 @@ static void CLDAmbientTick(void) {
         while (branch.superview && branch.superview != host2) branch = branch.superview;
         if (g.superview != host2) [host2 insertSubview:g aboveSubview:branch];
         else if ([host2.subviews indexOfObject:g] != [host2.subviews indexOfObject:branch] + 1) [host2 insertSubview:g aboveSubview:branch];
-        if (!CGRectEqualToRect(g.frame, hb)) g.frame = hb;
-        [g setBand:band];
-        [g offerPicture:img engine:e2];
+        if (!CGRectEqualToRect(g.frame, area)) g.frame = area;
+        [g setBand:CGRectOffset(band, -area.origin.x, -area.origin.y)];
+        CGImageRef soft = softened ? CGImageRetain((__bridge CGImageRef)softened) : CLDSoftened(img.CGImage);
+        [g takeSoft:soft engine:e2];
+        CGImageRelease(soft);
         static int n;
-        if (n++ < 3) CLDLog(@"ambient: glow around %@ in %@ (picture rows %.2f–%.2f)", NSStringFromCGRect(band), NSStringFromCGRect(hb), top, bottom);
+        if (n++ < 3) CLDLog(@"ambient: glow around %@ in %@ (picture rows %.2f–%.2f)", NSStringFromCGRect(band), NSStringFromCGRect(area), top, bottom);
     };
-    if (!pbuf) { apply(nil); return; }
+    if (!pbuf) { apply(nil, nil); return; }
     gSampling = YES;
     dispatch_async(CLDAmbientQueue(), ^{
         UIImage *img = nil;
-        @autoreleasepool { img = CLDFrameFromBuffer(pbuf); }
+        id soft = nil;
+        @autoreleasepool { img = CLDFrameFromBuffer(pbuf); soft = CFBridgingRelease(CLDSoftened(img.CGImage)); }
         CVPixelBufferRelease(pbuf);
-        dispatch_async(dispatch_get_main_queue(), ^{ gSampling = NO; apply(img); });
+        dispatch_async(dispatch_get_main_queue(), ^{ gSampling = NO; apply(img, soft); });
     });
 }
 
@@ -642,7 +591,74 @@ BOOL CLDVideoFilled(id engine, UIView *pv) { return CLDNumberFrom(engine, NSSele
     %orig;
     if (!gEngines) gEngines = [NSHashTable weakObjectsHashTable];
     [gEngines addObject:self];
+    // the glow comes with the video, not up to 0.35 s after it
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        @try { CLDAmbientTick(); } @catch (__unused NSException *ex) {}
+    });
 }
+%end
+
+// Photo posts: a page is a cell with its picture fitted in it. The glow lies behind the picture and is made once a picture.
+@interface AWEPlayPhotoAlbumViewCell : UICollectionViewCell
+- (UIImageView *)imageView;
+- (BOOL)isInHalfPanel;
+@end
+static NSHashTable<UICollectionViewCell *> *gPhotoCells;
+static void CLDPhotoGlow(AWEPlayPhotoAlbumViewCell *cell) {
+    CLDAmbientGlow *g = objc_getAssociatedObject(cell, kGlowKey);
+    UIImageView *iv = [cell respondsToSelector:@selector(imageView)] ? [cell imageView] : nil;
+    UIView *page = cell.contentView, *branch = [iv isKindOfClass:UIImageView.class] ? iv : nil;
+    while (branch && branch.superview && branch.superview != page) branch = branch.superview;
+    CGRect b = page.bounds, r = branch.superview ? [iv convertRect:iv.bounds toView:page] : CGRectZero;
+    UIImage *img = iv.image;
+    BOOL want = CLDAmbientOn() && img.CGImage && branch.superview && !iv.hidden && b.size.height > 300 && r.size.height > 40;
+    if (want && [cell respondsToSelector:@selector(isInHalfPanel)] && [cell isInHalfPanel]) want = NO;   // the comments are open
+    if (want) {
+        // the picture itself may be fitted inside a bigger view
+        CGFloat k = MIN(r.size.width / img.size.width, r.size.height / img.size.height);
+        if (iv.contentMode == UIViewContentModeScaleAspectFit) r = CGRectInset(r, (r.size.width - img.size.width * k) / 2, (r.size.height - img.size.height * k) / 2);
+        want = CLDBarred(CGRectGetMinY(r), b.size.height - CGRectGetMaxY(r), b.size.height) || CLDBarred(CGRectGetMinX(r), b.size.width - CGRectGetMaxX(r), b.size.width)
+            || b.size.height - r.size.height > 48;
+    }
+    if (!want) {
+        if (g) { [g removeFromSuperview]; objc_setAssociatedObject(cell, kGlowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        return;
+    }
+    if (!g) {
+        g = [[CLDAmbientGlow alloc] initWithFrame:b];
+        objc_setAssociatedObject(cell, kGlowKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!CGRectEqualToRect(g.frame, b)) g.frame = b;
+    if (g.superview != page || [page.subviews indexOfObject:g] + 1 != [page.subviews indexOfObject:branch]) [page insertSubview:g belowSubview:branch];
+    static const void *kOfKey = &kOfKey;   // on the glow: the picture it was made of
+    if (objc_getAssociatedObject(g, kOfKey) == img) return;
+    objc_setAssociatedObject(g, kOfKey, img, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak CLDAmbientGlow *wg = g;
+    dispatch_async(CLDAmbientQueue(), ^{
+        id soft = nil;
+        @autoreleasepool { soft = CFBridgingRelease(CLDSoftened(img.CGImage)); }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CLDAmbientGlow *g2 = wg;
+            if (soft && objc_getAssociatedObject(g2, kOfKey) == img) [g2 takeSoft:(__bridge CGImageRef)soft engine:img];
+        });
+    });
+}
+%group PhotoGlow
+%hook AWEPlayPhotoAlbumViewCell
+- (void)layoutSubviews {
+    %orig;
+    if (!gPhotoCells) gPhotoCells = [NSHashTable weakObjectsHashTable];
+    [gPhotoCells addObject:(UICollectionViewCell *)self];
+    @try { CLDPhotoGlow((AWEPlayPhotoAlbumViewCell *)self); } @catch (__unused NSException *e) {}
+}
+- (void)prepareForReuse {
+    %orig;
+    CLDAmbientGlow *g = objc_getAssociatedObject(self, kGlowKey);
+    if (!g) return;
+    [g removeFromSuperview];
+    objc_setAssociatedObject(self, kGlowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+%end
 %end
 
 BOOL CLDModDisabled(void);
@@ -650,6 +666,10 @@ BOOL CLDModDisabled(void);
     if (CLDModDisabled()) return;
     if (!objc_getClass("TTVideoEngine")) return;
     %init;
+    if (objc_getClass("AWEPlayPhotoAlbumViewCell")) %init(PhotoGlow);
+    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        for (AWEPlayPhotoAlbumViewCell *c in gPhotoCells.allObjects) if (c.window) @try { CLDPhotoGlow(c); } @catch (__unused NSException *e) {}
+    }];
     // 2.1.92: the reference's pace, a look every 0.35 s
     NSTimer *tick = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:YES block:^(__unused NSTimer *t) {
         if (!gEngines.count && !gHosts.count) return;

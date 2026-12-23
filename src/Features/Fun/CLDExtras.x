@@ -293,6 +293,7 @@ static void CLDDeleteWith(id deleter, id aweme, NSString *aid, id up, void (^the
 }
 
 static void CLDRepostDeleteBatch(NSArray *awemes, NSUInteger i, NSMutableSet *done, void (^next)(void));
+static double gRepostPause;
 // TikTok without a list manager: the videos of the «Репосты» tab on the screen, a screenful after a screenful.
 static void CLDDeleteStep(UICollectionView *cv, NSMutableSet *done, int idle) {
     if (gCancel) { CLDRepostFinish(CLDL(@"Остановлено")); return; }
@@ -405,8 +406,21 @@ static void CLDRepostLoad(BOOL more, void (^done)(NSArray *awemes)) {
             NSString *aid = a ? CLDRepostAwemeID(a) : nil;
             if (a && aid.length && ![seen containsObject:aid]) { [seen addObject:aid]; [out addObject:a]; }
         };
+        // 24.12 (reports: 1675 and 5751 reposts, the screen stood 0.6–2.4 s on every page): a page after the first reads only what
+        // came with it, and the controllers are looked through only when the list itself gave nothing
+        static NSUInteger readTo;
         id src = CLDKV(mgr, @"dataSource");
-        if ([src isKindOfClass:NSArray.class]) for (id it in (NSArray *)src) add(it);
+        if ([src isKindOfClass:NSArray.class]) {
+            NSArray *items = src;
+            NSUInteger from = more && readTo <= items.count ? readTo : 0;
+            for (NSUInteger i = from; i < items.count; i++) add(items[i]);
+            readTo = items.count;
+            if (out.count || from) {
+                CLDLog(@"reposts: %@, %lu new (%lu in the list)", more ? @"next page" : @"first page", (unsigned long)out.count, (unsigned long)items.count);
+                done(out);
+                return;
+            }
+        } else readTo = 0;
         id dcs = CLDKV(mgr, @"dataControllers");
         if ([dcs isKindOfClass:NSSet.class] || [dcs isKindOfClass:NSArray.class]) for (id dc in dcs) add(dc);
         id map = CLDKV(mgr, @"dataControllerMap");
@@ -491,10 +505,9 @@ static void CLDRepostDeleteBatch(NSArray *awemes, NSUInteger i, NSMutableSet *do
             CLDRepostDeleteBatch(awemes, i + 1, done, next);
             return;
         }
-        // 2.1.132 (the designer's «Как удалять»): «Все сразу» keeps only a short breath between two (still one at a time, so a
-        // refusing server is still noticed)
-        double pause = [CLDSettings.shared boolForKey:@"reposts.allAtOnce"] ? 0.3 : 1.5;
-        CLDDeleteWith(deleter, a, aid, up, ^{ CLDRepostWait(pause, ^{ CLDRepostDeleteBatch(awemes, i + 1, done, next); }); });
+        // 2.1.132 (the designer's «Как удалять»): «Все сразу» starts with a short breath between two; 24.12: it grows as soon as
+        // the server is seen to skip some (CLDRepostTake)
+        CLDDeleteWith(deleter, a, aid, up, ^{ CLDRepostWait(gRepostPause, ^{ CLDRepostDeleteBatch(awemes, i + 1, done, next); }); });
     });
 }
 
@@ -523,16 +536,52 @@ static void CLDRepostCount(int page, int barren, void (^done)(BOOL failed)) {
         CLDRepostCount(page + 1, nowBarren, done);
     });
 }
+// 24.12 (Saved 337289: «Удалено репостов: 1246 / 1246», and three were gone; the report says every request came back with no
+// error, 0.6 s apiece): TikTok's server answers «fine» to requests that come too fast and does nothing. So after every twenty
+// the server is asked for your reposts of the same videos again. One that is back was not deleted: it leaves the count, the
+// pause grows, and it goes once more. Three parts in a row that stay whole end the run with the reason.
+static double gRepostPause = 1.5;
+static int gStuckParts = 0;
+static BOOL CLDMyRepostStands(NSString *aid) {
+    Class dcc = NSClassFromString(@"TTKUpvoteDataController");
+    SEL mk = NSSelectorFromString(@"dataControllerWithAwemeId:");
+    id dc = nil;
+    @try { dc = [dcc respondsToSelector:mk] ? ((id (*)(id, SEL, id))objc_msgSend)(dcc, mk, aid) : nil; } @catch (__unused NSException *e) {}
+    return CLDHasRepostID(CLDKV(dc, @"myUpvote")) || CLDHasRepostID(CLDUpvoteFromManager(aid));
+}
+static void CLDRepostTake(NSArray *part, int turn, void (^then)(void)) {
+    NSUInteger before = gRepostOK;
+    CLDRepostPreload(part, ^{ CLDRepostDeleteBatch(part, 0, [NSMutableSet set], ^{
+        NSUInteger took = gRepostOK - before;
+        if (!took || gCancel) { then(); return; }
+        NSMutableArray *gone = [NSMutableArray array];   // TikTok's own copy says «no repost of yours» now
+        for (id a in part) if (!CLDMyRepostStands(CLDRepostAwemeID(a))) [gone addObject:a];
+        CLDRepostWait(2, ^{ CLDRepostPreload(gone, ^{
+            NSMutableArray *back = [NSMutableArray array];
+            for (id a in gone) if (CLDMyRepostStands(CLDRepostAwemeID(a))) [back addObject:a];
+            if (!back.count) { gStuckParts = 0; then(); return; }
+            gRepostOK -= MIN(gRepostOK, back.count);
+            gRepostPause = MIN(8, MAX(1.5, gRepostPause) * 2);
+            CLDLog(@"reposts: %lu of %lu came back from the server, the pause is %.1f s now", (unsigned long)back.count, (unsigned long)part.count, gRepostPause);
+            CLDRepostUI();
+            if (turn < 2) { CLDRepostWait(gRepostPause * 2, ^{ CLDRepostTake(back, turn + 1, then); }); return; }
+            gRepostFail += back.count;
+            if (back.count * 2 >= part.count) gStuckParts++;
+            then();
+        }); });
+    }); });
+}
 // the counted list, twenty at a time: TikTok's batch preload of your reposts for them, then one take-back after another
-static void CLDRepostPart(NSUInteger from, NSMutableSet *done) {
+static void CLDRepostPart(NSUInteger from) {
     if (gCancel) { CLDRepostFinish(CLDL(@"Остановлено")); return; }
+    if (gStuckParts >= 3) { CLDRepostFinish(CLDL(@"TikTok перестал отвечать на запросы. Подождите немного и запустите ещё раз.")); return; }
     NSUInteger n = gRepostAll.count;
     if (from >= n) {
         CLDRepostFinish(gSkipped && !gRepostOK ? [NSString stringWithFormat:CLDL(@"TikTok не отдал номера репостов: %lu. Отправь баг-репорт сразу после этого — журнал уйдёт с ним."), (unsigned long)gSkipped] : nil);
         return;
     }
     NSArray *part = [gRepostAll subarrayWithRange:NSMakeRange(from, MIN((NSUInteger)20, n - from))];
-    CLDRepostPreload(part, ^{ CLDRepostDeleteBatch(part, 0, done, ^{ CLDRepostPart(from + part.count, done); }); });
+    CLDRepostTake(part, 0, ^{ CLDRepostPart(from + part.count); });
 }
 
 static void CLDShowRepostWindow(void) {
@@ -641,7 +690,9 @@ static void CLDStartRepostDeletion(void) {
     gRepostOK = gRepostFail = 0;
     gRefusedInRow = gSkipped = 0;
     CLDShowRepostWindow();
-    if (gRepostAll.count) { CLDRepostPart(0, [NSMutableSet set]); return; }
+    gStuckParts = 0;
+    gRepostPause = [CLDSettings.shared boolForKey:@"reposts.allAtOnce"] ? 0.6 : 1.5;
+    if (gRepostAll.count) { CLDRepostPart(0); return; }
     UIViewController *top = [CLDDownloader topViewController];
     UICollectionView *cv = CLDFindRepostList(top.view.window ?: top.view, 30);
     if (!cv) { CLDRepostFinish(CLDL(@"Не нашёл список репостов. Открой свой профиль, вкладку «Репосты», и запусти удаление оттуда.")); return; }

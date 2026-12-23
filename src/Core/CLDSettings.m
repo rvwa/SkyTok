@@ -109,7 +109,9 @@ static BOOL CLDHeavyInt(__unused NSString *k) { return NO; }
 - (CLDMode)mode     { return (CLDMode)[_db integerForKey:kMode]; }
 - (CLDAccent)accent {
     // Unset key → brand palette; an explicit Green (0) choice is kept.
-    return [_db objectForKey:kAccent] ? (CLDAccent)[_db integerForKey:kAccent] : CLDAccentCloud;
+    // 24.12: from the same memory as every other setting (this one is read for each tinted label; UserDefaults was asked twice)
+    id v = [self cachedObjectForKeyRaw:kAccent];
+    return [v respondsToSelector:@selector(integerValue)] ? (CLDAccent)[v integerValue] : CLDAccentCloud;
 }
 
 - (void)setMode:(CLDMode)mode {
@@ -194,7 +196,9 @@ static BOOL CLDAlwaysOn(NSString *key) {
     if (CLDRemoteOff(key)) return NO;
     if (CLDAlwaysOn(key)) return YES;
     NSString *ak = CLDAcctKey(key);
-    id v = ak != key ? ([_db objectForKey:ak] ?: [self cachedObjectForKey:key]) : [self cachedObjectForKey:key];
+    id v = ak != key ? ([self cachedObjectForKeyRaw:ak] ?: [self cachedObjectForKey:key]) : [self cachedObjectForKey:key];
+    // 24.12: the seek bar's wave belongs to Material 3 (on there, off elsewhere) until the switch is touched
+    if (!v && [key isEqualToString:@"feature.seekWave"]) return [self integerForKey:@"design.style"] == 0;
     return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
 }
 - (BOOL)boolForKey:(NSString *)key {
@@ -205,7 +209,7 @@ static BOOL CLDAlwaysOn(NSString *key) {
     if (CLDRemoteOff(key)) return 0;
     if (gPerf != 0 && [self perfMode] && CLDHeavyInt(key)) return 0;
     NSString *ak = CLDAcctKey(key);
-    id v = ak != key ? ([_db objectForKey:ak] ?: [self cachedObjectForKey:key]) : [self cachedObjectForKey:key];
+    id v = ak != key ? ([self cachedObjectForKeyRaw:ak] ?: [self cachedObjectForKey:key]) : [self cachedObjectForKey:key];
     return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
 }
 
@@ -248,7 +252,7 @@ static BOOL CLDAlwaysOn(NSString *key) {
     if (CLDRemoteOff(key)) return @NO;
     if (gPerf != 0 && [self perfMode] && (CLDHeavyBool(key) || CLDHeavyInt(key))) return @NO;
     NSString *ak = CLDAcctKey(key);
-    if (ak != key) return [_db objectForKey:ak] ?: [self cachedObjectForKey:key];
+    if (ak != key) return [self cachedObjectForKeyRaw:ak] ?: [self cachedObjectForKey:key];
     return [self cachedObjectForKey:key];
 }
 - (void)setObject:(id)value forKey:(NSString *)key {

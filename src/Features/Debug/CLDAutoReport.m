@@ -1095,6 +1095,22 @@ static NSString *CLDSystemStack(MXCallStackTree *tree) {
     }
     return out;
 }
+// 24.12 (Saved 337250, 337251: the card «SkyTok закрылся из-за ошибки» came with no crash): the system hands the app the
+// crashes of its extensions too. Half of the 2.4 reports were TikTok's notification service, a separate process the mod is
+// not in (its download handler throws in a re-signed app). Such a report has the extension's own binary in the stack.
+static NSString *CLDExtensionIn(NSString *stack) {
+    static NSArray<NSString *> *names;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableSet *all = [NSMutableSet setWithObjects:@"AwemeNotificationService", @"AwemeShareExtension", @"AwemeBroadcastExtension", @"AWEVideoWidget", @"WalletAuthExtension", nil];
+        for (NSString *dir in @[@"PlugIns", @"Extensions"])
+            for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:dir] error:nil])
+                if ([f hasSuffix:@".appex"]) [all addObject:f.stringByDeletingPathExtension];
+        names = all.allObjects;
+    });
+    for (NSString *n in names) if ([stack containsString:[n stringByAppendingString:@" +0x"]]) return n;
+    return nil;
+}
 @interface CLDSystemReports : NSObject <MXMetricManagerSubscriber>
 @end
 @implementation CLDSystemReports
@@ -1127,9 +1143,11 @@ static NSString *CLDSystemStack(MXCallStackTree *tree) {
         BOOL sameBuild = before && before->build == CLD_BUILD;
         BOOL queued = NO;
         for (MXCrashDiagnostic *c in crashes) {
+            NSString *stack = CLDSystemStack(c.callStackTree), *other = CLDExtensionIn(stack);
+            if (other) { CLDLog(@"reports: a crash of %@, a process of its own, is not TikTok's", other); continue; }
             if (n++ >= 2) break;
             NSString *t = [NSString stringWithFormat:@"system: signal %@, exception %@ code %@, %@ (TikTok %@, %@)\n%@", c.signal, c.exceptionType,
-                           c.exceptionCode, c.terminationReason ?: @"no reason given", c.applicationVersion, c.metaData.osVersion, CLDSystemStack(c.callStackTree)];
+                           c.exceptionCode, c.terminationReason ?: @"no reason given", c.applicationVersion, c.metaData.osVersion, stack];
             if (mine || !sameBuild || c.signal.intValue == SIGKILL) { CLDSendReport(@"crash", t); continue; }
             NSString *file = CLDCrashPath([NSString stringWithFormat:@"crash-%.0f-system%lu.txt", NSDate.date.timeIntervalSince1970, (unsigned long)n]);
             [NSFileManager.defaultManager createDirectoryAtPath:CLDCrashQueueDir() withIntermediateDirectories:YES attributes:nil error:nil];

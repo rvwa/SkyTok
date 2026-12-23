@@ -23,6 +23,7 @@
 - (void)setError:(NSString *)error;   // under the field
 @property (nonatomic, copy) void (^onClosed)(void);   // after it left, however it was closed
 - (void)show;
+- (void)focus;   // the field takes the keyboard (again)
 - (void)close;
 - (void)closeThen:(void (^)(void))after;
 @end

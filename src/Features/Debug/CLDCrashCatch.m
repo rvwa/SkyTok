@@ -387,6 +387,7 @@ typedef struct {
 } CLDExcPorts;
 static CLDExcPorts gOldExc;
 static mach_port_t gExcPort;
+static volatile int gEased;   // writes of TikTok's rebinder that were let through (told in the log)
 
 static const char *CLDExcName(exception_type_t e) {
     switch (e) {
@@ -427,6 +428,44 @@ static void CLDWriteExc(const CLDExcAsk *m) {
     CLDWriteThreads(fd, dead);
     close(fd);
 }
+// 24.12 (8 phones on 2.4, at the start): TikTok's symbol rebinder walks the loaded libraries on a background thread, asks
+// whether a pointer page may be written, and writes. When the loader finishes a library in between, that page has just become
+// read-only and the write ends the app (MusicallyCore 0x1f17d9a0). The page is opened the way TikTok itself opens one it finds
+// closed (a private copy, writable) and the same write runs again. Only this one store, known by its three instructions
+// («str x1, [x0]; mov w0, #1; ret») and its address register; everything else stays a crash.
+static BOOL CLDExcRebindStore(const CLDExcAsk *m) {
+#if defined(__arm64__)
+    static int eased;
+    if (m->exception != EXC_BAD_ACCESS || m->codes < 2 || m->code[0] != KERN_PROTECTION_FAILURE || eased >= 256) return NO;
+    arm_thread_state64_t st;
+    mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
+    if (thread_get_state(m->thread.name, ARM_THREAD_STATE64, (thread_state_t)&st, &c) != KERN_SUCCESS) return NO;
+    uint32_t in[3];
+    uintptr_t at = (uintptr_t)m->code[1], pc = (uintptr_t)arm_thread_state64_get_pc(st) & kStrip;
+    if (st.__x[0] != at || (at & 7) || !CLDReadMem(pc, in, sizeof in)) return NO;
+    if (in[0] != 0xf9000001 || in[1] != 0x52800020 || in[2] != 0xd65f03c0) return NO;
+    vm_address_t page = at & ~(uintptr_t)(vm_page_size - 1);
+    if (vm_protect(mach_task_self(), page, vm_page_size, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) return NO;
+    eased++;
+    gEased = eased;
+    return YES;
+#else
+    return NO;
+#endif
+}
+static void CLDExcReply(const CLDExcAsk *m, kern_return_t result) {
+    CLDExcAnswer a;
+    memset(&a, 0, sizeof a);
+    a.head.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(m->head.msgh_bits), 0);
+    a.head.msgh_size = sizeof a;
+    a.head.msgh_remote_port = m->head.msgh_remote_port;
+    a.head.msgh_id = m->head.msgh_id + 100;
+    a.ndr = m->ndr;
+    a.result = result;
+    mach_msg(&a.head, MACH_SEND_MSG, sizeof a, 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+    mach_port_deallocate(mach_task_self(), m->thread.name);
+    mach_port_deallocate(mach_task_self(), m->task.name);
+}
 static void *CLDExcServer(__unused void *x) {
     pthread_setname_np("skytok.crash");
     for (;;) {
@@ -435,6 +474,7 @@ static void *CLDExcServer(__unused void *x) {
         kern_return_t kr = mach_msg(&m.head, MACH_RCV_MSG, 0, sizeof m, gExcPort, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
         if (kr == MACH_RCV_INVALID_NAME || kr == MACH_RCV_PORT_DIED || kr == MACH_RCV_PORT_CHANGED) return NULL;
         if (kr != MACH_MSG_SUCCESS) continue;
+        if (CLDExcRebindStore(&m)) { CLDExcReply(&m, KERN_SUCCESS); continue; }
         if (!__atomic_exchange_n(&gIn, 1, __ATOMIC_SEQ_CST)) {
             CLDExcHandBack(YES);   // first of all: a fault in the lines below must not wait for this very thread
             gReturned = 0;
@@ -450,17 +490,7 @@ static void *CLDExcServer(__unused void *x) {
             for (size_t i = 0; i < CLD_NSIG; i++) signal(kSignals[i], SIG_DFL);
         }
         // «Not handled»: the kernel turns the exception into a signal, and what was there before us takes its turn.
-        CLDExcAnswer a;
-        memset(&a, 0, sizeof a);
-        a.head.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(m.head.msgh_bits), 0);
-        a.head.msgh_size = sizeof a;
-        a.head.msgh_remote_port = m.head.msgh_remote_port;
-        a.head.msgh_id = m.head.msgh_id + 100;
-        a.ndr = m.ndr;
-        a.result = KERN_FAILURE;
-        mach_msg(&a.head, MACH_SEND_MSG, sizeof a, 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
-        mach_port_deallocate(mach_task_self(), m.thread.name);
-        mach_port_deallocate(mach_task_self(), m.task.name);
+        CLDExcReply(&m, KERN_FAILURE);
     }
 }
 static BOOL CLDStartThread(void *(*body)(void *)) {
@@ -591,7 +621,9 @@ static int (*gKill)(pid_t, int), (*gRaise)(int);
 static void CLDWriteExit(const char *how, long code, const char *from) {
     static volatile int written;
     const CLDRun *r = CLDRunNow();
-    if (r->state == CLDRunBackground || r->end != CLDRunEndNone || gIn || !gDir[0] || written++) return;
+    if (r->state == CLDRunBackground || r->end != CLDRunEndNone || gIn || !gDir[0]) return;
+    if (code == 0 && r->state == CLDRunInactive && r->monoBeat - r->monoStart > 10) return;   // 24.12: exit(0) from the app switcher is a person closing it
+    if (written++) return;
     int fd = CLDOpenNew("exit");
     if (fd < 0) return;
     CLDPut(fd, gHead);
@@ -708,6 +740,8 @@ static void CLDTick(void) {
     int mb = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &c) == KERN_SUCCESS ? (int)(vm.phys_footprint >> 20) : 0;
     CLDRunBeat(silent, mb, (int)(os_proc_available_memory() >> 20), (int)NSProcessInfo.processInfo.thermalState);
     if (n++ % 5 == 0 && silent == 0) CLDImagesRead();   // the main thread answers, so the loader is free
+    static int toldEased;
+    if (gEased != toldEased) { toldEased = gEased; CLDLog(@"crash: %d write(s) of TikTok's rebinder met a page the loader had just closed, let through", toldEased); }
 
     // A signal the app lived through (its runtime handled it) is no crash: its file goes, our handlers come back. 8 s after the
     // handler returned, or 40 s after it was called and the app still runs (a handler that recovered without returning, a

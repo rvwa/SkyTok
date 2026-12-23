@@ -124,8 +124,6 @@ struct Product: Codable, Equatable, Identifiable {
     var license: String? = nil
     var bundle: String? = nil
     var buttons: [PageButton]? = nil
-    /// In «Непроверенные» (/store/unreviewed.json): nobody has reviewed it yet.
-    var unreviewed: Bool? = nil
 
     var localizedDescription: String {
         description[L10n.language.rawValue] ?? description["ru"] ?? description.values.first ?? ""

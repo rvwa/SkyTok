@@ -374,11 +374,9 @@ export async function storeReleaseFile(request, env, rid, write) {
   const uid = s?.user.uid || null;
   const badges = (await badgeDocs(env)).badges;
   const st = storeOf(env);
-  // reading needs no session for a release of an app waiting for review (anyone may install it from «Непроверенные»)
   const r = write ? await st.canUpload(uid, rid) : await st.downloadable(uid, rid, badges);
   return { ...r, uid, role: uid ? modRole(uid, badges) : null, store: st };
 }
-export async function storeUnreviewedFeed(env, app) { return storeOf(env).unreviewedFeed(app); }
 function summary(doc) {
   const dist = [0, 0, 0, 0, 0];
   let sum = 0, count = 0;

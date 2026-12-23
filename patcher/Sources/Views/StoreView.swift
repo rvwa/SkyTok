@@ -160,10 +160,8 @@ struct StoreView: View {
     @ObservedObject private var settings = StoreSettings.shared
 
     /// 1.4.23 (owner 19.12, as in the reference): «Sky» — our own and what the owner put there; «Все» — every reviewed
-    /// app, Sky first, then by reviews; «Непроверенные» — apps waiting for review, loaded page by page as the list scrolls.
-    enum Scope: String, Hashable { case sky, all, unreviewed }
-    @StateObject private var unreviewed = UnreviewedList()
-    @State private var deleting: Product?
+    /// app, Sky first, then by reviews. 1.4.30 (owner 24.12): what nobody has reviewed is not shown here at all.
+    enum Scope: String, Hashable { case sky, all }
 
     private var shown: [Product] {
         // the server's order first (store/config.json), the rest as the catalog lists them
@@ -181,7 +179,6 @@ struct StoreView: View {
                 if x.reviewScore != y.reviewScore { return x.reviewScore > y.reviewScore }
                 return a.offset < b.offset
             }.map(\.element)
-        case .unreviewed: list = unreviewed.items
         }
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         guard !q.isEmpty else { return list }
@@ -208,30 +205,16 @@ struct StoreView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     if let upd = model.patcherUpdate { PatcherUpdateBanner(release: upd) }
-                    SegmentedButtons(items: [.init(value: Scope.sky, title: "Sky"), .init(value: Scope.all, title: T("Все")),
-                                             .init(value: Scope.unreviewed, title: T("Непроверенные"))], selection: $scope)
-                    if scope == .unreviewed { UnreviewedWarning().transition(.opacity) }
-                    if scope == .unreviewed && unreviewed.items.isEmpty && unreviewed.loading {
-                        ProgressView(value: nil as Double?).progressViewStyle(.linear).tint(Palette.sky)
-                    }
+                    SegmentedButtons(items: [.init(value: Scope.sky, title: "Sky"), .init(value: Scope.all, title: T("Все"))], selection: $scope)
                     ForEach(shown) { p in
                         NavigationLink(tag: p.id, selection: $product) {
                             ProductView(product: p).navigationBarHidden(true)
                         } label: { ProductCard(product: p) }
                         .buttonStyle(.plain)
-                        .contextMenu {
-                            if scope == .unreviewed && unreviewed.moderator {
-                                Button(role: .destructive) { deleting = p } label: { Label(T("Удалить"), systemImage: "trash") }
-                            }
-                        }
-                        .onAppear { if scope == .unreviewed && p.id == shown.last?.id { Task { await unreviewed.more() } } }
                     }
-                    if shown.isEmpty && !(scope == .unreviewed && unreviewed.loading) {
-                        Text(unreviewed.failed.flatMap { scope == .unreviewed ? $0 : nil } ?? (query.isEmpty ? T("Пока ничего нет") : T("Ничего не нашлось.")))
+                    if shown.isEmpty {
+                        Text(query.isEmpty ? T("Пока ничего нет") : T("Ничего не нашлось."))
                             .font(Font2.rounded(15)).foregroundColor(Palette.muted).padding(.vertical, 40)
-                    }
-                    if scope == .unreviewed && !unreviewed.items.isEmpty && unreviewed.loading {
-                        ProgressView().tint(Palette.sky).padding(.vertical, 12)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -239,15 +222,7 @@ struct StoreView: View {
                 .padding(.bottom, 24)
             }
             .animation(Motion.spatial, value: scope)
-            .task(id: scope) { if scope == .unreviewed && unreviewed.items.isEmpty { await unreviewed.reload() } }
-            .confirmationDialog(T("Удалить «%@»?", deleting?.name ?? ""), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                                titleVisibility: .visible) {
-                Button(T("Удалить"), role: .destructive) {
-                    if let p = deleting { Task { await unreviewed.delete(p.id) } }
-                }
-            } message: { Text(T("Приложение, его выпуски и файлы удалятся с сервера.")) }
             .refreshable {
-                if scope == .unreviewed { await unreviewed.reload() }
                 await model.refresh()
                 await settings.refresh()
                 await account.loadProducts()
@@ -388,65 +363,5 @@ struct ProductCard: View {
         .background(RoundedRectangle(cornerRadius: Shape3.large, style: .continuous).fill(Palette.surface))
         .ripple(cornerRadius: Shape3.large)
         .contentShape(Rectangle())
-    }
-}
-
-/// The third tab: nobody has reviewed these apps yet.
-struct UnreviewedWarning: View {
-    var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: "exclamationmark.triangle").font(.system(size: 20, weight: .semibold)).foregroundColor(Palette.danger)
-            Text(T("Эти приложения ещё никто не проверял. В них может быть что угодно, вплоть до вирусов: ставьте только то, чему доверяете."))
-                .font(Font2.rounded(15)).foregroundColor(Palette.text).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(16)
-        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Palette.danger.opacity(0.18)))
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// «Непроверенные»: /store/unreviewed.json, 20 at a time; the next page when the last card shows.
-@MainActor final class UnreviewedList: ObservableObject {
-    @Published private(set) var items: [Product] = []
-    @Published private(set) var loading = false
-    @Published private(set) var failed: String?
-    @Published private(set) var moderator = false
-    private var next: Int? = 0
-
-    private struct Page: Decodable { let apps: [Product]; let next: Int? }
-
-    func reload() async {
-        next = 0
-        items = []
-        if AccountAPI.session != nil, let m = try? await StoreAPI.mine() { moderator = m.moderator != nil }
-        await more()
-    }
-
-    func more() async {
-        guard let from = next, !loading else { return }
-        loading = true
-        defer { loading = false }
-        do {
-            let (d, _) = try await AccountAPI.call("GET", "/store/unreviewed.json?offset=\(from)&limit=20")
-            let page = try AccountAPI.decode(Page.self, d)
-            let have = Set(items.map(\.id))
-            items += page.apps.filter { !have.contains($0.id) }
-            next = page.next
-            failed = nil
-        } catch {
-            failed = StoreAPI.message(error)
-        }
-    }
-
-    func delete(_ id: String) async {
-        do {
-            try await StoreAPI.delete(id)
-            Haptics.success()
-            withAnimation(Motion.spatial) { items.removeAll { $0.id == id } }
-        } catch {
-            failed = StoreAPI.message(error)
-            Haptics.error()
-        }
     }
 }

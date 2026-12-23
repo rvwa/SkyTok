@@ -38,6 +38,21 @@ BOOL CLDMenuCalm(void) {
     return CLDTheme.shared.design == CLDDesignMaterial && UIAccessibilityIsReduceMotionEnabled();
 }
 
+UISpringTimingParameters *CLDSpringTiming(CLDSpringKind spring, CGVector speed) {
+    static const CGFloat k[][2] = { { 0.6, 800 }, { 0.8, 380 }, { 0.8, 200 }, { 1, 3800 }, { 1, 1600 }, { 1, 800 } };
+    return [[UISpringTimingParameters alloc] initWithMass:1 stiffness:k[spring][1] damping:2 * k[spring][0] * sqrt(k[spring][1]) initialVelocity:speed];
+}
+UIViewPropertyAnimator *CLDSpringRun(CLDSpringKind spring, void (^set)(void), void (^done)(void)) {
+    if (UIAccessibilityIsReduceMotionEnabled()) { set(); if (done) done(); return nil; }
+    // the seconds are the spring's own: UIKit takes them from its mass, stiffness and damping
+    UIViewPropertyAnimator *r = [[UIViewPropertyAnimator alloc] initWithDuration:0 timingParameters:CLDSpringTiming(spring, CGVectorMake(0, 0))];
+    r.userInteractionEnabled = YES;
+    [r addAnimations:set];
+    if (done) [r addCompletion:^(__unused UIViewAnimatingPosition p) { done(); }];
+    [r startAnimation];
+    return r;
+}
+
 @interface CLDMenuClock : NSObject
 @end
 @implementation CLDMenuClock {
@@ -75,6 +90,7 @@ void CLDMotionStop(NSObject *owner, NSString *key) {
     [all removeObjectForKey:key];
     [c stop];
 }
+CGFloat CLDPageSide(CGFloat width, CGFloat usual) { return width > 640 + usual * 2 ? floor((width - 640) / 2) : usual; }
 void CLDMotionRun(NSObject *owner, NSString *key, CFTimeInterval seconds, void (^step)(CGFloat), void (^done)(void)) {
     if (!owner) return;
     CLDMotionStop(owner, key);

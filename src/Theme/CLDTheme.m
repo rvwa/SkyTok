@@ -600,7 +600,37 @@ static void CLDLabOf(UIColor *c, double *L, double *A, double *B) {
     UIColor *own = [CLDTheme colorFromHex:!self.themed && CLDAppearanceLight() ? light : dark];
     return self.sky && [CLDTheme accentSaturation] == 1.0 ? own : [self carried:own];
 }
-- (UIColor *)role:(CLDRole)role light:(BOOL)light {
+// 24.12: iOS «Increase Contrast» in Material 3: the quiet words move towards the main ones and the outlines darken, as the
+// Material high contrast schemes do. They stay a step apart, so an open screen can be repainted from one set to the other.
+static BOOL gStrong, gStrongKnown;
+static BOOL CLDStrongNow(void) {
+    if (!gStrongKnown) { gStrong = UIAccessibilityDarkerSystemColorsEnabled(); gStrongKnown = YES; }
+    return gStrong;
+}
+BOOL CLDThemeStrongChanged(void) {   // YES once after the switch was turned
+    BOOL was = CLDStrongNow();
+    gStrong = UIAccessibilityDarkerSystemColorsEnabled();
+    return was != gStrong;
+}
+- (UIColor *)role:(CLDRole)role light:(BOOL)light { return [self role:role light:light strong:CLDStrongNow()]; }
+- (UIColor *)role:(CLDRole)role light:(BOOL)light strong:(BOOL)strong {
+    UIColor *c = [self plainRole:role light:light];
+    if (!strong) return c;
+    CGFloat k = 0;
+    switch (role) {
+        case CLDRoleOnSurfaceVariant: k = 0.75; break;
+        case CLDRoleSecondaryText:    k = 0.70; break;
+        case CLDRoleFooterInk:        k = 0.65; break;
+        case CLDRoleOutline:          k = 0.60; break;
+        case CLDRoleThumbOff:         k = 0.55; break;
+        default: return c;
+    }
+    CGFloat a[4], b[4];
+    CLDRGBA(c, a);
+    CLDRGBA([self plainRole:CLDRoleOnSurface light:light], b);
+    return [UIColor colorWithRed:a[0] + (b[0] - a[0]) * k green:a[1] + (b[1] - a[1]) * k blue:a[2] + (b[2] - a[2]) * k alpha:1];
+}
+- (UIColor *)plainRole:(CLDRole)role light:(BOOL)light {
     if (role < 0 || role >= CLDRoleCount) return self.textPrimary;
     UIColor *own = [CLDTheme colorFromHex:light ? kRoles[role].light : kRoles[role].dark];
     if (self.sky && [CLDTheme accentSaturation] == 1.0) return own;
@@ -628,7 +658,7 @@ static void CLDLabOf(UIColor *c, double *L, double *A, double *B) {
     static uint32_t keptFor;
     CGFloat v[4];
     CLDRGBA(self.accentBright, v);
-    uint32_t key = ((uint32_t)lround(v[0] * 255) << 16 | (uint32_t)lround(v[1] * 255) << 8 | (uint32_t)lround(v[2] * 255)) | (self.sky ? 0x01000000u : 0x02000000u);
+    uint32_t key = ((uint32_t)lround(v[0] * 255) << 16 | (uint32_t)lround(v[1] * 255) << 8 | (uint32_t)lround(v[2] * 255)) | (self.sky ? 0x01000000u : 0x02000000u) | (CLDStrongNow() ? 0x04000000u : 0);
     @synchronized (CLDTheme.class) {
         if (!kept || keptFor != key) { kept = [NSMutableDictionary dictionary]; keptFor = key; }
         NSNumber *slot = @(role * 2 + (light ? 1 : 0));
@@ -637,12 +667,13 @@ static void CLDLabOf(UIColor *c, double *L, double *A, double *B) {
         return c;
     }
 }
-- (NSDictionary<NSNumber *, UIColor *> *)rolesFromLight:(BOOL)wasLight {
+- (NSDictionary<NSNumber *, UIColor *> *)rolesFromLight:(BOOL)wasLight { return [self rolesFromLight:wasLight strong:CLDStrongNow()]; }
+- (NSDictionary<NSNumber *, UIColor *> *)rolesFromLight:(BOOL)wasLight strong:(BOOL)wasStrong {
     NSMutableDictionary *m = [NSMutableDictionary dictionary];
     if (self.themed) return m;   // an imported theme is the same in both
     for (NSInteger r = 0; r < CLDRoleCount; r++) {
         CGFloat v[4];
-        CLDRGBA([self role:r light:wasLight], v);
+        CLDRGBA([self role:r light:wasLight strong:wasStrong], v);
         NSNumber *k = @((uint32_t)lround(v[0] * 255) << 16 | (uint32_t)lround(v[1] * 255) << 8 | (uint32_t)lround(v[2] * 255));
         if (!m[k]) m[k] = [self role:r];   // the first role named by a colour wins: surfaces and words come first
     }

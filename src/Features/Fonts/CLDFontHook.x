@@ -27,6 +27,7 @@
 // YYTextLayout creation and UILabel / UITextView / UITextField setters.
 #import <UIKit/UIKit.h>
 #import <CoreText/CoreText.h>
+#import <os/lock.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import "CLDFiles.h"
@@ -103,12 +104,46 @@ static CGFloat CLDWeightOf(UIFont *f) {
     return weight;
 }
 
+// The same variable face at a weight (nil: it has no weight axis).
+static UIFont *CLDFaceAtWeight(UIFont *f, CGFloat weight) {
+    static NSMutableDictionary<NSString *, id> *axes;   // face → @[min, max], or NSNull; read once
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    os_unfair_lock_lock(&lock);
+    if (!axes) axes = [NSMutableDictionary dictionary];
+    id span = axes[f.fontName];
+    os_unfair_lock_unlock(&lock);
+    if (!span) {
+        span = NSNull.null;
+        NSArray *all = CFBridgingRelease(CTFontCopyVariationAxes((__bridge CTFontRef)f));
+        for (NSDictionary *a in all) {
+            if ([a[(__bridge NSString *)kCTFontVariationAxisIdentifierKey] unsignedIntValue] != 0x77676874) continue;   // 'wght'
+            NSNumber *lo = a[(__bridge NSString *)kCTFontVariationAxisMinimumValueKey], *hi = a[(__bridge NSString *)kCTFontVariationAxisMaximumValueKey];
+            if (lo && hi && hi.doubleValue > lo.doubleValue + 100) span = @[lo, hi];
+        }
+        os_unfair_lock_lock(&lock);
+        axes[f.fontName] = span;
+        os_unfair_lock_unlock(&lock);
+    }
+    if (![span isKindOfClass:NSArray.class]) return nil;
+    double w = weight >= UIFontWeightBlack - 0.01 ? 900 : weight >= UIFontWeightHeavy - 0.01 ? 800 : weight >= UIFontWeightBold - 0.01 ? 700
+             : weight >= UIFontWeightSemibold - 0.01 ? 600 : weight >= UIFontWeightMedium - 0.01 ? 500 : weight >= UIFontWeightRegular - 0.01 ? 400 : 300;
+    w = MAX([span[0] doubleValue], MIN([span[1] doubleValue], w));
+    NSDictionary *attrs = @{ (__bridge NSString *)kCTFontVariationAttribute: @{ @(0x77676874): @(w) } };
+    UIFontDescriptor *d = [f.fontDescriptor fontDescriptorByAddingAttributes:attrs];
+    return d ? [UIFont fontWithDescriptor:d size:f.pointSize] : nil;
+}
+
 static UIFont *CLDRestyle(UIFont *f, CGFloat size) {
     if (gFamily == 0) return f;
     CGFloat weight = CLDWeightOf(f);
     if (gFamily == 4) {
         UIFont *c = gCustomName ? [UIFont fontWithName:gCustomName size:size] : nil;
-        if (c && weight >= UIFontWeightSemibold) {
+        // 24.12 (Saved 337125, 337291: one nick bold and small, the next one thin and big): a variable face («Nunito») starts
+        // at its lightest weight and was used at that; its own weight axis is set to what was asked for. «Semibold» read back
+        // from a system font is a hair under the constant, so names in it came out regular.
+        UIFont *vf = c ? CLDFaceAtWeight(c, weight) : nil;
+        if (vf) return vf;
+        if (c && weight >= UIFontWeightSemibold - 0.01) {
             UIFontDescriptor *bd = [c.fontDescriptor fontDescriptorWithSymbolicTraits:UIFontDescriptorTraitBold];
             UIFont *b = bd ? [UIFont fontWithDescriptor:bd size:size] : nil;
             if ([b.familyName isEqualToString:c.familyName]) c = b;   // a single-face file stays regular
@@ -841,7 +876,14 @@ BOOL CLDModDisabled(void);
 // and the cell at that size, so a bigger comment is not cut.
 static double (*gOrigCommentSize)(id, SEL);
 static id (*gOrigCommentFont)(id, SEL);
-static CGFloat CLDCommentK(void) { return gEnabled ? MIN(1.4, MAX(1.12, gScale)) : 1.0; }
+// 24.12 (bug report 23.12: «размер текста в комментах не меняется», the chat: «сделай чтобы шрифт можно было в комах менять»):
+// the comments never went under 112 %, whatever size was chosen. They follow the app-wide size now, and have a size of
+// their own («Размер в комментариях») for whoever sets one.
+static CGFloat CLDCommentK(void) {
+    NSInteger own = [CLDSettings.shared integerForKey:@"comments.scalePct"];
+    if (own >= 70 && own <= 160) return own / 100.0;
+    return gEnabled ? MIN(1.4, MAX(0.8, gScale)) : 1.0;
+}
 static double cld_commentFontSize(id self, SEL _cmd) {
     double v = gOrigCommentSize(self, _cmd);
     return v > 4 && v < 40 ? round(v * CLDCommentK() * 2.0) / 2.0 : v;

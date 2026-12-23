@@ -60,7 +60,7 @@ BOOL CLDModDisabled(void);
             @"topTabs.new"        : @YES,   // 2.1.9: the feed's top tabs on the capsule (a switch again)
             @"nick.shimmer"       : @YES,   // 2.1.10: a slow sheen over gradient nicknames
             @"nick.particles"     : @YES,   // 2.1.10: badge glyphs float up from the badge row
-            @"tabbar.musicTab"   : @YES,   // 2.1.74 (owner): the music button instead of «Друзья»
+            @"tabbar.musicSecond" : @YES,   // 2.1.78 (owner): music for the second tab; 24.12: a switch, asked for in the chat
             // 19.12 (owner, kit №01 «на этом фото аватар именно СЛЕВА, исправь возврат на правую сторону»): left by default; an
             // explicit «Справа» stays (2.1.95 had right as the default)
             @"profile.avatarSide" : @1,     // 0 as in TikTok, 1 left, 2 right
@@ -69,7 +69,7 @@ BOOL CLDModDisabled(void);
             @"feature.fillVideo"  : @YES,
             @"feature.loader"     : @YES,
             @"feature.accentTint" : @YES,
-            @"feature.seekWave"   : @NO,    // 2.1.135 (Saved 320536: «полоса перемотки как у эталона — обычная, простая»); 0.84: a switch
+            // feature.seekWave: no default here, it follows the design (CLDSettings storedBoolForKey:, 24.12)
             @"design.style"       : @0,   // 0.85: 0 Material 3, 1 Liquid Glass, 2 Nothing UI
             @"feature.mood"       : @NO,
             @"feature.adaptiveUI" : @NO,
@@ -94,6 +94,7 @@ BOOL CLDModDisabled(void);
             @"feature.roundCovers" : @YES,
             @"covers.radius"      : @12,
             @"feature.readAll"    : @YES,
+            @"inbox.newChat"      : @YES,
             @"chat.exactTime"     : @YES,
             @"badges.peer"      : @YES,   // 0.98: the reference's badges shown too
             @"mood.feed"          : @YES,   // 0.98: the vibe also picks the feed's videos by hashtag
@@ -152,17 +153,14 @@ BOOL CLDModDisabled(void);
             @"streak.thresholdHours" : @8,
         }];
         // Always on since 0.3: no longer switchable in the menu (older installs may have them off).
-        for (NSString *k in @[@"feature.fillVideo", @"feature.loader"])
-            if (![CLDSettings.shared boolForKey:k]) [CLDSettings.shared setBool:YES forKey:k];
+        // 24.12 (Saved 337170: «видосы огромные… за экран заходят»): feature.fillVideo is a switch of «Лента и видео» again.
+        if (![CLDSettings.shared boolForKey:@"feature.loader"]) [CLDSettings.shared setBool:YES forKey:@"feature.loader"];
         // 0.69 (owner): no longer switches in the menu, always on — profile banner, PiP without a break,
         // comment repost. Read by their hooks as before.
         for (NSString *k in @[@"feature.profileBanner", @"pip.keep"])
             if (![CLDSettings.shared boolForKey:k]) [CLDSettings.shared setBool:YES forKey:k];
         // 0.98: «Репост комментариев» is a switch again (on by default) — the experiment answer can be turned off.
         if (![CLDSettings.shared objectForKey:@"comments.repost"]) [CLDSettings.shared setBool:YES forKey:@"comments.repost"];
-        // 0.72: «Скрывать «мысли»» comes on for everyone who already wears a frame (once; it can be switched off).
-        if (![CLDSettings.shared objectForKey:@"avatar.hideThoughts"] && [CLDSettings.shared integerForKey:@"avatar.frame"] > 0)
-            [CLDSettings.shared setBool:YES forKey:@"avatar.hideThoughts"];
         // 0.80 (owner: «удали функцию с кастомными темами и стекло, позже будем реализовывать»): design
         // systems, .mtui themes and Liquid Glass are gone. Whoever ran one is back on Material 3 with the
         // accent picked before it (or «Облако»); an imported theme's colours are dropped.
@@ -197,8 +195,15 @@ BOOL CLDModDisabled(void);
         // 2.1.19: «Цвет акцента на все фоны» (feature.accentSurfaces) has its switch again, so it is no longer forced on.
         // 2.1.89: the seek wave has its switch again (default on, Tweak defaults above), so it is no longer forced.
         for (NSString *k in @[@"feature.accentTint", @"feature.accentText",
-                              @"feature.feedTopTabs", @"avatar.hideThoughts"])
+                              @"feature.feedTopTabs"])
             if (![CLDSettings.shared boolForKey:k]) [CLDSettings.shared setBool:YES forKey:k];
+        // 24.12 (Saved 337311: «функции «мысли» нет: я не могу опубликовать мысль и не вижу чужие»): since 2.1.1 they were hidden
+        // for everybody at every launch, with no switch left to bring them back. They show again (once, whatever was stored:
+        // nobody had chosen it), and hiding them is a switch in «Чаты».
+        if (![CLDSettings.shared boolForKey:@"thoughts.back"]) {
+            [CLDSettings.shared setBool:NO forKey:@"avatar.hideThoughts"];
+            [CLDSettings.shared setBool:YES forKey:@"thoughts.back"];
+        }
         CLDLog(@"skytok %@ (сборка %d) loaded (mode=%ld accent=%ld custom=%@) %.2f s after start", CLDVersionString(), CLD_BUILD,
                (long)CLDSettings.shared.mode, (long)CLDSettings.shared.accent, [CLDSettings.shared objectForKey:@"accent.custom"] ?: @"-", modStart);
         __block id launchObs = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil

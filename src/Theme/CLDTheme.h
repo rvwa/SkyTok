@@ -128,6 +128,7 @@ typedef NS_ENUM(NSInteger, CLDGlassPaint) {
 // an imported theme answers with its own surfaces and words. Only for design == CLDDesignMaterial.
 - (UIColor *)role:(CLDRole)role;
 - (UIColor *)packageLight:(uint32_t)light dark:(uint32_t)dark;   // a colour of a drawing, carried to the accent the same way
+- (NSDictionary<NSNumber *, UIColor *> *)rolesFromLight:(BOOL)wasLight strong:(BOOL)wasStrong;   // the same after «Increase Contrast»
 - (NSDictionary<NSNumber *, UIColor *> *)rolesFromLight:(BOOL)wasLight;   // #RRGGBB of a role in that theme → the role now
 
 // 21.12 («Небо 02», 3.5 Г): the reference's Material seeds (MaterialSeeds.SEEDS) — 0 is the system source; iOS gives a

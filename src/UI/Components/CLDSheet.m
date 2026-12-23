@@ -1,6 +1,7 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 // CLDSheet — see header. Floating card that springs up from the bottom,
 // rows fade in staggered, drag down / tap outside to close.
+#import "CLDField.h"
 #import "CLDTouch.h"
 #import "CLDRowView.h"
 #import "CLDGlyph.h"
@@ -1279,7 +1280,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
     CLDSheet *sheet = [self sheetWithTitle:title subtitle:nil fill:^(CLDSheet *s, UIStackView *body) {
         CLDTheme *t = CLDTheme.shared;
         __weak CLDSheet *ws = s;
-        UITextField *f = [UITextField new];
+        UITextField *f = [CLDField new];
         f.text = text;
         if (placeholder) f.attributedPlaceholder = [[NSAttributedString alloc] initWithString:placeholder
                                                                                    attributes:@{NSForegroundColorAttributeName: t.textMuted}];

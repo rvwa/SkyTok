@@ -1,4 +1,5 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+#import <CommonCrypto/CommonDigest.h>
 #import "CLDSafeKV.h"
 #import "CLDRegistry.h"
 #import <os/lock.h>
@@ -24,6 +25,7 @@ static NSString * const kServerURL = @"badges.serverURL";
 static NSString * const kSuite     = @"com.claudetok.ios.settings";   // kept: existing installs' data
 static NSString * const kUIDMap    = @"badges.byUID";        // uid -> entry (see header)
 static NSString * const kOldMap    = @"badges.byUsername";   // pre-uid format, dropped on load
+static NSString * const kBaseMap   = @"badges.base";         // uid -> the server's entry each unpublished edit started from
 static NSString * const kSharedMap = @"badges.shared";       // last downloaded CLDBadgesFeedURL (uid entries)
 static NSString * const kSharedOwner = @"badges.sharedOwner"; // "_owner" of that file
 static NSString * const kOwnerUID  = @"badges.ownerUID";     // the owner's uid, once seen logged in
@@ -65,6 +67,7 @@ __attribute__((constructor)) static void CLDRegistryTellsSettings(void) {
     BOOL _publishQueued;
     NSMutableDictionary<NSString *, NSString *> *_names;
     NSSet<NSString *> *_styledUIDs;   // uids in the downloaded list; read from any thread
+    void (^_published)(void);         // told once when the next publish got through
     NSData *_lastFeed;                // last downloaded list: an unchanged one is not re-applied
     NSUInteger _localGen;             // bumped on every local edit (a publish clears only what it sent)
     dispatch_source_t _poll;
@@ -503,6 +506,14 @@ NSDictionary *CLDSocialMe(NSString *uid);
         if (![e isEqual:shared[uid]]) local[uid] = e;
     }];
     for (id uid in shared) if (!m[uid]) local[uid] = @{ kDeleted: @YES };
+    // 24.12: what each edit started from, so that publishing sends the edit alone and not the whole old entry over newer grants
+    NSDictionary *was = self.localMap, *from = CLDDict([_db objectForKey:kBaseMap]);
+    NSMutableDictionary *base = [NSMutableDictionary dictionary];
+    for (id uid in local) {
+        id b = from[uid] ?: (was[uid] ? nil : (shared[uid] ?: @{}));
+        if (b) base[uid] = b;
+    }
+    [_db setObject:base forKey:kBaseMap];
     // Through CLDSettings so badge views get CLDSettingsDidChangeNotification and redraw.
     [CLDSettings.shared setObject:local forKey:kUIDMap];
     _localGen++;
@@ -776,6 +787,9 @@ static NSData *CLDBadgePNG(UIImage *img) {
             [CLDSettings.shared setObject:clean forKey:kSharedMap];
             [self indexNamesFrom:clean];
             CLDLog(@"registry: shared list %lu users", (unsigned long)clean.count);
+            // 24.12 (337333): edits a refused publish left on this phone go out once per launch
+            static BOOL tried;
+            if (!tried && self.localMap.count && CLDAdminDeviceReady()) { tried = YES; [self publishNow]; }
         });
     }] resume];
 }
@@ -971,41 +985,140 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
     });
 }
 
-- (void)publishNow {
+// One person's entry as the server has it now, with this phone's edit put in: `mine` against `base`, the entry the edit
+// started from. An edit from before 24.12 has no base: then it only adds.
+static NSDictionary *CLDMergeEntry(NSDictionary *fresh, NSDictionary *base, NSDictionary *mine) {
+    NSMutableDictionary *out = [fresh mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSArray *lists = @[@"badges", @"frames", @"fonts", @"perms"], *dicts = @[@"grants", @"custom"];
+    NSArray *(^list)(id) = ^NSArray *(id v) { return [v isKindOfClass:NSArray.class] ? v : @[]; };
+    for (NSString *k in lists) {
+        NSArray *b = list(base[k]), *m = list(mine[k]);
+        NSMutableArray *f = [list(fresh[k]) mutableCopy];
+        for (id x in m) if (![b containsObject:x] && ![f containsObject:x]) [f addObject:x];
+        for (id x in b) if (![m containsObject:x]) [f removeObject:x];
+        if (f.count || fresh[k] || mine[k]) out[k] = f;
+    }
+    for (NSString *k in dicts) {
+        NSDictionary *b = CLDDict(base[k]), *m = CLDDict(mine[k]);
+        NSMutableDictionary *f = [CLDDict(fresh[k]) mutableCopy];
+        for (id x in m) if (base ? ![m[x] isEqual:b[x]] : !f[x]) f[x] = m[x];
+        for (id x in b) if (!m[x]) [f removeObjectForKey:x];
+        if (f.count || fresh[k] || mine[k]) out[k] = f;
+    }
+    NSMutableSet *rest = [NSMutableSet setWithArray:mine.allKeys];
+    [rest addObjectsFromArray:base.allKeys ?: @[]];
+    for (id k in rest) {
+        if ([lists containsObject:k] || [dicts containsObject:k]) continue;
+        if (base ? ![mine[k] isEqual:base[k]] && mine[k] != base[k] : !out[k]) out[k] = mine[k];
+    }
+    return out;
+}
+
+- (void)publishNow { [self publishTry:0]; }
+- (void)publishNowThen:(void (^)(void))done { _published = [done copy]; [self publishTry:0]; }
+
+- (void)publishFailed:(NSString *)status phone:(BOOL)phone {
+    _publishStatus = status;
+    _published = nil;
+    CLDLog(@"registry: publish %@", status);
+    [NSNotificationCenter.defaultCenter postNotificationName:CLDSettingsDidChangeNotification object:nil];
+    if (!self.localMap.count) return;
+    __weak typeof(self) ws = self;
+    CLDAdminRefused(phone, status, ^{ [ws publishNow]; });
+}
+
+// 24.12 (337333): the list is read again right before it is written, only this phone's edits go into it, and the server is told
+// which list they were put into (If-Match): what the bot or another admin gave meanwhile stays.
+- (void)publishTry:(int)n {
     NSString *token = CLDAdminTokenNow([_db stringForKey:kToken]);
     NSString *su = [self serverURL];
     NSURL *api = su.length ? [NSURL URLWithString:su] : nil;
     if (!token.length) return;
     if (!api) { _publishStatus = CLDL(@"укажи «Сервер значков»"); return; }
     _publishStatus = CLDL(@"публикуется…");
-    NSUInteger gen = _localGen;
-    NSDictionary *sent = self.mergedMap;
-    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:api cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20];
-    r.HTTPMethod = @"PUT";
-    r.HTTPBody = [[self exportJSON] dataUsingEncoding:NSUTF8StringEncoding];
-    [r setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
-    [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    NSString *now = [su stringByAppendingFormat:@"%@t=%lld", [su containsString:@"?"] ? @"&" : @"?", (long long)(NSDate.date.timeIntervalSince1970 * 1000)];
+    NSURLRequest *get = [NSURLRequest requestWithURL:[NSURL URLWithString:now] cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20];
     __weak typeof(self) ws = self;
-    CLDAdminSign(r);
-    [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *err) {
+    [[NSURLSession.sharedSession dataTaskWithRequest:get completionHandler:^(NSData *data, NSURLResponse *resp, __unused NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
-        id ej = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-        BOOL ownerOnly = code == 403 && [ej isKindOfClass:NSDictionary.class] && [ej[@"error"] isEqual:@"owner_only"];
-        // 2.1.62: the badges that open the beta (and the own-gradient right, custom badges) take the owner's token only
-        NSString *status = code == 200 ? CLDL(@"опубликовано")
-            : ownerOnly ? CLDL(@"этот значок выдаёт только владелец: возьми токен в боте («токен админки»)")
-            : code == 401 ? CLDL(@"ошибка: токен не подходит")
-            : [NSString stringWithFormat:CLDL(@"ошибка %ld"), (long)code];
+        id fresh = data && code == 200 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             CLDRegistry *s = ws;
             if (!s) return;
-            s->_publishStatus = status;
-            CLDLog(@"registry: publish %@", status);
+            if (![fresh isKindOfClass:NSDictionary.class]) {
+                [s publishFailed:code ? [NSString stringWithFormat:CLDL(@"ошибка %ld"), (long)code] : CLDL(@"Нет связи с сервером") phone:NO];
+                return;
+            }
+            [s put:fresh read:data to:api token:token attempt:n];
+        });
+    }] resume];
+}
+
+- (void)put:(NSDictionary *)fresh read:(NSData *)read to:(NSURL *)api token:(NSString *)token attempt:(int)n {
+    NSUInteger gen = _localGen;
+    NSMutableDictionary *doc = [fresh mutableCopy];
+    NSDictionary *base = CLDDict([_db objectForKey:kBaseMap]);
+    [self.localMap enumerateKeysAndObjectsUsingBlock:^(id uid, id e, __unused BOOL *stop) {
+        id from = base[uid];
+        if ([CLDDict(e)[kDeleted] boolValue]) {
+            // the person was taken off the list: what somebody gave them after that stays
+            NSDictionary *left = [from isKindOfClass:NSDictionary.class] && [doc[uid] isKindOfClass:NSDictionary.class] ? CLDMergeEntry(doc[uid], from, @{}) : nil;
+            if ([left[@"badges"] count] || [left[@"frames"] count]) doc[uid] = left; else [doc removeObjectForKey:uid];
+            return;
+        }
+        doc[uid] = CLDMergeEntry([doc[uid] isKindOfClass:NSDictionary.class] ? doc[uid] : nil,
+                                 [from isKindOfClass:NSDictionary.class] ? from : nil, CLDDict(e));
+    }];
+    NSString *o = [self ownerUID];
+    if (o && !doc[o]) doc[o] = @{ @"badges": @[@"owner"], @"name": CLDOwnerUsername,
+                                  @"grants": @{ @"owner": @{ @"by": o, @"byName": CLDOwnerUsername, @"at": @0 } } };
+    if (o && !doc[@"_owner"]) doc[@"_owner"] = o;
+    uint8_t sum[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(read.bytes, (CC_LONG)read.length, sum);
+    NSMutableString *tag = [NSMutableString string];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [tag appendFormat:@"%02x", sum[i]];
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:api cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20];
+    r.HTTPMethod = @"PUT";
+    r.HTTPBody = [NSJSONSerialization dataWithJSONObject:doc options:NSJSONWritingSortedKeys error:nil];
+    [r setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
+    [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [r setValue:[NSString stringWithFormat:@"\"%@\"", tag] forHTTPHeaderField:@"If-Match"];
+    __weak typeof(self) ws = self;
+    CLDAdminSign(r);
+    [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, __unused NSError *err) {
+        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        id ej = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        NSString *why = [ej isKindOfClass:NSDictionary.class] && [ej[@"error"] isKindOfClass:NSString.class] ? ej[@"error"] : @"";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CLDRegistry *s = ws;
+            if (!s) return;
+            if (code == 412 && n < 3) { [s publishTry:n + 1]; return; }   // someone wrote in between: read again
+            CLDAdminNoteRefusal(code, ej);
+            if (code != 200) {
+                BOOL phone = code == 403 && ([why isEqual:@"device_required"] || [why isEqual:@"device"]);
+                // 2.1.62: the badges that open the beta (and the own-gradient right, custom badges) take the owner's token only
+                [s publishFailed:phone ? CLDL(@"нужно одобрить этот телефон")
+                    : [why isEqual:@"owner_only"] ? CLDL(@"этот значок выдаёт только владелец: возьми токен в боте («токен админки»)")
+                    : code == 401 ? CLDL(@"ошибка: токен не подходит")
+                    : !code ? CLDL(@"Нет связи с сервером") : [NSString stringWithFormat:CLDL(@"ошибка %ld"), (long)code] phone:phone];
+                return;
+            }
+            s->_publishStatus = CLDL(@"опубликовано");
+            void (^told)(void) = s->_published;
+            s->_published = nil;
+            if (told) told();
+            CLDLog(@"registry: published (%lu edits)", (unsigned long)s.localMap.count);
             // On the server now: it is the shared list, and nothing is left unpublished
             // (unless edited again meanwhile — that goes out with the next publish).
-            if (code == 200 && s->_localGen == gen) {
-                [CLDSettings.shared setObject:sent forKey:kSharedMap];
+            if (s->_localGen == gen) {
+                NSMutableDictionary *clean = [NSMutableDictionary dictionary];
+                [doc enumerateKeysAndObjectsUsingBlock:^(id k, id v, __unused BOOL *stop) {
+                    NSString *uid = [k isKindOfClass:NSString.class] && ![k hasPrefix:@"_"] ? [CLDRegistry normalizeUID:k] : nil;
+                    if (uid && [v isKindOfClass:NSDictionary.class]) clean[uid] = v;
+                }];
                 [s->_db removeObjectForKey:kUIDMap];
+                [s->_db removeObjectForKey:kBaseMap];
+                [CLDSettings.shared setObject:clean forKey:kSharedMap];
                 @synchronized (s) { s->_lastFeed = nil; }
             }
             [NSNotificationCenter.defaultCenter postNotificationName:CLDSettingsDidChangeNotification object:nil];

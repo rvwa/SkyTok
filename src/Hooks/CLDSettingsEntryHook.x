@@ -389,7 +389,7 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
         CGFloat top = 0;
         for (UIView *v in cv.subviews) {
             if (v == row || v.hidden || v.alpha < 0.01 || v.bounds.size.height < 2) continue;
-            if ([v isKindOfClass:UIImageView.class] || [NSStringFromClass(v.class) containsString:@"ScrollIndicator"]) continue;
+            if ([v isKindOfClass:UIImageView.class] || CLDClassHas(v.class, @"ScrollIndicator")) continue;
             top = MIN(top, CGRectGetMinY(v.frame));
         }
         CGFloat need = base + kCLDRowH + kCLDRowGap * 2 - top;

@@ -36,6 +36,7 @@ static NSString * const kMusicBase = @"https://skytok.site";
 NSString *CLDMusicTrackKey(NSDictionary *t);                             // CLDMusicHub.m (2.1.78)
 NSURL *CLDMusicOfflineFile(NSDictionary *t);
 void CLDMusicFetch(NSDictionary *t, NSURL *dest, void (^done)(BOOL ok));
+void CLDMusicTell(UIViewController *host, NSString *text);   // CLDMusicHub.m: a short line at the top
 
 static NSMutableDictionary<NSString *, NSArray<NSDictionary *> *> *gLists;
 static NSMutableDictionary<NSString *, NSNumber *> *gListsAt;
@@ -65,7 +66,7 @@ static NSArray<NSDictionary *> *CLDTracksOf(id j) {
 NSArray<NSDictionary *> *CLDMusicFor(NSString *uid, UIView *header) {
     if (!uid.length) return nil;
     if (!gLists) { gLists = [NSMutableDictionary dictionary]; gListsAt = [NSMutableDictionary dictionary];
-                   gListHeaders = [NSMapTable strongToWeakObjectsMapTable]; gCovers = CLDPictureCache(16); }
+                   gListHeaders = [NSMapTable strongToWeakObjectsMapTable]; }
     if (header) [gListHeaders setObject:header forKey:uid];
     double now = CFAbsoluteTimeGetCurrent();
     if (now - gListsAt[uid].doubleValue > 45) {
@@ -86,7 +87,48 @@ NSArray<NSDictionary *> *CLDMusicFor(NSString *uid, UIView *header) {
     return gLists[uid];
 }
 UIImage *CLDMusicLocalCover(NSString *ref);   // CLDMusicHub.m (2.1.134: own files)
+// Covers on the disk, the 200 used last.
+static NSString *CLDCoverFile(NSString *url) {
+    static NSString *dir;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dir = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"skytok-covers"];
+        NSFileManager *fm = NSFileManager.defaultManager;
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *where = dir;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_BACKGROUND, 0), ^{
+            NSMutableArray<NSArray *> *all = [NSMutableArray array];
+            for (NSString *n in [fm contentsOfDirectoryAtPath:where error:nil]) {
+                NSString *f = [where stringByAppendingPathComponent:n];
+                [all addObject:@[[fm attributesOfItemAtPath:f error:nil].fileModificationDate ?: NSDate.distantPast, f]];
+            }
+            if (all.count <= 200) return;
+            [all sortUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) { return [b[0] compare:a[0]]; }];
+            for (NSUInteger i = 200; i < all.count; i++) [fm removeItemAtPath:all[i][1] error:nil];
+        });
+    });
+    uint64_t h = 1469598103934665603ULL;   // FNV-1a: the same name at every start
+    for (const char *c = url.UTF8String; c && *c; c++) { h ^= (uint8_t)*c; h *= 1099511628211ULL; }
+    return [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%016llx", h]];
+}
+// TikTok's own picture loader reads every format its pictures come in and goes its own way through the network.
+static void CLDCoverByTikTok(NSURL *link, void (^done)(UIImage *img)) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        Class c = NSClassFromString(@"BDWebImageManager");
+        SEL shared = NSSelectorFromString(@"sharedManager"), ask = NSSelectorFromString(@"requestImage:alternativeURLs:options:cacheName:progress:complete:");
+        id m = [c respondsToSelector:shared] ? ((id (*)(id, SEL))objc_msgSend)(c, shared) : nil;
+        if (![m respondsToSelector:ask]) { done(nil); return; }
+        void (^answer)(id, UIImage *, NSData *, NSError *, NSInteger) = ^(__unused id request, UIImage *img, __unused NSData *data, __unused NSError *e, __unused NSInteger from) {
+            done([img isKindOfClass:UIImage.class] ? img : nil);
+        };
+        @try { ((id (*)(id, SEL, id, id, NSUInteger, id, id, id))objc_msgSend)(m, ask, link, nil, 0, nil, nil, answer); }
+        @catch (__unused NSException *e) { done(nil); }
+    });
+}
 static void CLDMusicCover(NSString *url, void (^done)(UIImage *img)) {
+    // 24.12: the cache was made only with the first profile opened; until then no cover was kept at all
+    static dispatch_once_t made;
+    dispatch_once(&made, ^{ gCovers = CLDPictureCache(16); });
     if ([url isKindOfClass:NSString.class] && [url hasPrefix:@"skyfile:"]) {
         UIImage *hit = [gCovers objectForKey:url];
         if (hit) { done(hit); return; }
@@ -96,13 +138,46 @@ static void CLDMusicCover(NSString *url, void (^done)(UIImage *img)) {
         });
         return;
     }
-    if (![url isKindOfClass:NSString.class] || ![url hasPrefix:@"https://"]) { done(nil); return; }
+    if ([url isKindOfClass:NSString.class] && [url hasPrefix:@"http://"]) url = [@"https://" stringByAppendingString:[url substringFromIndex:7]];
+    NSURL *link = [url isKindOfClass:NSString.class] && [url hasPrefix:@"https://"] ? [NSURL URLWithString:url] : nil;
+    if (!link) { done(nil); return; }
     UIImage *hit = [gCovers objectForKey:url];
     if (hit) { done(hit); return; }
-    [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:url] completionHandler:^(NSData *d, __unused NSURLResponse *r, __unused NSError *e) {
-        UIImage *img = d.length && d.length < 2 * 1024 * 1024 ? CLDPictureData(d, 1000) : nil;
-        dispatch_async(dispatch_get_main_queue(), ^{ CLDPictureKeep(gCovers, img, url); done(img); });
-    }] resume];
+    // 24.12 (Saved 337206: every cover of the music tab stayed a note): each repaint of the list asked for the same picture
+    // again, a refused one was never told about, and TikTok's own covers may come in a format iOS does not read. One request
+    // per picture now, what was read stays on the disk, and what the plain way does not give is asked of TikTok's own loader.
+    static NSMutableDictionary<NSString *, NSMutableArray *> *waiting;
+    if (!waiting) waiting = [NSMutableDictionary dictionary];
+    if (waiting[url]) { [waiting[url] addObject:[done copy]]; return; }
+    waiting[url] = [NSMutableArray arrayWithObject:[done copy]];
+    void (^give)(UIImage *) = ^(UIImage *img) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CLDPictureKeep(gCovers, img, url);
+            NSArray *all = waiting[url];
+            [waiting removeObjectForKey:url];
+            for (void (^one)(UIImage *) in all) one(img);
+        });
+    };
+    NSString *file = CLDCoverFile(url);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        UIImage *disk = [NSFileManager.defaultManager fileExistsAtPath:file] ? CLDPictureFile(file, 1000) : nil;
+        if (disk) { give(disk); return; }
+        NSMutableURLRequest *rq = [NSMutableURLRequest requestWithURL:link cachePolicy:NSURLRequestReturnCacheDataElseLoad timeoutInterval:12];
+        [[NSURLSession.sharedSession dataTaskWithRequest:rq completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+            UIImage *img = !e && code < 400 && d.length && d.length < 8 * 1024 * 1024 ? CLDPictureData(d, 1000) : nil;
+            if (img) { [d writeToFile:file atomically:YES]; give(img); return; }
+            static int told;
+            if (told++ < 8) CLDLog(@"cover: %@ gave no picture (%ld, %lu bytes %@, %@), asking TikTok's loader", link.host, (long)code, (unsigned long)d.length,
+                                   d.length >= 12 ? [d subdataWithRange:NSMakeRange(0, 12)] : @"", e.localizedDescription ?: @"no error");
+            CLDCoverByTikTok(link, ^(UIImage *theirs) {
+                if (!theirs && told < 8) CLDLog(@"cover: nor did TikTok's loader");
+                NSData *keep = theirs ? UIImageJPEGRepresentation(theirs, 0.9) : nil;
+                if (keep) [keep writeToFile:file atomically:YES];
+                give(theirs);
+            });
+        }] resume];
+    });
 }
 void CLDMusicCoverFor(NSDictionary *track, void (^done)(UIImage *img)) { CLDMusicCover(track[@"cover"], done); }
 
@@ -365,6 +440,22 @@ static NSURL *CLDMusicFile(NSString *url) {
     [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
     return [dir URLByAppendingPathComponent:[NSString stringWithFormat:@"%lx.mp3", (unsigned long)url.hash]];
 }
+// 24.12 (reports of 2.4, one phone many times in a row): a block that called itself was let go in the middle of its own call.
+// The presets are now walked by a plain function, one step per answer.
+static void CLDMusicExport(AVURLAsset *a, NSArray<NSString *> *presets, NSUInteger i, NSString *out, void (^finish)(BOOL ok)) {
+    AVAssetExportSession *ex = nil;
+    for (; i < presets.count && !ex; i++) ex = [AVAssetExportSession exportSessionWithAsset:a presetName:presets[i]];
+    if (!ex) { finish(NO); return; }
+    [NSFileManager.defaultManager removeItemAtPath:out error:nil];
+    ex.outputURL = [NSURL fileURLWithPath:out];
+    ex.outputFileType = AVFileTypeAppleM4A;
+    [ex exportAsynchronouslyWithCompletionHandler:^{
+        BOOL ok = ex.status == AVAssetExportSessionStatusCompleted;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (ok) finish(YES); else CLDMusicExport(a, presets, i, out, finish);
+        });
+    }];
+}
 // a fragmented MP4 (or any file this player refuses) rewritten as a plain M4A in place: the tracks first, no re-encoding;
 // re-encoded to AAC when that does not go
 static void CLDMusicRemux(NSURL *file, void (^done)(BOOL ok)) {
@@ -384,20 +475,7 @@ static void CLDMusicRemux(NSURL *file, void (^done)(BOOL ok)) {
         CLDLog(@"music: the file was rewritten as a plain M4A — %@", ok ? @"done" : @"failed");
         dispatch_async(dispatch_get_main_queue(), ^{ done(ok); });
     };
-    __block void (^tryPreset)(NSArray<NSString *> *);
-    tryPreset = ^(NSArray<NSString *> *presets) {
-        if (!presets.count) { finish(NO); tryPreset = nil; return; }
-        AVAssetExportSession *ex = [AVAssetExportSession exportSessionWithAsset:a presetName:presets.firstObject];
-        if (!ex) { tryPreset([presets subarrayWithRange:NSMakeRange(1, presets.count - 1)]); return; }
-        [fm removeItemAtPath:out error:nil];
-        ex.outputURL = [NSURL fileURLWithPath:out];
-        ex.outputFileType = AVFileTypeAppleM4A;
-        [ex exportAsynchronouslyWithCompletionHandler:^{
-            if (ex.status == AVAssetExportSessionStatusCompleted) { finish(YES); tryPreset = nil; }
-            else tryPreset([presets subarrayWithRange:NSMakeRange(1, presets.count - 1)]);
-        }];
-    };
-    tryPreset(@[AVAssetExportPresetPassthrough, AVAssetExportPresetAppleM4A]);
+    CLDMusicExport(a, @[AVAssetExportPresetPassthrough, AVAssetExportPresetAppleM4A], 0, out, finish);
 }
 
 - (void)playTracks:(NSArray *)tracks uid:(NSString *)uid nick:(NSString *)nick index:(NSInteger)i {
@@ -417,76 +495,72 @@ static void CLDMusicRemux(NSURL *file, void (^done)(BOOL ok)) {
     NSString *key = CLDMusicTrackKey(t);
     NSURL *off = CLDMusicOfflineFile(t);
     NSURL *file = off ?: CLDMusicFile(key);
-    __block BOOL remuxTried = NO;
-    __block __weak void (^weakGo)(void);   // the retry reaches the block without the block holding itself
-    __weak typeof(self) ws = self;
-    void (^go)(void) = ^{
-        NSError *err = nil;
-        // TikTok's own session is already for playback; it is set only when it is not (no change under TikTok's player)
-        // 2.1.80 (owner: «музыка просто не включается»): the category is set to playback every time (the silent switch and
-        // an «ambient» session from TikTok kept it mute), and the log says what happened
-        NSError *se = nil;
-        if (![AVAudioSession.sharedInstance.category isEqualToString:AVAudioSessionCategoryPlayback] ||
-            (AVAudioSession.sharedInstance.categoryOptions & AVAudioSessionCategoryOptionMixWithOthers))
-            [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault options:0 error:&se];
-        [AVAudioSession.sharedInstance setActive:YES error:&se];
-        if (se) CLDLog(@"music: audio session %@", se.localizedDescription);
-        unsigned long long bytes = [[NSFileManager.defaultManager attributesOfItemAtPath:file.path error:nil] fileSize];
-        AVAudioPlayer *p = [[AVAudioPlayer alloc] initWithContentsOfURL:file error:&err];
-        // 2.1.88: the files keep an .mp3 name whatever is inside (YouTube and SoundCloud give M4A too)
-        if (!p) p = [[AVAudioPlayer alloc] initWithContentsOfURL:file fileTypeHint:AVFileTypeAppleM4A error:&err];
-        if (!p) p = [[AVAudioPlayer alloc] initWithContentsOfURL:file fileTypeHint:AVFileTypeMPEGLayer3 error:&err];
-        // 2.1.127 (supporters' chat 10.12: «не играет музыка в ютуб мюзик», 6 logs «cannot play … OSStatus 1685348671»): the
-        // music API gives YouTube's sound as fragmented MP4 («ftypdash»), which this player does not open. It is written once
-        // into a plain M4A without re-encoding (the offline copy too), then played.
-        if (!p && !remuxTried) {
-            remuxTried = YES;
-            self.loading = YES;
-            [self changed];
-            void (^again)(void) = weakGo;   // held by the remux's callback until it runs
-            CLDMusicRemux(file, ^(BOOL ok) {
-                typeof(self) me = ws;
-                if (!me || ![CLDMusicTrackKey([me current]) isEqualToString:key]) return;
-                if (ok && again) { again(); return; }
-                CLDLog(@"music: cannot play %llu bytes (%@), and it could not be rewritten", bytes, err.localizedDescription);
-                me.trouble = CLDL(@"Не получилось включить трек");
-                me.loading = NO;
-                [me changed];
-            });
-            return;
-        }
-        if (!p) {
-            CLDLog(@"music: cannot play %llu bytes (%@)", bytes, err.localizedDescription);
-            self.trouble = CLDL(@"Не получилось включить трек");
-            self.loading = NO; [self changed]; return;
-        }
-        p.delegate = self;
-        p.enableRate = YES;
-        double sp = [t[@"speed"] respondsToSelector:@selector(doubleValue)] ? [t[@"speed"] doubleValue] : 1;
-        p.rate = MAX(0.5, MIN(2.0, sp > 0 ? sp : 1));
-        p.meteringEnabled = YES;
-        [p prepareToPlay];
-        BOOL played = [p play];
-        gMusicWants = played;
-        gMusicByVideo = NO;
-        CLDLog(@"music: «%@» %@ (%llu bytes, %.0f s, %@)", t[@"title"] ?: @"", played ? @"plays" : @"did not start", bytes, p.duration, AVAudioSession.sharedInstance.category);
-        self.player = p;
-        self.loading = NO;
-        [self startLink];
-        [self changed];
-    };
-    weakGo = go;
-    if ([NSFileManager.defaultManager fileExistsAtPath:file.path]) { go(); return; }
+    if ([NSFileManager.defaultManager fileExistsAtPath:file.path]) { [self playFile:file track:t key:key again:NO]; return; }
     self.loading = YES;
     [self changed];
     CLDMusicFetch(t, file, ^(BOOL ok) {
         if (![CLDMusicTrackKey([self current]) isEqualToString:key]) return;
-        if (ok) { go(); return; }
+        if (ok) { [self playFile:file track:t key:key again:NO]; return; }
         CLDLog(@"music: the sound of «%@» did not come", t[@"title"] ?: @"");
         self.trouble = CLDL(@"Не получилось загрузить трек");
         self.loading = NO;
         [self changed];
     });
+}
+// `again`: the file has been rewritten once already
+- (void)playFile:(NSURL *)file track:(NSDictionary *)t key:(NSString *)key again:(BOOL)again {
+    NSError *err = nil;
+    // TikTok's own session is already for playback; it is set only when it is not (no change under TikTok's player)
+    // 2.1.80 (owner: «музыка просто не включается»): the category is set to playback every time (the silent switch and
+    // an «ambient» session from TikTok kept it mute), and the log says what happened
+    NSError *se = nil;
+    if (![AVAudioSession.sharedInstance.category isEqualToString:AVAudioSessionCategoryPlayback] ||
+        (AVAudioSession.sharedInstance.categoryOptions & AVAudioSessionCategoryOptionMixWithOthers))
+        [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault options:0 error:&se];
+    [AVAudioSession.sharedInstance setActive:YES error:&se];
+    if (se) CLDLog(@"music: audio session %@", se.localizedDescription);
+    unsigned long long bytes = [[NSFileManager.defaultManager attributesOfItemAtPath:file.path error:nil] fileSize];
+    AVAudioPlayer *p = [[AVAudioPlayer alloc] initWithContentsOfURL:file error:&err];
+    // 2.1.88: the files keep an .mp3 name whatever is inside (YouTube and SoundCloud give M4A too)
+    if (!p) p = [[AVAudioPlayer alloc] initWithContentsOfURL:file fileTypeHint:AVFileTypeAppleM4A error:&err];
+    if (!p) p = [[AVAudioPlayer alloc] initWithContentsOfURL:file fileTypeHint:AVFileTypeMPEGLayer3 error:&err];
+    // 2.1.127 (supporters' chat 10.12: «не играет музыка в ютуб мюзик», 6 logs «cannot play … OSStatus 1685348671»): the
+    // music API gives YouTube's sound as fragmented MP4 («ftypdash»), which this player does not open. It is written once
+    // into a plain M4A without re-encoding (the offline copy too), then played.
+    if (!p && !again) {
+        self.loading = YES;
+        [self changed];
+        __weak typeof(self) ws = self;
+        CLDMusicRemux(file, ^(BOOL ok) {
+            typeof(self) me = ws;
+            if (!me || ![CLDMusicTrackKey([me current]) isEqualToString:key]) return;
+            if (ok) { [me playFile:file track:t key:key again:YES]; return; }
+            CLDLog(@"music: cannot play %llu bytes (%@), and it could not be rewritten", bytes, err.localizedDescription);
+            me.trouble = CLDL(@"Не получилось включить трек");
+            me.loading = NO;
+            [me changed];
+        });
+        return;
+    }
+    if (!p) {
+        CLDLog(@"music: cannot play %llu bytes (%@)", bytes, err.localizedDescription);
+        self.trouble = CLDL(@"Не получилось включить трек");
+        self.loading = NO; [self changed]; return;
+    }
+    p.delegate = self;
+    p.enableRate = YES;
+    double sp = [t[@"speed"] respondsToSelector:@selector(doubleValue)] ? [t[@"speed"] doubleValue] : 1;
+    p.rate = MAX(0.5, MIN(2.0, sp > 0 ? sp : 1));
+    p.meteringEnabled = YES;
+    [p prepareToPlay];
+    BOOL played = [p play];
+    gMusicWants = played;
+    gMusicByVideo = NO;
+    CLDLog(@"music: «%@» %@ (%llu bytes, %.0f s, %@)", t[@"title"] ?: @"", played ? @"plays" : @"did not start", bytes, p.duration, AVAudioSession.sharedInstance.category);
+    self.player = p;
+    self.loading = NO;
+    [self startLink];
+    [self changed];
 }
 - (void)toggle {
     gMusicByVideo = NO;   // 21.12: the user's own play / pause — a video no longer decides
@@ -681,7 +755,10 @@ static void CLDMusicRemux(NSURL *file, void (^done)(BOOL ok)) {
     // comes near. Only the played part waves, and only while it plays: wavelength 36, height 3.2, one cycle in 1.3 s, the
     // wave easing to nothing over 18 pt at both of its ends; paused or held it straightens in 0.35 s.
     CGFloat W = self.bounds.size.width, H = self.bounds.size.height, mid = H / 2, x0 = 10, x1 = MAX(x0 + 1, W - 10);
-    CGFloat x = x0 + (x1 - x0) * _shown, kr = 7, air = 4;
+    // 24.12 (Saved 337259, the reference's TuneParts.Wave): the held knob pushes both lines away with it, the rest runs to the end
+    // and into its dot
+    CALayer *held = _knob.layer.presentationLayer ?: _knob.layer;
+    CGFloat x = x0 + (x1 - x0) * _shown, kr = 7 * MAX(1, MIN(1.35, held.transform.m11)), air = 4;
     UIColor *ink = self.ink ?: CLDTheme.shared.accentBright;
     CFTimeInterval now = CACurrentMediaTime(), dt = _ampAt > 0 ? MIN(0.2, now - _ampAt) : 1;
     _ampAt = now;
@@ -701,20 +778,20 @@ static void CLDMusicRemux(NSURL *file, void (^done)(BOOL ok)) {
         [w addLineToPoint:CGPointMake(waveEnd, wave(waveEnd))];
     }
     UIBezierPath *r = [UIBezierPath bezierPath];
-    CGFloat restFrom = x + kr + air, restTo = x1 - 2 - air - 2;
+    CGFloat restFrom = x + kr + air, restTo = x1;
     if (restTo > restFrom + 0.5) { [r moveToPoint:CGPointMake(restFrom, mid)]; [r addLineToPoint:CGPointMake(restTo, mid)]; }
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     _wave.path = w.CGPath; _wave.strokeColor = ink.CGColor;
     _rest.path = r.CGPath; _rest.strokeColor = (self.restInk ?: [ink colorWithAlphaComponent:0.3]).CGColor;
     [CATransaction commit];
     _knob.backgroundColor = ink;
-    _knob.bounds = CGRectMake(0, 0, kr * 2, kr * 2);
+    _knob.bounds = CGRectMake(0, 0, 14, 14);
     _knob.center = CGPointMake(x, mid);
-    _knob.layer.cornerRadius = kr;
+    _knob.layer.cornerRadius = 7;
     _dot.backgroundColor = ink;
-    _dot.frame = CGRectMake(x1 - 4, mid - 2, 4, 4);
+    _dot.frame = CGRectMake(x1 - 2, mid - 2, 4, 4);
     _dot.layer.cornerRadius = 2;
-    _dot.alpha = MAX(0, MIN(1, (x1 - 2 - x - kr - air) / 12.0));
+    _dot.alpha = x1 - x > kr + 6 ? 1 : 0;
 }
 @end
 
@@ -1823,7 +1900,7 @@ static CGFloat CLDTextHeight(NSString *text, UIFont *font, CGFloat width, CGFloa
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGRect b = self.view.bounds; UIEdgeInsets s = self.view.safeAreaInsets;
-    CGFloat W = b.size.width, H = b.size.height, top = s.top + 4, F = 24;
+    CGFloat W = b.size.width, H = b.size.height, top = s.top + 4, F = W > 640 ? floor((W - 560) / 2) : 24;   // 24.12: a column of 560 on an iPad
     [CATransaction begin]; [CATransaction setDisableActions:YES]; _bg.frame = b; [CATransaction commit];
     _close.frame = CGRectMake(F - 12, top + 2, 48, 48);
     _ambient.frame = CGRectMake(W - F + 12 - 48, top + 2, 48, 48);
@@ -1924,8 +2001,9 @@ static CGFloat CLDTextHeight(NSString *text, UIFont *font, CGFloat width, CGFloa
     // 18.12: no next track (end of the list, no repeat) — the button at 0.4; «to the profile» only for TikTok's sounds
     BOOL hasNext = [e hasNext];
     _next.alpha = hasNext ? 1 : 0.4;
-    BOOL tt = [CLDMusicSourceName(t) isEqualToString:@"TikTok"];
-    _profile.enabled = tt; _profile.alpha = tt ? 1 : 0.35;
+    // 24.12 (Saved 337166: a track from the phone, «я нажимаю, ничего не происходит»): the button was off for everything but
+    // TikTok's sounds, though a file and a SoundCloud track go to the profile just as well
+    _profile.enabled = t != nil; _profile.alpha = t ? 1 : 0.35;
     _play.accessibilityLabel = playing ? CLDL(@"Пауза") : CLDL(@"Играть");
     [_play setOn:playing animated:YES];   // playing: the rounded square; paused: round
     [self glowBreathe];
@@ -3121,6 +3199,18 @@ UIView *CLDSoundPageBlock(id musicModel, UIView *page) {
 void CLDSoundPageBlockSet(UIView *block, id musicModel) {
     if ([block isKindOfClass:CLDSoundBlock.class]) [(CLDSoundBlock *)block setModel:musicModel];
 }
+// 24.12 (Saved 337184, 337185: «звук двоится», his video: the player here plays, three seconds later TikTok's own disc starts
+// too). TikTok's player was still loading when it was told to pause, and began by itself once the sound had come. Two players
+// never sound together now: the page's own start waits while this sound is ours; a press on TikTok's disc hands the sound over.
+BOOL CLDSoundPageOurs(UIView *block) {
+    if (![block isKindOfClass:CLDSoundBlock.class] || ![(CLDSoundBlock *)block mine]) return NO;
+    CLDMusicEngine *e = CLDMusicEngine.shared;
+    return e.player.playing || e.loading;
+}
+void CLDSoundPageHandOver(void) {
+    CLDMusicEngine *e = CLDMusicEngine.shared;
+    if (e.player.playing) [e toggle];
+}
 
 void CLDMusicPlayList(NSArray<NSDictionary *> *tracks, NSInteger index, NSString *from) {
     if (!tracks.count) return;
@@ -3151,10 +3241,18 @@ void CLDMusicPublish(UIViewController *host, NSArray<NSDictionary *> *tracks) {
     if (!CLDVerifyToken(me)) { CLDVerifyPresent(host, ^(BOOL ok) { if (ok) CLDMusicPublish(host, tracks); }); return; }
     NSArray *todo = tracks.count > 20 ? [tracks subarrayWithRange:NSMakeRange(0, 20)] : tracks;
     NSMutableArray *out = [NSMutableArray array];
+    __block NSString *why = nil;   // what the last refusal said
     __block void (^next)(NSUInteger) = nil;
     __block __weak void (^wnext)(NSUInteger) = nil;
     next = ^(NSUInteger i) {
         if (i >= todo.count) {
+            // 24.12: when nothing was accepted, an empty list went to the server: it took the tracks already on the profile
+            // away and said «Готово»
+            if (!out.count) {
+                CLDMusicSay(host, CLDL(@"Трек не загрузился"), why ?: CLDL(@"Не получилось загрузить трек"));
+                next = nil;
+                return;
+            }
             CLDMusicSave(host, out, ^{
                 [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
                 CLDMusicSay(host, CLDL(@"Готово"), todo.count == 1 ? CLDL(@"Трек теперь в твоём профиле") : CLDL(@"Плейлист теперь в твоём профиле."));
@@ -3180,12 +3278,12 @@ void CLDMusicPublish(UIViewController *host, NSArray<NSDictionary *> *tracks) {
         NSURL *file = CLDMusicOfflineFile(t) ?: CLDMusicFile(CLDMusicTrackKey(t));
         void (^upload)(void) = ^{
             NSData *d = [NSData dataWithContentsOfURL:file];
-            if (d.length < 1000 || d.length > 15 * 1024 * 1024) { go(i + 1); return; }
+            if (d.length < 1000 || d.length > 15 * 1024 * 1024) { if (d.length > 1000) why = CLDL(@"Файл больше 15 МБ."); go(i + 1); return; }
             BOOL mp4 = d.length > 12 && memcmp((const char *)d.bytes + 4, "ftyp", 4) == 0;   // 2.1.88: M4A inside an .mp3 name
             NSString *mime = mp4 || [file.pathExtension.lowercaseString isEqualToString:@"m4a"] ? @"audio/mp4" : @"audio/mpeg";
             CLDMusicUpload(d, mime, 0, ^(NSInteger code, NSDictionary *j) {
                 if (code == 200 && [j[@"url"] isKindOfClass:NSString.class]) [out addObject:@{ @"title": full, @"url": j[@"url"] }];
-                else CLDLog(@"music: «%@» not uploaded (%ld)", full, (long)code);
+                else { why = CLDMusicError(code, j); CLDLog(@"music: «%@» not uploaded (%ld)", full, (long)code); }
                 go(i + 1);
             });
         };
@@ -3193,6 +3291,7 @@ void CLDMusicPublish(UIViewController *host, NSArray<NSDictionary *> *tracks) {
         CLDMusicFetch(t, file, ^(BOOL ok) { if (ok) upload(); else go(i + 1); });
     };
     wnext = next;
+    CLDMusicTell(host, CLDL(@"Добавляю в профиль…"));   // the upload takes a few seconds, the press is answered at once
     next(0);
 }
 

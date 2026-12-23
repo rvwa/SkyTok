@@ -47,6 +47,8 @@ BOOL CLDHostThemeLight(void) {
 
 #pragma mark - watching
 
+BOOL CLDThemeStrongChanged(void);   // CLDTheme.m
+static void CLDRepaintWith(UIView *root, NSDictionary *map);
 static NSHashTable<UIView *> *gKept;
 static int gTold = -1;   // the theme the open screens were painted in
 static void CLDHostThemeCheck(void) {
@@ -86,6 +88,14 @@ void CLDHostThemeWatch(void) {
     static __weak CLDThemeProbe *probe;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        // «Increase Contrast» turned while a screen of the mod is open
+        CLDThemeStrongChanged();
+        [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityDarkerSystemColorsStatusDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *x) {
+            if (!CLDThemeStrongChanged() || CLDTheme.shared.design != CLDDesignMaterial) return;
+            BOOL light = CLDHostThemeLight(), strong = UIAccessibilityDarkerSystemColorsEnabled();
+            [NSNotificationCenter.defaultCenter postNotificationName:CLDHostThemeDidChangeNotification object:nil userInfo:@{ @"wasLight": @(light) }];
+            for (UIView *v in gKept.allObjects) CLDRepaintWith(v, [CLDTheme.shared rolesFromLight:light strong:!strong]);
+        }];
         for (NSNotificationName n in @[UIApplicationDidBecomeActiveNotification, UIApplicationWillEnterForegroundNotification])
             [NSNotificationCenter.defaultCenter addObserverForName:n object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *x) {
                 dispatch_async(dispatch_get_main_queue(), ^{ CLDHostThemeCheck(); });
@@ -202,11 +212,11 @@ static void CLDRepaintView(UIView *v, NSDictionary *map) {
     [v setNeedsLayout];
     [v setNeedsDisplay];
 }
-void CLDRepaintRoles(UIView *root, BOOL wasLight) {
+static void CLDRepaintWith(UIView *root, NSDictionary *map) {
     if (!root || CLDTheme.shared.design != CLDDesignMaterial) return;
-    NSDictionary *map = [CLDTheme.shared rolesFromLight:wasLight];
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     CLDRepaintView(root, map);
     [CATransaction commit];
 }
+void CLDRepaintRoles(UIView *root, BOOL wasLight) { CLDRepaintWith(root, [CLDTheme.shared rolesFromLight:wasLight]); }

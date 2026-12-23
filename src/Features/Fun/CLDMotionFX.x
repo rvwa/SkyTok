@@ -52,7 +52,7 @@ __attribute__((unused)) static BOOL CLDFXIsFollow(UIControl *c) {
     NSString *n = NSStringFromClass(c.class);
     if ([n containsString:@"Follow"]) return YES;
     for (UIView *v = c.superview; v && v != c.window; v = v.superview)
-        if ([NSStringFromClass(v.class) containsString:@"FollowPrompt"] || [NSStringFromClass(v.class) containsString:@"FollowButton"]) return YES;
+        if (CLDClassHas(v.class, @"FollowPrompt") || CLDClassHas(v.class, @"FollowButton")) return YES;
     return NO;
 }
 

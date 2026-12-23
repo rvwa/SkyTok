@@ -17,6 +17,7 @@
 @property (nonatomic, assign) long long expectedBytes;   // fallback when server omits length
 @property (nonatomic, assign) BOOL busy;
 @property (nonatomic, copy)   NSString *audioFileName;   // non-nil = this download is the sound
+@property (nonatomic, strong) NSMutableArray<NSString *> *audioNext;   // 24.12: where else the sound is, the video itself last
 @property (nonatomic, strong) NSMutableArray<NSString *> *videoFallbacks;   // 2.1.1: next URLs if a file has no sound
 @property (nonatomic, strong) NSArray<NSString *> *soundStreams;   // 2.1.126: the post's own sound, to put under a silent picture
 @end
@@ -236,6 +237,7 @@ static NSInteger CLDNum(id o, NSString *k) {
         }
     } @catch (__unused NSException *e) {}
     self.videoFallbacks = [next.array mutableCopy];
+    self.audioNext = nil;
     self.soundStreams = [CLDDownloader soundStreamsForAweme:aweme];
     self.audioFileName = nil;
     [self startURL:urlStr expected:[CLDDownloader expectedSizeForAweme:aweme] title:CLDL(@"Видео") subtitle:CLDL(@"без водяного знака")];
@@ -243,15 +245,31 @@ static NSInteger CLDNum(id o, NSString *k) {
 
 - (void)downloadAudioFromAweme:(AWEAwemeModel *)aweme {
     if (self.busy) { return; }
-    NSString *urlStr = nil, *name = nil;
+    // 24.12 (the chat 23.12: «просто не получается скачать аудио»): only the first address of the sound's own file was tried. A
+    // sound without a file (muted in a country, taken down, a photo post's) has none, and an old address answers 403. Now every
+    // address is tried, then the post's own sound streams, and in the end the sound is taken out of the video.
+    NSString *name = nil;
     long long size = 0;
+    NSMutableOrderedSet<NSString *> *all = [NSMutableOrderedSet orderedSet];
     @try {
         AWEMusicModel *m = aweme.music;
-        for (NSString *u in m.playURL.URLList) { if ([u hasPrefix:@"http"]) { urlStr = u; break; } }
+        for (NSString *u in m.playURL.URLList) if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"]) [all addObject:u];
         name = m.musicName;
         size = m.playURL.remoteFileSize;
     } @catch (NSException *e) { CLDLog(@"resolve audio failed: %@", e.reason); }
-    if (!urlStr) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:@"Нет ссылки на звук"]; return; }
+    if (all.count > 3) [all removeObjectsInRange:NSMakeRange(3, all.count - 3)];
+    for (NSString *u in [CLDDownloader soundStreamsForAweme:aweme]) [all addObject:u];
+    @try {
+        AWEVideoModel *v = aweme.video;
+        for (AWEURLModel *m in @[ v.h264URL ?: (id)NSNull.null, v.playURL ?: (id)NSNull.null, v.downloadNoWatermarkURL ?: (id)NSNull.null ]) {
+            if ([m isKindOfClass:NSNull.class]) continue;
+            for (NSString *u in m.URLList) if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"]) { [all addObject:u]; break; }
+        }
+    } @catch (__unused NSException *e) {}
+    NSString *urlStr = all.firstObject;
+    if (!urlStr) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Нет ссылки на звук")]; return; }
+    self.audioNext = [all.array mutableCopy];
+    [self.audioNext removeObjectAtIndex:0];
 
     NSString *ext = [NSURL URLWithString:urlStr].pathExtension.lowercaseString;
     if (![@[@"mp3", @"m4a", @"aac", @"wav"] containsObject:ext]) ext = @"m4a";
@@ -281,7 +299,59 @@ static NSInteger CLDNum(id o, NSString *k) {
     CLDLog(@"download started: %@", url.host);
 }
 
-- (void)finishBusy { self.busy = NO; self.hud = nil; self.videoFallbacks = nil; self.soundStreams = nil; }
+- (void)finishBusy { self.busy = NO; self.hud = nil; self.videoFallbacks = nil; self.soundStreams = nil; self.audioNext = nil; }
+
+// The next place the sound may be in; NO = none left.
+- (BOOL)nextAudio:(NSString *)why {
+    while (self.audioFileName && self.audioNext.count) {
+        NSURL *u = [NSURL URLWithString:self.audioNext.firstObject];
+        [self.audioNext removeObjectAtIndex:0];
+        if (!u) continue;
+        CLDLog(@"audio: %@, trying %@ (%lu left)", why, u.host, (unsigned long)self.audioNext.count);
+        [[self.session downloadTaskWithURL:u] resume];
+        return YES;
+    }
+    return NO;
+}
+// The file as it came: a sound goes to the share sheet under the name of what it really is, a video gives its sound away.
+- (void)audioArrived:(NSURL *)file {
+    NSFileHandle *h = [NSFileHandle fileHandleForReadingAtPath:file.path];
+    NSData *head = [h readDataOfLength:12];
+    [h closeFile];
+    const uint8_t *b = head.length >= 12 ? head.bytes : NULL;
+    NSString *ext = file.pathExtension;
+    if (b && !memcmp(b + 4, "ftyp", 4)) ext = @"m4a";
+    else if (b && (!memcmp(b, "ID3", 3) || (b[0] == 0xFF && (b[1] & 0xE6) == 0xE2))) ext = @"mp3";
+    else if (b && b[0] == 0xFF && (b[1] & 0xF6) == 0xF0) ext = @"aac";
+    NSURL *named = [[file URLByDeletingPathExtension] URLByAppendingPathExtension:ext];
+    if (![named isEqual:file]) {
+        [NSFileManager.defaultManager removeItemAtURL:named error:nil];
+        if (![NSFileManager.defaultManager moveItemAtURL:file toURL:named error:nil]) named = file;
+    }
+    AVURLAsset *a = [AVURLAsset URLAssetWithURL:named options:nil];
+    if (![a tracksWithMediaType:AVMediaTypeAudio].count) {
+        [NSFileManager.defaultManager removeItemAtURL:named error:nil];
+        if ([self nextAudio:@"no sound in the file"]) return;
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:CLDL(@"В этой публикации нет звука")]; [self finishBusy]; });
+        return;
+    }
+    if (![a tracksWithMediaType:AVMediaTypeVideo].count) { [self shareAudioFile:named]; return; }
+    NSURL *out = [NSURL fileURLWithPath:[[named.path stringByDeletingPathExtension] stringByAppendingString:@" .m4a"]];
+    [NSFileManager.defaultManager removeItemAtURL:out error:nil];
+    AVAssetExportSession *ex = [[AVAssetExportSession alloc] initWithAsset:a presetName:AVAssetExportPresetAppleM4A];
+    ex.outputURL = out;
+    ex.outputFileType = AVFileTypeAppleM4A;
+    ex.timeRange = CMTimeRangeMake(kCMTimeZero, a.duration);
+    if (!ex) { dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:CLDL(@"Ошибка файла")]; [self finishBusy]; }); return; }
+    [ex exportAsynchronouslyWithCompletionHandler:^{
+        BOOL ok = ex.status == AVAssetExportSessionStatusCompleted;
+        CLDLog(@"audio: taken out of the video (%@)", ok ? @"done" : ex.error.localizedDescription);
+        [NSFileManager.defaultManager removeItemAtURL:named error:nil];
+        if (!ok) { dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:CLDL(@"Ошибка файла")]; [self finishBusy]; }); return; }
+        [NSFileManager.defaultManager moveItemAtURL:out toURL:named error:nil];   // its own name again
+        [self shareAudioFile:[NSFileManager.defaultManager fileExistsAtPath:named.path] ? named : out];
+    }];
+}
 
 // 2.1.126: the post's separate sound streams (TikTok 48 sends some posts' picture and sound apart), best bitrate first, then
 // the post's music file
@@ -504,6 +574,7 @@ static NSData *CLDPhotoFileData(NSData *d, UIImage *img) {
     NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)task.response).statusCode : 200;
     if (status >= 400) {
         CLDLog(@"download http %ld", (long)status);
+        if ([self nextAudio:[NSString stringWithFormat:@"the server answered %ld", (long)status]]) return;
         dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:[NSString stringWithFormat:CLDL(@"Сервер ответил %ld"), (long)status]]; [self finishBusy]; });
         return;
     }
@@ -517,7 +588,7 @@ static NSData *CLDPhotoFileData(NSData *d, UIImage *img) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:CLDL(@"Ошибка файла")]; [self finishBusy]; });
         return;
     }
-    if (self.audioFileName) { [self shareAudioFile:dst]; return; }
+    if (self.audioFileName) { [self audioArrived:dst]; return; }
     // 2.1.1: a picture-only stream → the next URL (the HUD stays; the user just sees it take a little longer).
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:dst options:nil];
     BOOL hasAudio = [asset tracksWithMediaType:AVMediaTypeAudio].count > 0;
@@ -540,6 +611,7 @@ static NSData *CLDPhotoFileData(NSData *d, UIImage *img) {
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     if (error) {
         CLDLog(@"download failed: %@", error.localizedDescription);
+        if ([self nextAudio:error.localizedDescription]) return;
         dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:CLDL(@"Ошибка загрузки")]; [self finishBusy]; });
     }
 }
@@ -677,6 +749,8 @@ static NSData *CLDPhotoFileData(NSData *d, UIImage *img) {
 }
 
 // Shallow ivar scan of one object for an instance of `cls`.
+// 24.12 (report D4DA1244 of 2.4, two fingers twice on the screen): the values were asked -isKindOfClass:, and a proxy among
+// them threw. Fields whose declared class has nothing to do with `cls` are not read at all, the rest are told by the runtime.
 + (id)scanObject:(id)obj forClass:(Class)cls {
     if (!obj) return nil;
     unsigned int n = 0;
@@ -684,11 +758,21 @@ static NSData *CLDPhotoFileData(NSData *d, UIImage *img) {
     id result = nil;
     for (unsigned int i = 0; i < n && !result; i++) {
         const char *enc = ivar_getTypeEncoding(ivars[i]);
-        if (!enc || enc[0] != '@') continue;         // objects only
-        @try {
-            id val = object_getIvar(obj, ivars[i]);
-            if ([val isKindOfClass:cls]) result = val;
-        } @catch (__unused NSException *e) {}
+        if (!enc || enc[0] != '@' || enc[1] == '?') continue;         // objects only, no blocks
+        if (enc[1] == '"' && enc[2] != '<') {
+            char name[160] = {0};
+            const char *end = strpbrk(enc + 2, "\"<");
+            size_t len = end ? (size_t)(end - enc - 2) : 0;
+            if (!len || len >= sizeof name) continue;
+            memcpy(name, enc + 2, len);
+            Class said = objc_getClass(name);
+            BOOL near = NO;
+            for (Class c = said; c && !near; c = class_getSuperclass(c)) near = c == cls;
+            for (Class c = cls; c && said && !near; c = class_getSuperclass(c)) near = c == said;
+            if (!near) continue;
+        }
+        id val = object_getIvar(obj, ivars[i]);
+        for (Class c = val ? object_getClass(val) : Nil; c; c = class_getSuperclass(c)) if (c == cls) { result = val; break; }
     }
     free(ivars);
     return result;

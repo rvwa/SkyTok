@@ -122,29 +122,37 @@ struct ProgressCard: View {
         return AnyView(plainExported(url))
     }
 
+    private func isDeb(_ url: URL) -> Bool { url.pathExtension == "deb" }
+
     private func plainExported(_ url: URL) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Color.clear.frame(height: 0).onAppear { BuildLog.add("result card shown") }
             HStack(spacing: 12) {
                 SparkIcon(systemName: "checkmark.seal.fill")
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(T("IPA собран")).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
+                    Text(isDeb(url) ? T("Пакет .deb собран") : T("IPA собран")).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
                     Text("\(url.lastPathComponent) · \(Format.bytes(fileSize(url)))")
                         .font(Font2.rounded(13)).foregroundColor(Palette.muted).lineLimit(1).truncationMode(.middle)
                 }
             }
-            Label(model.exportedWithExtensions
-                  ? T("С виджетами и share-extension.")
-                  : T("Без виджетов и share-extension."),
-                  systemImage: model.exportedWithExtensions ? "rectangle.stack.badge.plus" : "app")
-                .font(Font2.rounded(13, .medium)).foregroundColor(Palette.text)
-                .fixedSize(horizontal: false, vertical: true)
+            if isDeb(url) {
+                Text(T("Внутри TikTok, в который мод уже встроен. Открой файл в Sileo или Filza и установи. Нужны AppSync Unified и appinst."))
+                    .font(Font2.rounded(13)).foregroundColor(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Label(model.exportedWithExtensions
+                      ? T("С виджетами и share-extension.")
+                      : T("Без виджетов и share-extension."),
+                      systemImage: model.exportedWithExtensions ? "rectangle.stack.badge.plus" : "app")
+                    .font(Font2.rounded(13, .medium)).foregroundColor(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             // 1.2.0 (owner): «когда IPA без подписи готов — кнопка "Сохранить" (проводник, выбираешь место)».
             Button { model.saveExport(url) } label: {
                 Label(T("Сохранить"), systemImage: "folder.badge.plus")
             }
             .buttonStyle(PrimaryButtonStyle(enabled: true))
-            Text(T("Откроется «Файлы»: выбери, куда сохранить IPA."))
+            Text(isDeb(url) ? T("Откроется «Файлы»: выбери, куда сохранить .deb.") : T("Откроется «Файлы»: выбери, куда сохранить IPA."))
                 .font(Font2.rounded(12)).foregroundColor(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             if let folder = model.savedExportTo {
@@ -260,6 +268,7 @@ struct ProgressCard: View {
 
     private var patchDetail: String {
         if case .patching(let s) = model.phase {
+            if s == .zip && model.packingDeb { return T("Упаковка .deb… %@%%", String(Int(model.packProgress * 100))) }
             if s == .zip && model.packProgress >= 0.999 { return T("IPA упакован, завершаю…") }
             return s == .zip ? T("Упаковка IPA… %@%%", String(Int(model.packProgress * 100))) : s.title + "…"
         }

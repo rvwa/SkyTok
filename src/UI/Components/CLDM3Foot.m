@@ -209,11 +209,15 @@ void CLDM3DialogIn(UIView *dim, UIView *card) {
     Shade(dim);
     dim.alpha = card.alpha = 0;
     card.transform = CGAffineTransformMakeScale(0.9, 0.9);
-    Run(0.22, CLDCurveOut, ^{ dim.alpha = 1; }, nil);
-    Run(0.24, CLDCurveEM, ^{ card.alpha = 1; card.transform = CGAffineTransformIdentity; }, nil);
+    // 24.12 (owner: «почему когда нажимаешь на бейдж, резко открывается менюшка»): the emphasized curve goes 70 % of the way
+    // in its first frames; the card comes up on Material's slow spring instead, its opacity on the slow effects one
+    if (CLDMenuCalm()) { dim.alpha = card.alpha = 1; card.transform = CGAffineTransformIdentity; return; }
+    Run(0.3, CLDCurveBoth, ^{ dim.alpha = 1; }, nil);
+    CLDSpringRun(CLDSpringSlowEffect, ^{ card.alpha = 1; }, nil);
+    CLDSpringRun(CLDSpringSlow, ^{ card.transform = CGAffineTransformIdentity; }, nil);
 }
 void CLDM3DialogOut(UIView *dim, UIView *card, void (^done)(void)) {
-    Run(0.15, CLDCurveIn, ^{ dim.alpha = 0; card.alpha = 0; card.transform = CGAffineTransformMakeScale(0.94, 0.94); }, done);
+    Run(0.2, CLDCurveBoth, ^{ dim.alpha = 0; card.alpha = 0; card.transform = CGAffineTransformMakeScale(0.94, 0.94); }, done);
 }
 
 #pragma mark - choice

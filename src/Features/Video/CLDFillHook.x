@@ -14,7 +14,8 @@
 // the video (the "doubled" feed frame, and the blurred patch under the comment / sticker
 // panel), so they are hidden while this element fills — and shown again if it stops.
 //
-// Always on since 0.3 (feature.fillVideo, no longer in the menu).
+// 24.12: a switch again («Видео на весь экран» in «Лента и видео», on by default), and never where the picture would lose more
+// than a fifth of itself: an iPad, a phone on its side, a folded window.
 // VERIFY ON DEVICE: the enum numbering (an unexpected value is passed through
 // untouched), and the band right under the status bar — if TikTok places the
 // player container below it, that band is layout, not scaling, and stays.
@@ -38,6 +39,17 @@ static void CLDBandViews(id el, BOOL filling) {
     objc_setAssociatedObject(el, kFillingKey, filling ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+// how much of the picture is cut off when it fills the window
+static CGFloat CLDCutBy(CGSize video) {
+    UIWindow *win = nil;
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes)
+        if ([sc isKindOfClass:UIWindowScene.class]) for (UIWindow *w in ((UIWindowScene *)sc).windows) if (w.isKeyWindow) win = w;
+    CGSize s = win ? win.bounds.size : UIScreen.mainScreen.bounds.size;
+    if (s.width < 1 || s.height < 1) return 0;
+    CGFloat a = video.height / video.width, b = s.height / s.width;
+    return 1 - MIN(a / b, b / a);
+}
+
 %hook TTKFeedInteractionPlayerContainerElement
 - (NSInteger)p_effectivePlayerScalingMode {
     NSInteger mode = %orig;
@@ -46,7 +58,7 @@ static void CLDBandViews(id el, BOOL filling) {
         @try {
             id v = [(id)self valueForKey:@"videoSize"];
             CGSize s = [v isKindOfClass:NSValue.class] ? [v CGSizeValue] : CGSizeZero;
-            fill = s.width > 1 && s.height / s.width >= 1.6;
+            fill = s.width > 1 && s.height / s.width >= 1.6 && CLDCutBy(s) <= 0.2;
         } @catch (__unused NSException *e) {}
     }
     CLDBandViews(self, fill);

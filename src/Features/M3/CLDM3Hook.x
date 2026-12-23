@@ -70,6 +70,7 @@ static UIColor *CLDTone(CGFloat s, CGFloat b) {
 static const void *kUnreadKey = &kUnreadKey;   // on a TikTok tab button: @[show, count]
 
 // 2.1.8: unread messages over all chats (TikTok's inbox data manager), at most once a second.
+BOOL CLDInboxLeftOut(id chat);   // CLDHideUI.x: a chat the mod leaves out of the inbox
 static NSInteger CLDInboxUnreadCount(void) {
     static NSInteger cached; static CFTimeInterval at;
     CFTimeInterval now = CACurrentMediaTime();
@@ -95,7 +96,7 @@ static NSInteger CLDInboxUnreadCount(void) {
                 if ([v respondsToSelector:@selector(integerValue)]) n = [v integerValue];
             }
             BOOL muted = [c respondsToSelector:NSSelectorFromString(@"mute")] && [[c valueForKey:@"mute"] boolValue];
-            if (n > 0 && n < 100000 && !muted) sum += n;
+            if (n > 0 && n < 100000 && !muted && !CLDInboxLeftOut(c)) sum += n;
         }
     } @catch (__unused NSException *e) {}
     cached = sum;
@@ -132,7 +133,7 @@ static NSArray<UIView *> *CLDTabButtons(UIView *bar) {
         BOOL ordered = YES;
         CGFloat lastX = -CGFLOAT_MAX;
         for (UIView *v in out) {
-            if (objc_getAssociatedObject(v, kGhostKey) || [NSStringFromClass(v.class) containsString:@"Plus"]) continue;
+            if (objc_getAssociatedObject(v, kGhostKey) || CLDClassHas(v.class, @"Plus")) continue;
             if (v.frame.origin.x < lastX - 0.5) { ordered = NO; break; }
             lastX = v.frame.origin.x;
         }
@@ -159,7 +160,7 @@ static NSString *CLDTabTitle(UIView *btn) {
 }
 
 static BOOL CLDIsPlus(UIView *btn, NSString *title) {
-    return [NSStringFromClass(btn.class) containsString:@"Plus"] || (!title.length && CLDKV(btn, @"type") && [CLDKV(btn, @"type") integerValue] == 2);
+    return CLDClassHas(btn.class, @"Plus") || (!title.length && CLDKV(btn, @"type") && [CLDKV(btn, @"type") integerValue] == 2);
 }
 
 static UITabBarController *CLDTabController(UIView *bar) {
@@ -178,7 +179,7 @@ static UITabBarController *CLDTabController(UIView *bar) {
 static UIImage *CLDSVGImage(const char *d, CGFloat size) {
     static NSCache<NSString *, UIImage *> *cache;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ cache = [NSCache new]; });
+    dispatch_once(&once, ^{ cache = CLDCacheOf(40); });
     NSString *key = [NSString stringWithFormat:@"%p|%.1f", d, size];
     UIImage *hit = [cache objectForKey:key];
     if (hit) return hit;
@@ -260,13 +261,39 @@ static UIImage *CLDTabGlyph(NSInteger role, BOOL on, CGFloat size) {
 
 static NSInteger CLDTabRole(NSString *t) {
     NSString *s = t.lowercaseString;
-    NSArray *keys = @[@[@"глав", @"home"], @[@"друз", @"friend", @"подпис", @"follow"], @[@"вход", @"inbox"],
+    NSArray *keys = @[@[@"глав", @"home", @"голов", @"галоў"], @[@"друз", @"friend", @"подпис", @"follow", @"друж", @"сябр"], @[@"вход", @"inbox", @"вхід", @"уваход"],
                       @[@"проф", @"profile", @"я"], @[@"магаз", @"shop"], @[@"интерес", @"explore", @"обзор"]];
     for (NSUInteger i = 0; i < keys.count; i++)
         for (NSString *k in keys[i])
             if ([s isEqualToString:k] || ([k length] > 1 && [s hasPrefix:k])) return (NSInteger)i;
     return -1;
 }
+
+// 24.12 (Saved 337252: «на иконках таббара почему-то кружки иногда», «Головна» and the inbox as empty rings): a tab was
+// known by its Russian or English title alone. In another language, or while TikTok blanks the title to refresh, there was
+// no name to go by and the icon was a ring. TikTok keeps the tabs in one order, so the place tells the rest.
+static const void *kTabRoleKey = &kTabRoleKey;
+static NSInteger CLDRoleOfScreen(UIViewController *vc);
+static UIView *CLDBarOf(UIView *v);
+static NSInteger CLDTabRoleOf(UIView *btn) {
+    if (!btn) return -1;
+    NSString *title = CLDTabTitle(btn);
+    NSInteger role = CLDTabRole(title);
+    if (role >= 0) { objc_setAssociatedObject(btn, kTabRoleKey, @(role), OBJC_ASSOCIATION_RETAIN_NONATOMIC); return role; }
+    NSNumber *was = objc_getAssociatedObject(btn, kTabRoleKey);
+    if (was) return was.integerValue;
+    if (CLDIsPlus(btn, title)) return -1;
+    NSMutableArray<UIView *> *tabs = [NSMutableArray array];
+    for (UIView *b in CLDTabButtons(CLDBarOf(btn))) if (!CLDIsPlus(b, CLDTabTitle(b))) [tabs addObject:b];
+    NSUInteger at = [tabs indexOfObjectIdenticalTo:btn], n = tabs.count;
+    if (at == NSNotFound || n < 3) return -1;
+    if (at == 0) return 0;
+    if (at == n - 1) return 3;
+    if (at == n - 2) return 2;
+    NSInteger seen = CLDRoleOfScreen(CLDKV(btn, @"viewController"));
+    return seen == 4 ? 4 : 1;
+}
+NSInteger CLDTabRoleOfButton(UIView *btn) { return CLDTabRoleOf(btn); }   // CLDReadAll.x
 
 // "+" (AWETabBarPlusButton) is wired by target–action from outside, not through its own
 // onTouchUpInside:, which does nothing for it — so its control actions are sent first.
@@ -357,11 +384,20 @@ UIImage *CLDMyAvatarNow(void (^ready)(UIImage *img)) {
 static BOOL CLDNeedsAvatar(NSArray<UIView *> *btns) {
     CLDForgetStaleAvatar();
     if (gAvatar && !gAvatarStale) return NO;
-    for (UIView *b in btns) if (CLDTabRole(CLDTabTitle(b)) == 3) return YES;
+    for (UIView *b in btns) if (CLDTabRoleOf(b) == 3) return YES;
     return NO;
 }
 
 #pragma mark - tab bar: our capsule
+
+// 24.12: one edge of the running indicator: a damped spring from `a` to `b`, thrown with the speed `v`
+typedef struct { CGFloat a, b, v, z, w; } CLDEdge;
+static CGFloat CLDEdgeAt(CLDEdge e, CGFloat t, CGFloat *speed) {
+    CGFloat wd = e.w * sqrt(1 - e.z * e.z), A = e.a - e.b, B = (e.v + e.z * e.w * A) / wd;
+    CGFloat k = exp(-e.z * e.w * t), c = cos(wd * t), s = sin(wd * t);
+    if (speed) *speed = k * ((B * wd - e.z * e.w * A) * c - (A * wd + e.z * e.w * B) * s);
+    return e.b + k * (A * c + B * s);
+}
 
 @interface CLDM3Item : UIControl
 @property (nonatomic, strong) UIView *pill;
@@ -425,12 +461,13 @@ static NSInteger CLDBarDesign(void) {
 // navigation bar. It takes the screen's whole width down to the screen's foot on a ground of its own (the strip stays under it
 // on every tab), each tab an icon in a 56 × 32 indicator with its title under it, «+» a filled key in the middle.
 // «tabbar.m3Capsule» brings the floating capsule back.
-static BOOL CLDM3FlatBar(void) {
+BOOL CLDM3FlatBar(void) {   // also CLDAmbient.x
     return CLDBarDesign() == 0 && ![CLDSettings.shared boolForKey:@"tabbar.m3Capsule"];
 }
 // 23.12 (owner: «она слишком жирная в высоту»): the reference's bar is 50 in all; ours stood on TikTok's 49 + 34. The row stays
 // 49, under it 15 are left (the home indicator starts 13 above the screen's edge): 64, Google's short navigation bar.
 static const CGFloat kFlatRow = 49, kFlatTall = 64;
+static const CGFloat kWideBar = 440;   // 24.12: how wide a floating capsule gets on an iPad
 static BOOL CLDFlatIsPad(void) { return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad; }
 // a phone with a home indicator, told by its screen: at the first layout no window says it yet
 static BOOL CLDFlatIsTall(void) {
@@ -922,6 +959,7 @@ static id CLDBarMesh(CGSize s) {
 @implementation CLDBarLens {
     UIVisualEffectView *_body;   // 22.12: the system's clear glass under the copy (CLDSystemGlass)
     BOOL _bodyOn;
+    NSUInteger _bodyTurn;
     UIView *_clip, *_veil, *_warp;
     UIView *_twin;
     CAShapeLayer *_veilMask, *_shineMask, *_lineMask;
@@ -977,6 +1015,7 @@ static id CLDBarMesh(CGSize s) {
     return self;
 }
 - (UIView *)twinHost { return _twin; }
+- (void)dropBody:(NSUInteger)turn { if (turn == _bodyTurn && !_bodyOn) _body.effect = nil; }
 static CGFloat CLDPixel(CGFloat v) { CGFloat s = UIScreen.mainScreen.scale; return round(v * s) / s; }
 - (void)placeOverBar:(UIView *)bar rect:(CGRect)r magnify:(CGFloat)m strength:(CGFloat)st {
     UIView *host = bar.superview;
@@ -1049,11 +1088,19 @@ static CGFloat CLDPixel(CGFloat v) { CGFloat s = UIScreen.mainScreen.scale; retu
         BOOL want = st > 0.02 && _fade > 0.01;
         if (want != _bodyOn) {
             _bodyOn = want;
-            UIVisualEffect *glass = want ? [CLDTheme glassEffectTint:nil clear:YES interactive:NO] : nil;
-            if (want && !UIAccessibilityIsReduceMotionEnabled())
-                [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                                 animations:^{ self->_body.effect = glass; } completion:nil];
-            else _body.effect = glass;
+            // 24.12 (bug report 23.12: «ликвид гласс, если переключать вкладки быстро, телефон люто начинает лагать»): every
+            // tap built the system's glass anew and took it down 0.3 s later. Between quick switches it stays (the lens itself
+            // is hidden) and goes a second and a half after the last one.
+            if (want && !_body.effect) {
+                UIVisualEffect *glass = [CLDTheme glassEffectTint:nil clear:YES interactive:NO];
+                if (!UIAccessibilityIsReduceMotionEnabled())
+                    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                                     animations:^{ self->_body.effect = glass; } completion:nil];
+                else _body.effect = glass;
+            }
+            NSUInteger mine = ++_bodyTurn;
+            __weak typeof(self) ws = self;
+            if (!want) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws dropBody:mine]; });
         }
     } else if (_body) {
         _body.hidden = YES;
@@ -1150,7 +1197,12 @@ static void CLDNativeCheck(UITabBar *tb) {
     BOOL _glassLight;                  // light glass and dark glyphs (light theme outside the feeds)
     BOOL _flatLight;                   // 22.12: the Material 3 bar's light ground (light theme outside the feeds)
     UIColor *_flatQuiet, *_flatInk, *_flatWord;   // 23.12: a closed tab; an open one's icon; its title
-    CGFloat _flatPillW, _flatPillH;    // the indicator when the tab is open
+    CGFloat _flatPillW, _flatPillH, _flatMid;    // the indicator when the tab is open, and its middle in the row
+    UIView *_flow;                     // 24.12: the one indicator, it runs from tab to tab (flowTo:)
+    UIColor *_flatPillC;
+    __weak CLDM3Item *_flowTo;         // the tab it stands on or runs to
+    CLDEdge _flowL, _flowR;
+    CFTimeInterval _flowAt;
     NSInteger _styleBuilt;
     BOOL _sysBuilt;                    // 22.12: the glass style was built on the system's glass (CLDSystemGlass)
     BOOL _switchPending;     // a tab switch animation is scheduled for the next run-loop turn
@@ -1167,6 +1219,8 @@ static void CLDNativeCheck(UITabBar *tb) {
     CAShapeLayer *_cut;            // 2.1.44: the tabs under the lens are cut out (the lens draws its own copy of them)
     NSMutableArray<UIView *> *_twins;   // 2.1.44: that copy, one view per tab, in the lens
     UIView *_twinPill;             // and of the resting drop
+    CFTimeInterval _twinAt;        // when the copy was last made whole
+    NSInteger _twinSel;
     BOOL _tActive;                 // 2.1.44: a tap's trip: the drop rises into the lens, goes over, settles into the tab
     CFTimeInterval _pickedAt;      // 2.1.45: when a tab was tapped (TikTok's report of the old one is not believed just then)
     CFTimeInterval _tStart;
@@ -1257,6 +1311,7 @@ static BOOL CLDGestureOutside(UIGestureRecognizer *o, UIView *bar) { return !o.v
         it.pill.layer.cornerCurve = kCACornerCurveContinuous;
         it.reach = UIEdgeInsetsZero;
     }
+    if (_styleBuilt == 5) { [_flow removeFromSuperview]; _flow = nil; _flowTo = nil; }
     _styleBuilt = d;
     if (d == 1 || d == 4) {
         BOOL sys = d == 4;
@@ -1370,7 +1425,7 @@ static BOOL CLDHasPictureUnder(UIView *root, CGRect area, NSInteger budget) {
     CGRect area = CGRectInset([self convertRect:self.bounds toView:nil], -8, -8);
     BOOL worth = YES;
     if (page.window) {
-        NSInteger role = _selected >= 0 && _selected < (NSInteger)_items.count ? CLDTabRole(_items[_selected].label.text) : -1;
+        NSInteger role = _selected >= 0 && _selected < (NSInteger)_items.count ? CLDTabRoleOf(_items[_selected].source) : -1;
         worth = role == 0 || role == 1 || CLDHasPictureUnder(page, area, 700);   // the feeds are video
     }
     // the reference: live once is live until it has been plain six looks in a row (one look that missed the video used to
@@ -1564,6 +1619,25 @@ static void CLDCopyLabel(UILabel *to, UILabel *from) {
     _twinPill.backgroundColor = _selPill.backgroundColor;
     _twinPill.alpha = _selPill.alpha;
     _twinPill.hidden = _selPill.hidden;
+    // 24.12 (the same report): the whole copy, every name, font, badge and mask of five tabs, was gone through on each of the
+    // screen's 120 frames. While the lens moves only the tints and the tabs' places change; the rest is looked at ten times a
+    // second and whenever another tab is open.
+    CFTimeInterval now = CACurrentMediaTime();
+    if (_twins.count == _items.count && _twinSel == _selected && now - _twinAt < 0.1) {
+        for (NSUInteger i = 0; i < _items.count; i++) {
+            CLDM3Item *it = _items[i];
+            UIView *tw = _twins[i];
+            if (it.hidden || tw.hidden != it.hidden) continue;
+            if (!CGPointEqualToPoint(tw.center, it.center)) tw.center = it.center;
+            UIImageView *icon = (UIImageView *)tw.subviews[1];
+            UILabel *label = (UILabel *)tw.subviews[2];
+            if (![icon.tintColor isEqual:it.icon.tintColor]) icon.tintColor = it.icon.tintColor;
+            if (![label.textColor isEqual:it.label.textColor]) label.textColor = it.label.textColor;
+        }
+        return;
+    }
+    _twinAt = now;
+    _twinSel = _selected;
     while (_twins.count < _items.count) {
         UIView *tw = [UIView new];
         tw.userInteractionEnabled = NO;
@@ -1665,7 +1739,7 @@ static const void *kUnderFillKey = &kUnderFillKey;
 - (void)placeFoot {
     @try { [self placeUnder]; } @catch (__unused NSException *e) {}
     UIView *host = self.superview;
-    NSInteger role = _selected >= 0 && _selected < (NSInteger)_items.count ? CLDTabRole(_items[_selected].label.text) : -1;
+    NSInteger role = _selected >= 0 && _selected < (NSInteger)_items.count ? CLDTabRoleOf(_items[_selected].source) : -1;
     BOOL want = host && self.window && CLDFullFeedOn() && !self.hidden && self.alpha > 0.01 && (role == 0 || role == 1) && !CLDM3FlatBar();
     if (!want) { _foot.hidden = YES; return; }
     if (!_foot) {
@@ -1947,8 +2021,18 @@ void CLDMusicTabKeep(void);
 static CFTimeInterval gMusicOpenedAt;
 // the tab TikTok shows under the music page: its last one (the profile; never a feed, so no video plays under it); signed
 // out, the music tab's own (TikTok would ask to sign in on the profile)
+// 24.12 (Saved 337160, 337162: «при нажатии на кнопку музыка иногда в друзья кидает»): in the first seconds after the start the
+// account is not known yet. The page was then laid over «Друзья», and when the account came the bar took that tab for a move of
+// TikTok's own and closed the page. An account that was there at the last start counts, and the tab chosen at the opening stays
+// the one under the page until it closes.
+static NSInteger gMusicOver = -1;
 - (NSInteger)musicUnder {
-    if (!CLDRegistry.shared.currentUID.length) return [self musicIndex];
+    static NSString *const kHad = @"skytok.hadAccount";
+    static int had = -1;
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    if (had < 0) had = [d boolForKey:kHad];
+    if (CLDRegistry.shared.currentUID.length) { if (!had) { had = 1; [d setBool:YES forKey:kHad]; } }
+    else if (!had) return [self musicIndex];
     for (NSInteger i = (NSInteger)_items.count - 1; i >= 0; i--) if (!_items[(NSUInteger)i].plus && !_items[(NSUInteger)i].music) return i;
     return -1;
 }
@@ -1968,6 +2052,7 @@ static CFTimeInterval gMusicOpenedAt;
         NSInteger under = [self musicUnder], cur = btnsNow.count ? [self selectionIn:btnsNow] : -1;
         if (under >= 0 && cur != under && _items[(NSUInteger)under].source) CLDTabTap(_items[(NSUInteger)under].source);
         gMusicOpenedAt = CACurrentMediaTime();
+        gMusicOver = under;
         CLDMusicTabShow(self.tabBar, self);
         if (!CLDMusicTabOpen()) {   // no place under the bar: over whatever is open, as before
             UIViewController *top = self.window.rootViewController;
@@ -2069,7 +2154,7 @@ static CFTimeInterval gMusicOpenedAt;
     // 2.1.87: while the music page is open the bar keeps «Музыка»; TikTok going to another tab by itself closes the page
     if (CLDMusicTabOpen()) {
         NSInteger m = [self musicIndex];
-        if (m >= 0 && (sel == [self musicUnder] || CACurrentMediaTime() - gMusicOpenedAt < 2)) { sel = m; CLDMusicTabKeep(); }
+        if (m >= 0 && (sel == gMusicOver || sel == [self musicUnder] || CACurrentMediaTime() - gMusicOpenedAt < 2)) { sel = m; CLDMusicTabKeep(); }
         else CLDMusicTabHide();
     }
 
@@ -2162,6 +2247,7 @@ static CFTimeInterval gMusicOpenedAt;
         it.pill.alpha = on && !glass ? 1 : 0;
         it.label.alpha = on || glass ? 1 : 0;
     }
+    if (CLDM3FlatBar()) [self flowTo:[self flowGoal] run:NO];
 }
 
 // 2.1.19 (owner: «после того как приложение было в фоне… таббар на вкладке, в которой ты был перед выходом, а само
@@ -2189,7 +2275,7 @@ static NSInteger CLDShownTab(UITabBarController *tbc, NSArray<UIView *> *btns) {
     }
     NSInteger role = CLDRoleOfScreen(tbc.selectedViewController);
     if (role < 0) return -1;
-    for (NSUInteger i = 0; i < btns.count; i++) if (CLDTabRole(CLDTabTitle(btns[i])) == role) return (NSInteger)i;
+    for (NSUInteger i = 0; i < btns.count; i++) if (CLDTabRoleOf(btns[i]) == role) return (NSInteger)i;
     return -1;
 }
 - (NSInteger)selectionIn:(NSArray<UIView *> *)btns {
@@ -2227,7 +2313,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         // Liquid Glass (2.1.6, owner: «к нему не должен применяться акцент», «в светлой теме в профиле просто не видно
         // текст»): no accent anywhere. Over the video feeds the glass is dark with white glyphs; on the other tabs it
         // follows TikTok's theme, so a light profile gets light glass with dark glyphs.
-        NSInteger selRole = sel >= 0 && sel < (NSInteger)btns.count ? CLDTabRole(CLDTabTitle(btns[sel])) : 0;
+        NSInteger selRole = sel >= 0 && sel < (NSInteger)btns.count ? CLDTabRoleOf(btns[sel]) : 0;
         BOOL light = selRole != 0 && selRole != 1 && self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight;
         if (light != _glassLight || !_selPill.backgroundColor) {
             _glassLight = light;
@@ -2276,7 +2362,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         // 23.12 (owner: «новый мд3 таббар с эталона … 1в1»): the reference's own tones (Design.m3SurfaceContainer,
         // m3TonalContainer, m3OnTonalContainer, m3OnSurface, m3OnSurfaceVariant), not the ones read off a video. Dark over the
         // video feeds; elsewhere TikTok's own theme.
-        NSInteger selRole = sel >= 0 && sel < (NSInteger)btns.count ? CLDTabRole(CLDTabTitle(btns[sel])) : 0;
+        NSInteger selRole = sel >= 0 && sel < (NSInteger)btns.count ? CLDTabRoleOf(btns[sel]) : 0;
         if (sel >= 0 && sel < (NSInteger)_items.count && _items[sel].music) selRole = 1;
         BOOL light = selRole != 0 && selRole != 1 && self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight;
         _flatLight = light;
@@ -2316,11 +2402,12 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         NSString *title = CLDTabTitle(b);
         it.plus = CLDIsPlus(b, title);
         it.userInteractionEnabled = !it.plus;   // TikTok's own "+" lies on top of it (see the bar hook)
-        NSInteger role = CLDTabRole(title);
+        NSInteger role = CLDTabRoleOf(b);
         it.avatar = role == 3 && gAvatar;
         // 2.1.74 (owner: «заменить кнопку «Друзья» в таббаре на кнопку музыки», photo 1): the friends tab opens the player
         // 2.1.78 (owner: «принудительно вместо второй кнопки в таббаре ставь музыку»): always the second tab, whatever it is
-        it.music = i == 1 && !it.plus;
+        // 24.12 (the chat, three times: «как вместо музыки обратно вернуть кнопку друзья»): a switch, on as it was
+        it.music = i == 1 && !it.plus && [CLDSettings.shared boolForKey:@"tabbar.musicSecond"];
         BOOL on = (NSInteger)i == sel && !it.plus;
         // Kept on every tab (a closing one fades it out); TikTok blanks the home title while
         // it refreshes — the last real title stays.
@@ -2328,6 +2415,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         if (CACurrentMediaTime() < _freezeUntil && it.label.text.length) title = it.label.text;
         it.label.text = it.plus ? nil : it.music ? CLDL(@"Музыка") : (title.length ? title : it.label.text);
         if (!it.plus) it.pill.backgroundColor = pillC;
+        if (flat && i == 0) _flatPillC = pillC;
         it.label.textColor = design == 1 ? (on ? selIconC : iconC) : flat ? (on ? flatSel : iconC) : labelC;
         // Liquid Glass: every tab keeps a small title under its icon (iOS 26 / the owner's video 1).
         // 2.1.39: one weight for every title (the reference): the open tab's title turning semibold changed its width and
@@ -2508,7 +2596,7 @@ static UIImage *CLDNativeGlyph(NSString *name) {
         NSMutableArray<UITabBarItem *> *items = [NSMutableArray array];
         for (NSNumber *n in map) {
             CLDM3Item *it = _items[n.unsignedIntegerValue];
-            NSInteger role = CLDTabRole(it.label.text);
+            NSInteger role = CLDTabRoleOf(it.source);
             NSString *o = it.plus ? @"plus.app" : it.music ? @"music.note.list" : role >= 0 && role < (NSInteger)outline.count ? outline[role] : @"circle";
             NSString *f = it.plus ? @"plus.app.fill" : it.music ? @"music.note.list" : role >= 0 && role < (NSInteger)filled.count ? filled[role] : @"circle.fill";
             UITabBarItem *ti = [[UITabBarItem alloc] initWithTitle:it.plus ? nil : it.label.text image:CLDNativeGlyph(o) selectedImage:CLDNativeGlyph(f)];
@@ -2576,7 +2664,7 @@ static UIImage *CLDNativeGlyph(NSString *name) {
 - (CGRect)inboxRectIn:(UIView *)v {
     for (NSUInteger i = 0; i < _items.count; i++) {
         CLDM3Item *it = _items[i];
-        if (it.plus || CLDTabRole(CLDTabTitle(it.source)) != 2) continue;
+        if (it.plus || CLDTabRoleOf(it.source) != 2) continue;
         if (CLDNativeGlass() && _native.window) {
             NSUInteger k = [_nativeMap indexOfObject:@(i)];
             UIView *b = k != NSNotFound && k < _native.items.count ? CLDKV(_native.items[k], @"view") : nil;
@@ -2651,6 +2739,7 @@ static UIImage *CLDNativeGlyph(NSString *name) {
                 [ws flatOpen:wi];
             }, ^{ wi.open = end; wi.riding = NO; [ws flatOpen:wi]; });
         }
+        [self flowTo:to run:self.window != nil];
         static int told;
         if (told++ < 6) CLDLog(@"m3 flat: %ld -> %ld, panel %.0f in TikTok's bar of %.0f, calm %d", (long)old, (long)sel,
                                self.bounds.size.height, self.tabBar.bounds.size.height, UIAccessibilityIsReduceMotionEnabled());
@@ -2867,12 +2956,90 @@ static UIImage *CLDFlatPlus(void) {
 // swelling by 12 % on the way in; the profile's ring grows with it
 static const CFTimeInterval kFlatOpening = 0.35;
 static NSString * const kFlatRide = @"cld.flatOpen";
-// how wide and how solid the indicator is, and how far the icon has swollen, with the tab `o` open
-static void CLDFlatPose(CGFloat o, BOOL in, CGFloat *wide, CGFloat *solid, CGFloat *pop) {
+// how far the icon has swollen with the tab `o` open
+static CGFloat CLDFlatPop(CGFloat o, BOOL in) {
     CGFloat c = MAX(0, MIN(1, o));
-    *wide = in ? MAX(0.25, 0.25 + 0.75 * o) : MAX(0.5, 0.5 + 0.5 * o);
-    *solid = o > 0.01 ? (in ? MIN(1, c * 2.2) : c) : 0;
-    *pop = in && c > 0.01 && c < 0.99 ? 1 + 0.12 * sin(c * M_PI) : 1;
+    return in && c > 0.01 && c < 0.99 ? 1 + 0.12 * sin(c * M_PI) : 1;
+}
+// 24.12 (Saved 337108: «выделение вкладки должно перетекать»): one indicator for the bar. Its leading edge runs ahead on a fast
+// spring, the other follows on a slow one, so it stretches from the old tab to the new one and gathers there; stretched, it
+// is thinner. A tab chosen on the way takes it over from where it is, with the speed it has. Core Animation carries it: TikTok
+// builds the page on the main thread meanwhile.
+static const CFTimeInterval kFlowLasts = 0.55;
+static NSString * const kFlowRun = @"cld.flow";
+- (CGFloat)flowMidOf:(CLDM3Item *)it { return it.center.x; }
+- (void)flowTo:(CLDM3Item *)to run:(BOOL)run {
+    if (_flatPillW < 1) return;
+    if (!_flow) {
+        _flow = [UIView new];
+        _flow.userInteractionEnabled = NO;
+        _flow.isAccessibilityElement = NO;
+        _flow.layer.cornerCurve = kCACornerCurveCircular;
+        _flow.alpha = 0;
+    }
+    if (_flow.superview != _content || _content.subviews.firstObject != _flow) [_content insertSubview:_flow atIndex:0];
+    CLDM3Item *was = _flowTo;
+    CFTimeInterval now = CACurrentMediaTime(), gone = now - _flowAt;
+    BOOL running = [_flow.layer animationForKey:kFlowRun] && gone < kFlowLasts, seen = _flow.alpha > 0.01;
+    CGFloat w = _flatPillW, h = _flatPillH, mid = to ? [self flowMidOf:to] : _flow.center.x, l = mid - w / 2, r = mid + w / 2;
+    if (!run && running && was == to && fabs(_flowL.b - l) < 0.5 && fabs(_flowR.b - r) < 0.5) return;   // left to arrive
+    CGFloat vl = 0, vr = 0, l0 = CGRectGetMinX(_flow.frame), r0 = CGRectGetMaxX(_flow.frame);
+    if (running) { l0 = CLDEdgeAt(_flowL, gone, &vl); r0 = CLDEdgeAt(_flowR, gone, &vr); }
+    _flowTo = to;
+    [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [self->_flow.layer removeAnimationForKey:kFlowRun];
+        self->_flow.bounds = CGRectMake(0, 0, w, h);
+        self->_flow.center = CGPointMake(mid, self->_flatMid);
+        self->_flow.layer.cornerRadius = h / 2;
+        self->_flow.alpha = to ? 1 : 0;
+        self->_flow.backgroundColor = self->_flatPillC;
+        [CATransaction commit];
+    }];
+    if (!run || (!to && !seen)) return;
+    if (!to || UIAccessibilityIsReduceMotionEnabled()) {   // nothing to run to, or no running wanted: a short fade
+        CABasicAnimation *f = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        f.fromValue = @(to ? 0 : 1);
+        f.toValue = @(to ? 1 : 0);
+        f.duration = 0.15;
+        [_flow.layer addAnimation:f forKey:kFlowRun];
+        _flowAt = 0;
+        return;
+    }
+    if (!seen) { l0 = mid - w / 8; r0 = mid + w / 8; }   // the first one grows where it stands
+    BOOL right = l + r > l0 + r0;
+    const CGFloat fast = sqrt(1100), slow = sqrt(360);
+    _flowL = (CLDEdge){ l0, l, vl, 0.9, right && seen ? slow : fast };
+    _flowR = (CLDEdge){ r0, r, vr, 0.9, right || !seen ? fast : slow };
+    _flowAt = now;
+    NSMutableArray *xs = [NSMutableArray array], *ws = [NSMutableArray array], *hs = [NSMutableArray array], *cs = [NSMutableArray array];
+    const int steps = 44;
+    for (int i = 0; i <= steps; i++) {
+        CGFloat t = kFlowLasts * i / steps, a = CLDEdgeAt(_flowL, t, NULL), b = CLDEdgeAt(_flowR, t, NULL);
+        if (i == steps) { a = l; b = r; }
+        CGFloat wide = MAX(h / 2, b - a), tall = h * (1 - 0.16 * MAX(0, MIN(1, (wide - w) / (w * 1.5))));
+        [xs addObject:@((a + b) / 2)];
+        [ws addObject:@(wide)];
+        [hs addObject:@(tall)];
+        [cs addObject:@(MIN(wide, tall) / 2)];
+    }
+    CAKeyframeAnimation *(^track)(NSString *, NSArray *) = ^(NSString *path, NSArray *values) {
+        CAKeyframeAnimation *t = [CAKeyframeAnimation animationWithKeyPath:path];
+        t.values = values;
+        t.duration = kFlowLasts;
+        return t;
+    };
+    CAAnimationGroup *g = [CAAnimationGroup animation];
+    NSMutableArray *all = [@[track(@"position.x", xs), track(@"bounds.size.width", ws), track(@"bounds.size.height", hs), track(@"cornerRadius", cs)] mutableCopy];
+    if (!seen) [all addObject:track(@"opacity", @[@0, @0.6, @1, @1, @1, @1])];
+    g.animations = all;
+    g.duration = kFlowLasts;
+    [_flow.layer addAnimation:g forKey:kFlowRun];
+}
+- (CLDM3Item *)flowGoal {
+    for (CLDM3Item *it in _items) if (!it.plus && !it.hidden && it.goal > 0.5) return it;
+    return nil;
 }
 // 23.12 (owner: «анимации тоже должны»): a tab chosen, TikTok builds the page on the main thread for a third of a second, as long
 // as the whole opening: drawn from that thread the indicator was simply there. Its width and fade and the icon's swell are given
@@ -2880,14 +3047,10 @@ static void CLDFlatPose(CGFloat o, BOOL in, CGFloat *wide, CGFloat *solid, CGFlo
 - (void)flatRide:(CLDM3Item *)it from:(CGFloat)a to:(CGFloat)b {
     if (_flatPillW < 1) return;
     BOOL in = b > 0.5;
-    CGFloat h = _flatPillH, half = it.icon.bounds.size.width / 2;
-    NSMutableArray *ws = [NSMutableArray array], *rs = [NSMutableArray array], *as = [NSMutableArray array], *ps = [NSMutableArray array], *gs = [NSMutableArray array];
+    CGFloat half = it.icon.bounds.size.width / 2;
+    NSMutableArray *ps = [NSMutableArray array], *gs = [NSMutableArray array];
     for (int i = 0; i <= 30; i++) {
-        CGFloat o = a + (b - a) * CLDSpatial(i / 30.0), k, solid, pop;
-        CLDFlatPose(o, in, &k, &solid, &pop);
-        [ws addObject:@(_flatPillW * k)];
-        [rs addObject:@(MIN(_flatPillW * k, h) / 2)];
-        [as addObject:@(solid)];
+        CGFloat o = a + (b - a) * CLDSpatial(i / 30.0), pop = CLDFlatPop(o, in);
         [ps addObject:@(pop)];
         [gs addObject:@(pop * (half + 2 * o) / (half + 2))];
     }
@@ -2897,10 +3060,6 @@ static void CLDFlatPose(CGFloat o, BOOL in, CGFloat *wide, CGFloat *solid, CGFlo
         t.duration = kFlatOpening;
         return t;
     };
-    CAAnimationGroup *g = [CAAnimationGroup animation];
-    g.animations = @[track(@"bounds.size.width", ws), track(@"cornerRadius", rs), track(@"opacity", as)];
-    g.duration = kFlatOpening;
-    [it.pill.layer addAnimation:g forKey:kFlatRide];
     [it.icon.layer addAnimation:track(@"transform.scale", ps) forKey:kFlatRide];
     if (it.avatar && it.ring) [it.ring addAnimation:track(@"transform.scale", gs) forKey:kFlatRide];
     it.riding = YES;
@@ -2908,7 +3067,7 @@ static void CLDFlatPose(CGFloat o, BOOL in, CGFloat *wide, CGFloat *solid, CGFlo
 - (void)flatHalt:(CLDM3Item *)it {
     CLDMotionStop(it, @"open");
     it.riding = NO;
-    for (CALayer *l in @[it.pill.layer, it.icon.layer]) [l removeAnimationForKey:kFlatRide];
+    [it.icon.layer removeAnimationForKey:kFlatRide];
     [it.ring removeAnimationForKey:kFlatRide];
 }
 - (void)flatOpen:(CLDM3Item *)it {
@@ -2918,12 +3077,8 @@ static void CLDFlatPose(CGFloat o, BOOL in, CGFloat *wide, CGFloat *solid, CGFlo
     [UIView performWithoutAnimation:^{
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        CGFloat po = it.riding ? it.goal : o, k, solid, pop;
-        CLDFlatPose(po, in, &k, &solid, &pop);
-        CGFloat w = self->_flatPillW * k, h = self->_flatPillH;
-        it.pill.bounds = CGRectMake(0, 0, w, h);
-        it.pill.layer.cornerRadius = MIN(w, h) / 2;
-        it.pill.alpha = solid;
+        CGFloat po = it.riding ? it.goal : o, pop = CLDFlatPop(po, in);
+        it.pill.alpha = 0;   // 24.12: the bar's one indicator (_flow) is under the open tab
         UIColor *ink = CLDBlendColor(self->_flatQuiet, self->_flatInk, c);
         if (!it.avatar) {
             UIImage *g = o > 0.5 ? it.flatOn : it.flatOff;
@@ -2952,12 +3107,14 @@ static void CLDFlatPose(CGFloat o, BOOL in, CGFloat *wide, CGFloat *solid, CGFlo
     if (!n) return;
     // 23.12 (NavBar.arrange / draw): 8 at the sides, equal slots; the icon 22 and the title 11 in a row lower than 54 (24 and
     // 12 in a taller one); the indicator, 2 or 3 pt and the title in the middle of the row, the title never under its foot
-    CGFloat row = [self flatRow], side = 8, slot = (b.size.width - side * 2) / n;
+    // 24.12 (iPad): on a wide screen the tabs stand together in the middle of the strip, 120 apart at most
+    CGFloat row = [self flatRow], side = MAX(8, floor((b.size.width - 120 * n) / 2)), slot = (b.size.width - side * 2) / n;
     BOOL low = row < 54;
     CGFloat icon = low ? 22 : 24, words = low ? 11 : 12, gap = low ? 2 : 3;
     _flatPillW = MIN(56, MAX(40, slot - 12));
     _flatPillH = MIN(32, MAX(26, row - 18));
     CGFloat top = MAX(3, row / 2 - (_flatPillH + gap + words) / 2), mid = top + _flatPillH / 2;
+    _flatMid = mid;
     CGFloat lh = ceil(CLDFlatFont(words, UIFontWeightBold).lineHeight), labelY = MIN(top + _flatPillH + gap, (b.size.height > row + 8 ? row + 1 : row - 1) - lh);
     CGFloat x = side;
     NSUInteger i = 0, last = _items.count - 1;
@@ -2968,7 +3125,7 @@ static void CLDFlatPose(CGFloat o, BOOL in, CGFloat *wide, CGFloat *solid, CGFlo
         BOOL gone = it.plus && plusMode != 0;
         it.hidden = gone;
         it.clipsToBounds = NO;   // 23.12: nothing in this bar is squeezed (the long title ends in «…»), so nothing is cut either
-        it.reach = UIEdgeInsetsMake(0, i == 0 ? -side : 0, 0, i == last ? -side : 0);   // the margins belong to the tabs at the ends
+        it.reach = UIEdgeInsetsMake(0, i == 0 ? -MIN(side, 24) : 0, 0, i == last ? -MIN(side, 24) : 0);   // the margins belong to the tabs at the ends
         i++;
         if (gone) { it.bounds = CGRectMake(0, 0, 0, row); it.center = CGPointMake(x, row / 2); continue; }
         it.bounds = CGRectMake(0, 0, slot, row);
@@ -3011,6 +3168,7 @@ static void CLDFlatPose(CGFloat o, BOOL in, CGFloat *wide, CGFloat *solid, CGFlo
         }
         x += slot;
     }
+    [self flowTo:[self flowGoal] run:NO];
     [self styleLayout];
     CLDM3Item *plus = [self plusItem];
     UIView *src = plus.source;
@@ -3124,7 +3282,7 @@ static void CLDFlatPose(CGFloat o, BOOL in, CGFloat *wide, CGFloat *solid, CGFlo
         return CGRectIsEmpty(nr) ? [self convertRect:plus.frame toView:bar] : nr;
     }
     CLDM3Item *sel = _selected >= 0 && _selected < (NSInteger)_items.count ? _items[_selected] : nil;
-    BOOL home = sel && CLDTabRole(sel.label.text) == 0;
+    BOOL home = sel && CLDTabRoleOf(sel.source) == 0;
     if (mode == 1 || !home || !bar.window) { self.topPlus.hidden = YES; return CGRectZero; }
     UIWindow *w = bar.window;
     CGFloat side = 40, top = w.safeAreaInsets.top + 52;
@@ -3514,7 +3672,7 @@ static void CLDFitBar(UIView *bar) {
         // 22.12 (lg.png 700 × 94, «пересчитывай относительно реальной ширины»): the glass capsule is 94/700 of its width (no
         // titles under the icons now), at least 48 so a finger still has room
         if (glassBar) {
-            CGFloat winW = bar.window ? bar.window.bounds.size.width : bb.size.width;
+            CGFloat winW = MIN(bar.window ? bar.window.bounds.size.width : bb.size.width, kWideBar + 36);
             capH = MAX(48, round((winW - 36) * 94.0 / 700.0));
             if (!tallGlass) capH = MIN(capH, tabRow - 2);
         }
@@ -3523,7 +3681,7 @@ static void CLDFitBar(UIView *bar) {
         // bar's own background gone the capsule is slimmer and hugs the top edge.
         BOOL seeThrough = NO;
         for (UIView *v in bar.subviews) {
-            if (![NSStringFromClass(v.class) containsString:@"BackgroundView"]) continue;
+            if (!CLDClassHas(v.class, @"BackgroundView")) continue;
             seeThrough = v.hidden || v.alpha < 0.1;
             break;
         }
@@ -3557,6 +3715,12 @@ static void CLDFitBar(UIView *bar) {
                 capF.origin.x = capSide - CGRectGetMinX(inWin);
                 capF.size.width = winW - capSide * 2;
             }
+        }
+        // 24.12 (owner, iPad photo 337210: «таббар на айпад, что за ужас»): the capsule ran along the whole iPad, and as its
+        // height and icons are parts of its width it grew to 150 pt. On a wide screen it keeps a large phone's width, in the middle.
+        if (capF.size.width > kWideBar + 60) {
+            capF.origin.x += round((capF.size.width - kWideBar) / 2);
+            capF.size.width = kWideBar;
         }
         if (CLDM3FlatBar()) {
             // 22.12 (owner's video: «не пропадает подложка под ним»): the Material 3 bar is the strip itself — the screen's whole
@@ -4101,7 +4265,40 @@ static CGFloat CLDPxDist(const uint8_t *a, const uint8_t *b) {
 // 2.1.48 (owner's photo 4: the band still there): the right-hand column ran through the avatar and its glow (the side-avatar
 // header), the two columns never agreed and the old 3 pt sample (the band itself) was used. Two columns close to one edge
 // are read now, the left edge first, then the right one; the page is where the pair settles in its lower half.
-static UIColor *CLDBannerPageUnder(UIWindow *win, CGRect pic, CGFloat bottom, CGFloat *strip) {
+// 24.12 (Saved 337110: a header the colour of a video's cover; 337213: «почему баннер не сливается с фоном», a black foot over a
+// blue-grey page): the rows read from the screen were a cover's in a short header, and a page read before its tint had landed
+// stayed for good. The page is asked first: the topmost full-width opaque ground there. That costs a look at a few views, not
+// a picture of the window, so it is looked at every time.
+static BOOL CLDAgainstTheme(UIColor *c, BOOL dark) {
+    CGFloat r = 0, g = 0, b = 0;
+    if (![c getRed:&r green:&g blue:&b alpha:NULL]) return YES;
+    CGFloat lum = 0.299 * r + 0.587 * g + 0.114 * b, span = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
+    return (dark ? lum > 0.40 : lum < 0.60) || span > 0.35;
+}
+static void CLDPageGroundAt(UIView *v, UIView *banner, CGPoint p, CGFloat least, UIColor *__strong *found, int depth) {
+    if (v == banner || v.hidden || v.alpha < 0.05 || depth > 40) return;
+    CGRect r = [v convertRect:v.bounds toView:nil];
+    BOOL holds = CGRectContainsPoint(r, p);
+    if (!holds && v.clipsToBounds) return;
+    if (r.size.width < least && r.size.width > 0) return;
+    CGColorRef bg = v.layer.backgroundColor;
+    if (holds && v.alpha > 0.98 && bg && CGColorGetAlpha(bg) > 0.98 && ![v isKindOfClass:UIImageView.class] && ![v isKindOfClass:UIWindow.class]) *found = [UIColor colorWithCGColor:bg];
+    for (UIView *s in v.subviews) CLDPageGroundAt(s, banner, p, least, found, depth + 1);
+}
+static UIColor *CLDPageByViews(UIView *banner, CGRect pic) {
+    UIWindow *win = banner.window;
+    CGFloat y = CGRectGetMaxY(pic) + 96;
+    if (!win || y < 0 || y > win.bounds.size.height - 60) return nil;
+    UIColor *c = nil;
+    CLDPageGroundAt(win, banner, CGPointMake(CGRectGetMinX(pic) + 2, y), win.bounds.size.width * 0.9, &c, 0);
+    return c && !CLDAgainstTheme(c, banner.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) ? c : nil;
+}
+static BOOL CLDSameGround(UIColor *a, UIColor *b) {
+    CGFloat x[3] = {0}, y[3] = {0};
+    if (!a || !b || ![a getRed:&x[0] green:&x[1] blue:&x[2] alpha:NULL] || ![b getRed:&y[0] green:&y[1] blue:&y[2] alpha:NULL]) return NO;
+    return fabs(x[0] - y[0]) + fabs(x[1] - y[1]) + fabs(x[2] - y[2]) < 0.02;
+}
+static UIColor *CLDBannerPageUnder(UIWindow *win, CGRect pic, CGFloat bottom, UIColor *known, CGFloat *strip) {
     enum { N = 110 };   // 2.1.65 (owner's photo: the fade went into a dark band, the page was the colour below it): deeper
     uint8_t A[N * 4], B[N * 4];
     if (bottom + N > win.bounds.size.height - 2) return nil;
@@ -4112,6 +4309,13 @@ static UIColor *CLDBannerPageUnder(UIWindow *win, CGRect pic, CGFloat bottom, CG
         if (!CLDScreenColumn(win, CGRectGetMinX(pic) + pic.size.width * sides[side][1], bottom, N, B)) continue;
         // the page: the deepest rows where both columns agree, are opaque and stay the same for 4 rows
         const uint8_t *g = NULL;
+        uint8_t kn[4] = {0, 0, 0, 255};
+        if (known) {
+            CGFloat kr = 0, kg = 0, kb = 0;
+            [known getRed:&kr green:&kg blue:&kb alpha:NULL];
+            kn[0] = (uint8_t)lround(MAX(0, MIN(1, kr)) * 255); kn[1] = (uint8_t)lround(MAX(0, MIN(1, kg)) * 255); kn[2] = (uint8_t)lround(MAX(0, MIN(1, kb)) * 255);
+            for (int i = 0; i < N && !g; i++) if (CLDPxDist(A + i * 4, kn) < 0.03) g = kn;   // the page is there to be reached
+        }
         for (int i = N - 1; i >= N / 2 && !g; i--) {
             if (A[i * 4 + 3] < 200 || B[i * 4 + 3] < 200 || CLDPxDist(A + i * 4, B + i * 4) > 0.05) continue;
             BOOL steady = YES;
@@ -4145,11 +4349,14 @@ static UIColor *CLDBannerGround(UIView *banner, UIImageView *pic, CGFloat *strip
     }
     // the same picture and theme: kept, but looked at again twice in the first seconds (the accent tint of the page may
     // land after the picture)
-    if ([have.firstObject isEqual:sig] && ([have[2] integerValue] >= 3 || now - [have[3] doubleValue] < 0.6)) {
+    CGRect picNow = [pic convertRect:pic.bounds toView:nil];
+    UIColor *known = CLDPageByViews(banner, picNow);
+    BOOL moved = known && have.count >= 5 && !CLDSameGround(known, have[1]);
+    if (!moved && [have.firstObject isEqual:sig] && ([have[2] integerValue] >= 3 || now - [have[3] doubleValue] < 0.6)) {
         if (stripOut) *stripOut = [have[4] doubleValue];
         return have[1];
     }
-    NSInteger tries = [have.firstObject isEqual:sig] ? [have[2] integerValue] + 1 : 1;
+    NSInteger tries = !moved && [have.firstObject isEqual:sig] ? [have[2] integerValue] + 1 : 1;
     UIColor *out = nil;
     CGFloat strip = 0;
     // 2.1.89 (owner's photo: on the light theme the header under the banner black, the counts unreadable): the screen
@@ -4164,8 +4371,9 @@ static UIColor *CLDBannerGround(UIView *banner, UIImageView *pic, CGFloat *strip
         CGRect r = [pic convertRect:pic.bounds toView:nil];
         CGRect br = [banner convertRect:banner.bounds toView:nil];
         CGFloat bottom = MAX(CGRectGetMaxY(r), MIN(CGRectGetMaxY(br), CGRectGetMaxY(r) + 80));
-        out = CLDBannerPageUnder(win, r, bottom, &strip);
+        out = CLDBannerPageUnder(win, r, bottom, known, &strip);
         if (out) strip += bottom - CGRectGetMaxY(r);   // the banner's own part under the picture is band too
+        if (known) out = known;
         CGFloat y = CGRectGetMaxY(r) + 3;
         if (!out && y > 0 && y < win.bounds.size.height - 2) {
             NSMutableArray<UIColor *> *got = [NSMutableArray array];
@@ -4190,7 +4398,7 @@ static UIColor *CLDBannerGround(UIView *banner, UIImageView *pic, CGFloat *strip
         [out getRed:&rr green:&gg blue:&bb alpha:NULL];
         CGFloat lum = 0.299 * rr + 0.587 * gg + 0.114 * bb;
         BOOL dark = banner.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-        if ((!dark && lum < 0.35) || (dark && lum > 0.75)) {
+        if (CLDAgainstTheme(out, dark)) {
             static int told;
             if (told++ < 3) CLDLog(@"banner: page colour %.2f is against the %@ theme — the theme's page colour instead", lum, dark ? @"dark" : @"light");
             out = CLDThemeGround(banner);   // kept, so TikTok's fade takes it too

@@ -496,7 +496,7 @@ static UIView *CLDRoomyHost(UIView *label, CGFloat need) {
         // 2.1.89 (owner: «когда свое видео смотришь и там комментарии летят, может надпись от бейджей «3+» застыть»):
         // the badges of a name in a flying comment bubble stay inside the bubble — placed on the view under it, the
         // row stayed behind when the bubble flew off.
-        if ([NSStringFromClass(host.class) containsString:@"Bubble"]) return host;
+        if (CLDClassHas(host.class, @"Bubble")) return host;
         host = host.superview;
     }
     return host ?: label.superview;
@@ -540,7 +540,7 @@ static void CLDRowCollect(UIView *v, UIView *row, CGFloat midY, CGFloat half, in
         }
         // "· Автор" / "· Создатель" / collab / relation tags: TTKCommentTagLabel draws its own text
         // (no UILabel text API), so it was missed and the badges covered it.
-        if ([NSStringFromClass(s.class) containsString:@"TagLabel"]) {
+        if (CLDClassHas(s.class, @"TagLabel")) {
             if (fabs(CGRectGetMidY(f) - midY) <= half + 4) end = CGRectGetMaxX(f);
         } else if ([s isKindOfClass:UIImageView.class] && s.subviews.count == 0) {   // verified tick, tag icons
             if (fabs(CGRectGetMidY(f) - midY) <= half && f.size.width < 40) end = CGRectGetMaxX(f);
@@ -703,7 +703,7 @@ static void CLDMuteOffers(UIView *row, CGFloat nameEnd, CGFloat midY, CGFloat ha
 }
 
 static BOOL CLDIsTagText(UIView *v) {
-    if ([NSStringFromClass(v.class) containsString:@"TagLabel"]) return YES;
+    if (CLDClassHas(v.class, @"TagLabel")) return YES;
     NSString *t = [CLDTextOf(v) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     return [t hasPrefix:@"·"] || [t hasPrefix:@"•"];   // «· Автор», «· Создатель»
 }
@@ -1581,7 +1581,7 @@ static BOOL CLDAnyUserNear(UIView *label) {
 }
 static BOOL CLDInRepostPanel(UIView *v) {
     for (int i = 0; v && i < 30; i++, v = v.superview)
-        if ([NSStringFromClass(v.class) containsString:@"Repost"]) return YES;
+        if (CLDClassHas(v.class, @"Repost")) return YES;
     return NO;
 }
 // The namesake guard. A user model next to the name must be this account. 0.99 (owner's UI dump of the reposts
@@ -1819,42 +1819,46 @@ static void CLDSweepNick(UILabel *l) {
 // once the model is complete), so lists with no model at hand find them by name even
 // after a rename. Only uids in the downloaded badge list get past the cheap check.
 void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x
+// 24.12 (server, 2.4: a crash on the main thread in uidFromUser: called from setAvatarThumb:): TikTok fills a user on a thread of
+// its own, and the main thread read `userID` while it was still being written: a string already let go. The id is read here, on
+// the thread that writes it, and the main thread looks at the user only when the filling is long over.
+static void CLDWhenFilled(id user, void (^then)(id user)) {
+    __weak id wm = user;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        id m = wm;
+        if (m) @try { then(m); } @catch (__unused NSException *e) {}
+    });
+}
+static const void *kThumbTaughtKey = &kThumbTaughtKey;
+static void CLDThumbLearn(id user) {   // on the thread that fills the user
+    NSString *uid = nil;
+    @try { uid = [CLDRegistry.shared uidFromUser:user]; } @catch (__unused NSException *e) {}
+    if (!uid.length || ![CLDRegistry.shared mayBeStyledUID:uid] || objc_getAssociatedObject(user, kThumbTaughtKey)) return;
+    objc_setAssociatedObject(user, kThumbTaughtKey, @YES, OBJC_ASSOCIATION_RETAIN);
+    CLDWhenFilled(user, ^(id m) {
+        objc_setAssociatedObject(m, kThumbTaughtKey, nil, OBJC_ASSOCIATION_RETAIN);
+        if ([CLDRegistry.shared frameIDForUID:uid].length) CLDAvatarLearnUser(m, uid);
+    });
+}
 %hook AWEUserModel
 // 2.1.58 (the reference's rule for frames: «an account's avatar address was read» → its pictures are remembered as
 // that account's, only for accounts with a frame): every user model TikTok fills, not only the ones whose names we decorate.
 - (void)setAvatarThumb:(id)thumb {
     %orig;
-    if (!thumb) return;
-    __weak id wm = self;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        id m = wm;
-        if (!m) return;
-        @try {
-            NSString *uid = [CLDRegistry.shared uidFromUser:m];
-            if (uid.length && [CLDRegistry.shared frameIDForUID:uid].length) CLDAvatarLearnUser(m, uid);
-        } @catch (__unused NSException *e) {}
-    });
+    if (thumb) CLDThumbLearn(self);
 }
 // 2.1.48: someone else wearing a decorated display name makes that name ambiguous (CLDRegistry -noteNickname:ofUser:).
 - (void)setNickname:(NSString *)nick {
     %orig;
     if (![nick isKindOfClass:NSString.class] || !CLDRegistryKnowsName(nick)) return;
-    __weak id wm = self;
     NSString *n = [nick copy];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        id m = wm;
-        if (m) @try { [CLDRegistry.shared noteNickname:n ofUser:m]; } @catch (__unused NSException *e) {}
-    });
+    CLDWhenFilled(self, ^(id m) { [CLDRegistry.shared noteNickname:n ofUser:m]; });
 }
 - (void)setUserID:(NSString *)uid {
     %orig;
     if (![uid isKindOfClass:NSString.class] || ![CLDRegistry.shared mayBeStyledUID:uid]) return;
-    __weak id wm = self;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        id m = wm;
-        if (!m) return;
-        @try { [CLDRegistry.shared learnUser:m]; } @catch (__unused NSException *e) {}
-    });
+    CLDWhenFilled(self, ^(id m) { [CLDRegistry.shared learnUser:m]; });
+    CLDThumbLearn(self);   // the picture may have been set before the id
 }
 %end
 
@@ -1878,6 +1882,12 @@ static NSString *CLDInboxPeerUID(UIView *cell) {
 static void CLDInboxRowCheck(UIView *cell, BOOL reuse) {
     NSString *uid = reuse ? nil : CLDInboxPeerUID(cell);
     if (!reuse && !uid) return;   // group chat / not loaded yet: nothing to tell
+    static const void *kTaughtKey = &kTaughtKey;   // on a row: whose pictures it has already named (frames go by the picture)
+    if (reuse) objc_setAssociatedObject(cell, kTaughtKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    else if (![objc_getAssociatedObject(cell, kTaughtKey) isEqualToString:uid]) {
+        objc_setAssociatedObject(cell, kTaughtKey, uid, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        CLDAvatarLearnUser(CLDValue(CLDValue(cell, @"chat"), @"peerUser"), uid);
+    }
     CLDUserStyle *style = uid ? [CLDRegistry.shared styleForUID:uid] : nil;
     NSMutableArray<UIView *> *level = [cell.subviews mutableCopy];
     for (int d = 0; d < 10 && level.count; d++) {

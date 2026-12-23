@@ -36,6 +36,18 @@ static BOOL CLDParseShort(NSString *t, double *value, double *step) {
     return YES;
 }
 
+// the exact number a short one was made from (TikTok rounds down or to nearest: one step either way); nil: none
+static NSString *CLDFullFor(NSString *text, NSArray<NSNumber *> *exact) {
+    double val = 0, step = 0;
+    if (!text.length || !exact.count || !CLDParseShort(text, &val, &step)) return nil;
+    long long best = -1;
+    for (NSNumber *e in exact) {
+        long long x = e.longLongValue;
+        if (x >= val - step && x < val + step && (best < 0 || llabs(x - (long long)val) < llabs(best - (long long)val))) best = x;
+    }
+    return best >= 0 ? [NSString stringWithFormat:@"%lld", best] : nil;
+}
+
 static void CLDFullIn(UIView *root, NSArray<NSNumber *> *exact) {
     if (!root || !exact.count) return;
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
@@ -44,21 +56,10 @@ static void CLDFullIn(UIView *root, NSArray<NSNumber *> *exact) {
         if (v.hidden) continue;
         if ([v isKindOfClass:UILabel.class]) {
             UILabel *l = (UILabel *)v;
-            double val = 0, step = 0;
-            if (l.text.length && CLDParseShort(l.text, &val, &step)) {
-                // the exact number this short one rounds from (TikTok rounds down or to nearest: allow one step)
-                long long best = -1;
-                for (NSNumber *e in exact) {
-                    long long x = e.longLongValue;
-                    if (x >= val - step && x < val + step && (best < 0 || llabs(x - (long long)val) < llabs(best - (long long)val))) best = x;
-                }
-                if (best >= 0) {
-                    NSString *full = [NSString stringWithFormat:@"%lld", best];
-                    if (![l.text isEqualToString:full]) {
-                        l.text = full;
-                        CLDLabelFit(l, YES, 0.7);
-                    }
-                }
+            NSString *full = CLDFullFor(l.text, exact);
+            if (full && ![l.text isEqualToString:full]) {
+                l.text = full;
+                CLDLabelFit(l, YES, 0.7);
             }
             continue;
         }
@@ -92,6 +93,46 @@ static id CLDFeedAwemeIn(UIView *root) {
     return nil;
 }
 
+static NSArray<NSNumber *> *CLDFeedNumbers(id aweme) {
+    return CLDNumbersOf(CLDSafeKV(aweme, @"statistics"), @[@"diggCount", @"commentCount", @"shareCount", @"favoriteCount", @"collectCount", @"playCount",
+                                                           @"repostCount", @"upvoteCount", @"forwardCount"]);
+}
+// 24.12 (Saved 337313: «баг на лайках», the count goes from 706630 back to «706,6 тыс.» after a like): the page was read
+// only when it was laid out, and TikTok writes the count anew on a like, a save and a return to the video without that. The
+// button now keeps its video and writes the whole number itself, whenever TikTok gives it a short one.
+static const void *kButtonVideoKey = &kButtonVideoKey;   // on a button: a weak box with its video
+static id CLDButtonVideo(id button) {
+    id (^box)(void) = objc_getAssociatedObject(button, kButtonVideoKey);
+    return box ? box() : nil;
+}
+static void CLDButtonsKnow(UIView *root, id aweme) {
+    static Class cls;
+    if (!cls) cls = NSClassFromString(@"AWEFeedVideoButton");
+    if (!cls || !aweme) return;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
+    for (NSUInteger n = 0; n < q.count && n < 400; n++) {
+        UIView *v = q[n];
+        if ([v isKindOfClass:cls]) {
+            if (CLDButtonVideo(v) == aweme) continue;
+            __weak id w = aweme;
+            objc_setAssociatedObject(v, kButtonVideoKey, ^id { return w; }, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            continue;
+        }
+        [q addObjectsFromArray:v.subviews];
+    }
+}
+static UILabel *CLDButtonLabel(id button) {
+    UILabel *l = CLDSafeKV(button, @"label");
+    return [l isKindOfClass:UILabel.class] ? l : nil;
+}
+static void CLDButtonWhole(id button, NSArray<NSNumber *> *numbers) {
+    UILabel *l = CLDButtonLabel(button);
+    NSString *full = CLDFullFor(l.text, numbers);
+    if (!full) return;
+    l.text = full;
+    CLDLabelFit(l, YES, 0.7);
+}
+
 %group Feed
 %hook TTKFeedInteractionMainView
 - (void)layoutSubviews {
@@ -99,9 +140,26 @@ static id CLDFeedAwemeIn(UIView *root) {
     if (!CLDFullOn()) return;
     @try {
         id aweme = CLDFeedAwemeIn((UIView *)self);
-        id st = CLDSafeKV(aweme, @"statistics");
-        CLDFullIn((UIView *)self, CLDNumbersOf(st, @[@"diggCount", @"commentCount", @"shareCount", @"collectCount", @"playCount", @"forwardCount"]));
+        CLDButtonsKnow((UIView *)self, aweme);
+        CLDFullIn((UIView *)self, CLDFeedNumbers(aweme));
     } @catch (__unused NSException *e) {}
+}
+%end
+%hook AWEFeedVideoButton
+- (void)setLabelStringWithNumber:(long long)number needLocalFormat:(BOOL)local maxWidth:(double)width {
+    %orig;
+    if (number < 1000 || !CLDFullOn()) return;
+    @try { CLDButtonWhole(self, @[@(number)]); } @catch (__unused NSException *e) {}
+}
+- (void)setLabelString:(NSString *)text {
+    %orig;
+    if (!CLDFullOn()) return;
+    @try { CLDButtonWhole(self, CLDFeedNumbers(CLDButtonVideo(self))); } @catch (__unused NSException *e) {}
+}
+- (void)setLabelString:(NSString *)text fontSize:(double)size maxWidth:(double)width {
+    %orig;
+    if (!CLDFullOn()) return;
+    @try { CLDButtonWhole(self, CLDFeedNumbers(CLDButtonVideo(self))); } @catch (__unused NSException *e) {}
 }
 %end
 %end

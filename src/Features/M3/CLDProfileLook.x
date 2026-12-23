@@ -301,6 +301,26 @@ static void CLDStyleButtons(UIView *container) {
 static const CGFloat kCardSide = 12, kCardUnder = 10, kCardTop = 14, kCardGap = 6, kCardFoot = 14;   // the reference ProfileMd3.card
 BOOL CLDCellBlank(UIView *cell);   // CLDRecPlaque.x (23.12): a cell of TikTok's row with nothing in it
 const void *CLDFootUpKey(void);   // CLDRecPlaque.x (2.1.121): how far TikTok's chip row goes up, over the date and music room
+// 24.12 (Saved 337323: «почему описание такое большое», 24 pt of nothing between «Add bio» and «Watch history»): the card
+// measured whole views; TikTok's empty bio is a tall box with a low chip in it. A label counts by its words, a control or a
+// cell by its plate, or, when it draws none itself, by what is drawn in it.
+static CGRect CLDDrawnRect(UIView *v, UIView *to, int depth) {
+    if (v.hidden || v.alpha < 0.05 || v.bounds.size.width < 4 || v.bounds.size.height < 4) return CGRectNull;
+    if ([v isKindOfClass:UILabel.class]) {
+        UILabel *l = (UILabel *)v;
+        if (!l.text.length && !l.attributedText.length) return CGRectNull;
+        CGFloat h = MIN(l.bounds.size.height, ceil([l textRectForBounds:l.bounds limitedToNumberOfLines:l.numberOfLines].size.height));
+        if (h < 4) return CGRectNull;
+        return [l convertRect:CGRectInset(l.bounds, 0, (l.bounds.size.height - h) / 2) toView:to];
+    }
+    BOOL holder = [v isKindOfClass:UIControl.class] || [v isKindOfClass:UICollectionViewCell.class] || depth > 0;
+    BOOL plate = (v.layer.backgroundColor && CGColorGetAlpha(v.layer.backgroundColor) > 0.02) || (v.layer.borderWidth > 0 && v.layer.borderColor)
+              || [v isKindOfClass:UIImageView.class];
+    if (!holder || plate || depth > 5) return [v convertRect:v.bounds toView:to];
+    CGRect u = CGRectNull;
+    for (UIView *s in v.subviews) u = CGRectUnion(u, CLDDrawnRect(s, to, depth + 1));
+    return CGRectIsNull(u) ? (depth ? CGRectNull : [v convertRect:v.bounds toView:to]) : CGRectIntersection(u, [v convertRect:v.bounds toView:to]);
+}
 static void CLDBioPlate(id comp, UIView *header) {
     UIView *plate = objc_getAssociatedObject(header, kBioPlateKey);
     UIView *bio = CLDCompView(CLDSafeKV(comp, @"bioComponent"));
@@ -343,7 +363,8 @@ static void CLDBioPlate(id comp, UIView *header) {
             BOOL leaf = [v isKindOfClass:UILabel.class] || [v isKindOfClass:UICollectionViewCell.class] || [v isKindOfClass:UIControl.class]
                      || [NSStringFromClass(v.class) hasPrefix:@"TTT"];
             if (leaf && v.bounds.size.width > 4 && v.bounds.size.height > 4) {
-                CGRect r = [v convertRect:v.bounds toView:header];
+                CGRect r = CLDDrawnRect(v, header, 0);
+                if (CGRectIsNull(r)) continue;
                 if (part == adv) r.origin.y -= footUp;   // where it is about to be
                 u = CGRectUnion(u, r);
                 if (part == adv) chips = CGRectUnion(chips, r); else words = CGRectUnion(words, r);
@@ -672,11 +693,13 @@ static void CLDGridGuardSoon(UIViewController *vc) {
 %hook TTKProfilePageContext
 - (BOOL)isProfileLeftAlign {
     if (CLDLookOn() && CLDAvatarSide() != 0) { static int n; if (n++ < 2) CLDLog(@"profile look: page context left-aligned (was %d)", %orig); return YES; }
-    return %orig;
+    // 24.12 (Saved 337338: «я выбрал, чтобы был старый вид профиля, что с ним»): with the look off TikTok's server answered for
+    // itself and gave some accounts its own trial header (avatar on the right, counters run together). The old look is the
+    // centred one: the flags had asked for it since 2.1.126, the page context did not.
+    return NO;
 }
 - (BOOL)isProfileLeftAlignOpt {
-    if (CLDLookOn() && CLDAvatarSide() != 0) return YES;
-    return %orig;
+    return CLDLookOn() && CLDAvatarSide() != 0;
 }
 %end
 %end

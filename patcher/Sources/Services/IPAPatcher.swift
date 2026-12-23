@@ -147,6 +147,24 @@ enum IPAPatcher {
         }
     }
 
+    /// 1.4.30: the built IPA as a .deb for a jailbreak. The IPA stays where it is.
+    static func makeDeb(ipa: URL, output: URL, version: String, tiktok: String, onProgress: @escaping (Double) -> Void) async throws {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            let worker = Thread {
+                let box = Unmanaged.passRetained(StageBox({ _ in }, onProgress)).toOpaque()
+                defer { Unmanaged<StageBox>.fromOpaque(box).release() }
+                var err = [CChar](repeating: 0, count: 1024)
+                let rc = ct_make_deb(ipa.path, output.path, version, tiktok, { _, done, total, ctx in
+                    guard let ctx, total > 0 else { return }
+                    Unmanaged<StageBox>.fromOpaque(ctx).takeUnretainedValue().progress(Double(done) / Double(total))
+                }, box, &err, Int32(err.count))
+                if rc == 0 { c.resume() } else { c.resume(throwing: PatchError.failed(withSpaceHint(L10n.bridge(String(cString: err))))) }
+            }
+            worker.qualityOfService = .userInitiated
+            worker.start()
+        }
+    }
+
     /// 1.4.11: a failed build on a nearly full iPhone says so (the error itself names only the step that broke).
     static func withSpaceHint(_ msg: String) -> String {
         let free = FileChecks.freeSpace()
