@@ -138,6 +138,18 @@ ZI3="$(ZIPINFO "$W/out3.ipa")"; echo "  zip: $ZI3"
 check "level 0 (install): everything stored" 'grep -q " deflated=0$" <<<"$ZI3"'
 python3 -I "$HERE/verify_signature.py" "$APP" | sed 's/^/  /'; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 
+# 1.4.12: the export without a certificate drops what asks for an Apple Account (LiveContainer)
+EXPORT_ENTS="$(ENTS "$EXE")"; echo "  app entitlements: $EXPORT_ENTS"
+check "export: no iCloud / Sign in with Apple / associated-domains entitlements in the app" '! grep -Eq "com\.apple\.developer\.(icloud|ubiquity|applesignin|associated-domains)" <<<"$EXPORT_ENTS"'
+check "export: no NSUbiquitous* keys in Info.plist" '! python3 -I -c "import plistlib,sys; d=plistlib.load(open(sys.argv[1],\"rb\")); sys.exit(0 if any(k.startswith(\"NSUbiquitous\") for k in d) else 1)" "$APP/Info.plist"'
+
+echo "== case 2d: jailbreak build (TrollStore must not re-sign: error 175)"
+PRE_SIGNED=1 "$W/patch-test" "$IPA" "$W/mod" "$W/out4.ipa" "$W/work" - Skytok - > "$W/log2e" 2>&1
+check "patch succeeded" 'grep -q "^OK" "$W/log2e"'
+inspect "$W/out4.ipa"
+check "Info.plist TSPreAppliedExploitType = 2 (CMS_SIGNERINFO_V1)" '[ "$(INFO TSPreAppliedExploitType)" = 2 ]'
+check "Info.plist TSBundlePreSigned = True" '[ "$(INFO TSBundlePreSigned)" = True ]'
+
 echo "== case 3: error paths"
 "$W/patch-test" "$IPA" "$W/mod" "$W/o.ipa" "$W/work" - - - "$W/test.p12" WRONG "$W/test.mobileprovision" > "$W/log3"
 check "wrong p12 password -> clear error" 'grep -q "FAILED: Не удалось загрузить сертификат" "$W/log3"'

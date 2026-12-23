@@ -3,7 +3,7 @@
 # Static verification of the repacked Claudetok.ipa.
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
-IPA="${1:-$HOME/Claudetok/build/out/Claudetok.ipa}"
+IPA="${1:-$HOME/SkyTok/build/out/Claudetok.ipa}"
 T="$(mktemp -d)"
 unzip -q "$IPA" -d "$T"
 APP="$(find "$T/Payload" -maxdepth 1 -name '*.app' | head -1)"

@@ -7,7 +7,7 @@
       lead: "Мод TikTok для iPhone: пропуск рекламных вставок, пароль на приложение и чаты, папки чатов, скачивание видео и фото, свой дизайн.",
       download: "Скачать SkyStore", meta: "Версия %v · %s", "meta-loading": "Последняя версия",
       hint: "IPA SkyStore ставится через AltStore, SideStore, eSign, Feather или TrollStore. Дальше SkyStore сам скачает TikTok и мод.",
-      telegram: "Канал в Telegram", source: "Исходный код", whatsnew: "Что нового в моде", loading: "Загружаю…",
+      telegram: "Канал в Telegram", source: "Исходный код", donate: "Поддержать проект", whatsnew: "Что нового в моде", loading: "Загружаю…",
       empty: "Список изменений появится позже.", failed: "Не удалось загрузить. Обнови страницу.",
       more: "Показать всё (%n)", less: "Свернуть",
       license: "GPL-3 с дополнительными условиями", logo: "Логотип SkyTok", group: "Язык",
@@ -16,7 +16,7 @@
       lead: "Мод TikTok для iPhone: пропуск рекламних вставок, пароль на застосунок і чати, папки чатів, завантаження відео й фото, свій дизайн.",
       download: "Завантажити SkyStore", meta: "Версія %v · %s", "meta-loading": "Остання версія",
       hint: "IPA SkyStore встановлюється через AltStore, SideStore, eSign, Feather або TrollStore. Далі SkyStore сам завантажить TikTok і мод.",
-      telegram: "Канал у Telegram", source: "Вихідний код", whatsnew: "Що нового в моді", loading: "Завантажую…",
+      telegram: "Канал у Telegram", source: "Вихідний код", donate: "Підтримати проєкт", whatsnew: "Що нового в моді", loading: "Завантажую…",
       empty: "Список змін з'явиться пізніше.", failed: "Не вдалося завантажити. Онови сторінку.",
       more: "Показати все (%n)", less: "Згорнути",
       license: "GPL-3 з додатковими умовами", logo: "Логотип SkyTok", group: "Мова",
@@ -25,7 +25,7 @@
       lead: "Мод TikTok для iPhone: пропуск рэкламных уставак, пароль на праграму і чаты, папкі чатаў, спампоўка відэа і фота, свой дызайн.",
       download: "Спампаваць SkyStore", meta: "Версія %v · %s", "meta-loading": "Апошняя версія",
       hint: "IPA SkyStore ставіцца праз AltStore, SideStore, eSign, Feather або TrollStore. Далей SkyStore сам спампуе TikTok і мод.",
-      telegram: "Канал у Telegram", source: "Зыходны код", whatsnew: "Што новага ў модзе", loading: "Загружаю…",
+      telegram: "Канал у Telegram", source: "Зыходны код", donate: "Падтрымаць праект", whatsnew: "Што новага ў модзе", loading: "Загружаю…",
       empty: "Спіс змен з'явіцца пазней.", failed: "Не ўдалося загрузіць. Абнаві старонку.",
       more: "Паказаць усё (%n)", less: "Згарнуць",
       license: "GPL-3 з дадатковымі ўмовамі", logo: "Лагатып SkyTok", group: "Мова",
@@ -34,7 +34,7 @@
       lead: "A TikTok mod for iPhone: sponsor skip, a passcode for the app and chats, chat folders, video and photo downloads, your own design.",
       download: "Download SkyStore", meta: "Version %v · %s", "meta-loading": "Latest version",
       hint: "Install the SkyStore IPA with AltStore, SideStore, eSign, Feather or TrollStore. SkyStore then downloads TikTok and the mod itself.",
-      telegram: "Telegram channel", source: "Source code", whatsnew: "What's new in the mod", loading: "Loading…",
+      telegram: "Telegram channel", source: "Source code", donate: "Support the project", whatsnew: "What's new in the mod", loading: "Loading…",
       empty: "The changelog will appear later.", failed: "Couldn't load. Refresh the page.",
       more: "Show all (%n)", less: "Show less",
       license: "GPL-3 with additional terms", logo: "SkyTok logo", group: "Language",
@@ -87,7 +87,7 @@
     const i18n = release.notes_i18n || {};
     const text = lang !== "ru" && i18n[lang] ? i18n[lang] : (release.body || "");
     const lines = text.split("\n").map((l) => l.trim())
-      .filter((l) => l.startsWith("- ") && !/^-\s*(sha256 |patcher:|tiktok:)/i.test(l))
+      .filter((l) => (l.startsWith("- ") || l.startsWith("• ")) && !/^[-•]\s*(sha256 |patcher:|tiktok:)/i.test(l))   // 09.12: «•» lines too
       .map((l) => l.slice(2));
     if (!lines.length) { const li = document.createElement("li"); li.textContent = t("empty"); list.append(li); return; }
     for (const l of showAll ? lines : lines.slice(0, FIRST)) { const li = document.createElement("li"); li.textContent = l; list.append(li); }

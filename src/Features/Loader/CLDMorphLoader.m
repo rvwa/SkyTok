@@ -21,35 +21,43 @@ static NSInteger CLDLoaderStyle(void) { return [CLDSettings.shared integerForKey
 // Every shape is a closed polar curve r(θ) sampled at the same N angles, so Core
 // Animation can morph between them point by point (same point count = smooth path
 // interpolation, done by the render server).
-static const int kPoints = 144;
 static const CFTimeInterval kPerShape = 0.65;   // s per shape (hold + morph)
-static const CFTimeInterval kSpin = 2.4;        // s per full turn
 
-typedef CGFloat (*CLDRadiusFn)(CGFloat theta);
-
-static CGFloat CLDPentagon(CGFloat t) { return 1.0 + 0.075 * cos(5 * t); }
-static CGFloat CLDBurst(CGFloat t)    { return 1.0 + 0.13 * cos(8 * t); }
-static CGFloat CLDCookie(CGFloat t)   { return 1.0 + 0.06 * cos(9 * t); }
-static CGFloat CLDOval(CGFloat t) {
-    const CGFloat a = 1.0, b = 0.62;
-    return a * b / sqrt(pow(b * cos(t), 2) + pow(a * sin(t), 2));
+// The seven of the morph (2.1.78), each as its reach out of 1 in a direction
+static CGFloat CLDMorphSided(int sides, double a) {
+    double slice = 2 * M_PI / sides, w = fmod(a, slice);
+    if (w < 0) w += slice;
+    double flat = cos(M_PI / sides) / cos(w - slice / 2), cap = 0.92, sharp = 36.0;
+    return (CGFloat)((-log(exp(-sharp * flat) + exp(-sharp * cap)) / sharp) / cap);
 }
-static CGFloat CLDRoundSquare(CGFloat t) {   // superellipse |x|^4 + |y|^4 = 1
-    return 1.0 / pow(pow(fabs(cos(t)), 4) + pow(fabs(sin(t)), 4), 0.25);
+static CGFloat CLDMorphOval(double narrow, double a) {
+    double x = narrow * cos(a), y = sin(a);
+    return (CGFloat)(narrow / sqrt(x * x + y * y));
 }
-
-static UIBezierPath *CLDShapePath(CLDRadiusFn fn, CGFloat radius) {
-    CGFloat maxR = 0, r[kPoints];
-    for (int i = 0; i < kPoints; i++) { r[i] = fn(2 * M_PI * i / kPoints - M_PI_2); maxR = MAX(maxR, r[i]); }
+static CGFloat CLDMorphReach(int shape, double a) {
+    switch (shape) {
+        case 0: return 0.89 + 0.11 * cos(10 * a);   // soft burst
+        case 1: return 0.91 + 0.09 * cos(9 * a);    // cookie, nine
+        case 2: return CLDMorphSided(5, a);         // pentagon
+        case 3: return CLDMorphOval(0.56, a);       // pill
+        case 4: return 0.86 + 0.14 * cos(8 * a);    // sun
+        case 5: return 0.83 + 0.17 * cos(4 * a);    // cookie, four
+        default: return CLDMorphOval(0.74, a);      // oval
+    }
+}
+static UIBezierPath *CLDMorphPath(int from, int to, double e, double angle, CGFloat radius) {
+    const int pts = 96;
     UIBezierPath *p = [UIBezierPath bezierPath];
-    for (int i = 0; i < kPoints; i++) {
-        CGFloat t = 2 * M_PI * i / kPoints - M_PI_2, k = radius * r[i] / maxR;   // every shape fits the same circle
-        CGPoint pt = CGPointMake(k * cos(t), k * sin(t));
+    for (int i = 0; i < pts; i++) {
+        double a = 2 * M_PI * i / pts;
+        CGFloat one = CLDMorphReach(from, a), k = (one + (CLDMorphReach(to, a) - one) * e) * radius;
+        CGPoint pt = CGPointMake(k * cos(a + angle), k * sin(a + angle));
         if (i == 0) [p moveToPoint:pt]; else [p addLineToPoint:pt];
     }
     [p closePath];
     return p;
 }
+
 
 @implementation CLDMorphLoader {
     CAShapeLayer *_shape;
@@ -90,7 +98,7 @@ static UIBezierPath *CLDShapePath(CLDRadiusFn fn, CGFloat radius) {
     if (fabs(radius - _builtRadius) > 0.5 || style != _style) {
         _builtRadius = radius;
         _style = style;
-        _shape.path = style == 1 ? CLDCloudPath(radius * 0.8).CGPath : CLDShapePath(CLDPentagon, radius).CGPath;
+        _shape.path = style == 1 ? CLDCloudPath(radius * 0.8).CGPath : CLDMorphPath(0, 0, 0, 0, radius).CGPath;
         for (NSUInteger i = 0; i < _wind.count; i++) {
             CAShapeLayer *l = _wind[i];
             l.hidden = style != 1;
@@ -190,36 +198,30 @@ static UIBezierPath *CLDShapePath(CLDRadiusFn fn, CGFloat radius) {
     _animating = YES;
     if (_builtRadius <= 0) return;   // layoutSubviews starts it once sized
     if (_style == 1) { [self startCloud]; return; }
-    CLDRadiusFn seq[] = { CLDPentagon, CLDOval, CLDBurst, CLDRoundSquare, CLDCookie };
-    int n = sizeof seq / sizeof seq[0];
-    NSMutableArray *values = [NSMutableArray array], *times = [NSMutableArray array], *timing = [NSMutableArray array];
-    CAMediaTimingFunction *ease = [CAMediaTimingFunction functionWithControlPoints:0.3 :0.0 :0.2 :1.0];   // quick, soft landing
-    CAMediaTimingFunction *flat = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-    for (int i = 0; i <= n; i++) {
-        id path = (__bridge id)CLDShapePath(seq[i % n], _builtRadius).CGPath;
-        double t0 = (double)i / n;
-        [values addObject:path]; [times addObject:@(t0)];
-        if (i < n) {   // hold 30% of the slot, morph the rest
-            [values addObject:path]; [times addObject:@(t0 + 0.3 / n)];
-            [timing addObject:flat]; [timing addObject:ease];
+    // 2.1.78 (owner: «переделай загрузку фигурами, формы теперь меняются как в маргит: меняется резко, пауза, резко, пауза»):
+    // seven shapes, 0.65 s each; a spring takes the outline to the next one in the first part of the step (it goes a little
+    // past and comes back) and turns it a seventh of a circle, then it holds still until the next step.
+    const int n = 7, sub = 24;
+    const double turn = 2 * M_PI / n;
+    NSMutableArray *values = [NSMutableArray array], *times = [NSMutableArray array];
+    for (int step = 0; step < n; step++) {
+        for (int k = 0; k < sub; k++) {
+            double t = (double)k / sub;
+            double e = t <= 0 ? 0 : 1 - exp(-6.0 * t) * cos(8.0 * t);
+            [values addObject:(__bridge id)CLDMorphPath(step, (step + 1) % n, e, (step + e) * turn, _builtRadius).CGPath];
+            [times addObject:@(((double)step + t) / n)];
         }
     }
+    [values addObject:values.firstObject];
+    [times addObject:@1];
     CAKeyframeAnimation *morph = [CAKeyframeAnimation animationWithKeyPath:@"path"];
     morph.values = values;
     morph.keyTimes = times;
-    morph.timingFunctions = timing;
+    morph.calculationMode = kCAAnimationLinear;
     morph.duration = kPerShape * n;
     morph.repeatCount = HUGE_VALF;
     morph.removedOnCompletion = NO;
     [_shape addAnimation:morph forKey:@"morph"];
-
-    CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-    spin.fromValue = @0;
-    spin.toValue = @(2 * M_PI);
-    spin.duration = kSpin;
-    spin.repeatCount = HUGE_VALF;
-    spin.removedOnCompletion = NO;
-    [_shape addAnimation:spin forKey:@"spin"];
 }
 
 - (void)stopAnimating {

@@ -9,5 +9,6 @@
 @interface CLDLogger : NSObject
 + (void)log:(NSString *)format, ... NS_FORMAT_FUNCTION(1,2);
 + (NSString *)dump;   // ring contents, oldest first, one line per entry
++ (NSString *)tail:(NSUInteger)lines;   // this launch's last lines only: cheap, for whoever writes them often
 + (void)clear;
 @end

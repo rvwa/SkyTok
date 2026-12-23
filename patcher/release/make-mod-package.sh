@@ -5,6 +5,7 @@
 #   mod.json                      {"version", "tiktok", "dylib"}
 #   SkyTok.dylib               the tweak (CydiaSubstrate load path already @rpath, as cyan wrote it)
 #   Frameworks/CydiaSubstrate.framework   ElleKit 1.1.3 shim bundled by cyan (BSD-style, LICENSE inside)
+#   Frameworks/SkyGlass.dylib     22.12: the SwiftUI Liquid Glass (loaded by the mod on iOS 26+ after a hash check)
 #   Bundle/                       files added to the .app root; subfolders = replacements only
 #   Info-additions.plist          keys merged into the app's Info.plist
 #   icon.png                      default Skytok icon (1024², used if the user keeps "Skytok icon")
@@ -22,11 +23,14 @@ unzip -q "$IPA" 'Payload/*.app/Info.plist' 'Payload/*.app/Frameworks/SkyTok.dyli
   'Payload/*.app/Frameworks/CydiaSubstrate.framework/*' 'Payload/*.app/cld_*' \
   'Payload/*.app/Launch Screen I18N.storyboardc/*' -d "$T/ipa" || { echo "unzip failed"; exit 1; }
 APP="$(ls -d "$T"/ipa/Payload/*.app | head -1)"
+unzip -q "$IPA" 'Payload/*.app/Frameworks/SkyGlass.dylib' -d "$T/ipa" 2>/dev/null || true   # 22.12: SwiftUI glass (optional)
 TIKTOK="$(python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb")).get("CFBundleShortVersionString",""))' "$APP/Info.plist")"
 
 P="$T/pkg"; mkdir -p "$P/Frameworks" "$P/Bundle"
 cp "$APP/Frameworks/SkyTok.dylib" "$P/" || exit 1
 cp -R "$APP/Frameworks/CydiaSubstrate.framework" "$P/Frameworks/" || exit 1
+# 22.12: the patcher copies Frameworks/ into the app and signs it; the mod loads it on iOS 26+ after a hash check
+[ -f "$APP/Frameworks/SkyGlass.dylib" ] && cp "$APP/Frameworks/SkyGlass.dylib" "$P/Frameworks/"
 cp "$APP"/cld_*.png "$P/Bundle/" || exit 1
 cp "$APP"/cld_*.ttf "$APP"/cld_*-OFL.txt "$P/Bundle/" 2>/dev/null || true   # 2.1.16: the bundled Nunito and its licence
 cp "$APP"/cld_*.jpg "$P/Bundle/" 2>/dev/null || true   # 2.1.20: the «Аварийка» pictures

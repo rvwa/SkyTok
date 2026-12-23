@@ -29,7 +29,7 @@ struct PatcherApp: App {
     }
 }
 
-/// 1.3.0: screens pushed from the store's top bar (there is no tab bar any more, owner 26.11: «как в Margy Store»).
+/// 1.3.0: screens pushed from the store's top bar (there is no tab bar any more, owner 26.11: «как в эталонном сторе»).
 enum Tab: Int, Hashable {
     case patch      // SkyTok's product page
     case beta
@@ -44,11 +44,10 @@ struct RootView: View {
     @EnvironmentObject var catalog: AppCatalog
     /// The screen pushed over the store (nil = the store itself).
     @State private var route: Tab?
-    @State private var section: HomeSection = .store
 
     var body: some View {
         NavigationView {
-            StoreView(route: $route, section: $section)
+            StoreView(route: $route)
         }
         .navigationViewStyle(.stack)
         .task {
@@ -58,7 +57,8 @@ struct RootView: View {
             async let beta: Void = model.checkBeta()
             async let products: Void = account.loadProducts()
             async let me: Void = account.refresh()
-            _ = await (feed, beta, products, me)
+            async let store: Void = StoreSettings.shared.refresh()   // 1.4.22: the store's data from the server
+            _ = await (feed, beta, products, me, store)
             for p in account.products where p.kind == "app" { await catalog.installer(for: p).refresh(beta: false) }
             await UpdateNotifier.requestPermission()
             UpdateNotifier.schedule()

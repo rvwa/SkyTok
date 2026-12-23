@@ -50,7 +50,7 @@ struct SigningView: View {
             }
             .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Palette.surface2))
             HStack {
-                Button(T("Заменить")) {
+                Button(T("Обновить")) {
                     Haptics.tap()
                     withAnimation(.spring()) { replacing = true }
                 }
@@ -75,7 +75,12 @@ struct SigningView: View {
 
     private var importCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(T("Импорт сертификата")).font(Font2.rounded(18, .semibold)).foregroundColor(Palette.text)
+            Text(replacing ? T("Обновить сертификат") : T("Импорт сертификата")).font(Font2.rounded(18, .semibold)).foregroundColor(Palette.text)
+            if replacing {
+                Text(T("Можно выбрать только новый профиль или только новый .p12: второй файл и пароль останутся прежними."))
+                    .font(Font2.rounded(13)).foregroundColor(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             pickRow(icon: "doc.badge.ellipsis", title: model.pendingP12?.name ?? T("Файл .p12"), done: model.pendingP12 != nil) { model.requestImport(.p12) }
             HStack(spacing: 12) {
                 SparkIcon(systemName: "lock.fill", size: 34)
@@ -95,8 +100,8 @@ struct SigningView: View {
                     .transition(.opacity)
             }
             Button(T("Проверить и сохранить"), action: save)
-                .buttonStyle(PrimaryButtonStyle(enabled: model.pendingP12 != nil && model.pendingProvision != nil))
-                .disabled(model.pendingP12 == nil || model.pendingProvision == nil)
+                .buttonStyle(PrimaryButtonStyle(enabled: canSave))
+                .disabled(!canSave)
             if replacing {
                 Button(T("Отмена")) { withAnimation(.spring()) { replacing = false; error = nil } }
                     .buttonStyle(SecondaryButtonStyle(tint: Palette.muted))
@@ -131,10 +136,19 @@ struct SigningView: View {
             .card(fill: Palette.surface.opacity(0.6))
     }
 
+    private var canSave: Bool {
+        replacing && model.identity != nil ? (model.pendingP12 != nil || model.pendingProvision != nil)
+            : (model.pendingP12 != nil && model.pendingProvision != nil)
+    }
+
     private func save() {
-        guard let p12 = model.pendingP12, let provision = model.pendingProvision else { return }
+        guard canSave else { return }
         do {
-            try model.importCertificate(p12: p12.data, password: password, provision: provision.data)
+            if let p12 = model.pendingP12, let provision = model.pendingProvision {
+                try model.importCertificate(p12: p12.data, password: password, provision: provision.data)
+            } else {
+                try model.updateCertificate(p12: model.pendingP12?.data, password: password, provision: model.pendingProvision?.data)
+            }
             withAnimation(.spring()) {
                 model.pendingP12 = nil
                 model.pendingProvision = nil

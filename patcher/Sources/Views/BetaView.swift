@@ -114,6 +114,7 @@ struct BetaView: View {
                 Spacer()
                 VStack(alignment: .trailing, spacing: 4) {
                     if model.isPublic(r) { Pill(text: T("В открытом"), icon: "checkmark", tint: Palette.success) }
+                    if r.inCreatorBeta { Pill(text: T("Только у тебя"), icon: "lock.fill", tint: Palette.sky) }
                     if model.isRevoked(r) { Pill(text: T("Отключена"), icon: "nosign", tint: Palette.danger) }
                 }
             }
@@ -148,7 +149,15 @@ struct BetaView: View {
                         .buttonStyle(SecondaryButtonStyle())
                         .disabled(model.phase.isBusy)
                 }
-                if isAdmin && !model.isPublic(r) {
+                if isAdmin && r.inCreatorBeta {
+                    if model.promotingTag == r.tagName {
+                        ProgressView().tint(Palette.sky).padding(.horizontal, 12)
+                    } else {
+                        Button(T("В бету саппортов")) { Task { await model.moveToBeta(r) } }
+                            .buttonStyle(SecondaryButtonStyle(tint: Palette.sky))
+                            .disabled(model.promotingTag != nil)
+                    }
+                } else if isAdmin && !model.isPublic(r) {
                     if model.promotingTag == r.tagName {
                         ProgressView().tint(Palette.success).padding(.horizontal, 12)
                     } else {

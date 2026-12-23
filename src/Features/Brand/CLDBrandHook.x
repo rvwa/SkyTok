@@ -6,10 +6,11 @@
 // VERIFY ON DEVICE: assumes the view reads -logoImage when it builds its
 // image view; if it uses an asset name directly, the TikTok logo stays.
 #import <UIKit/UIKit.h>
+#import "CLDRes.h"
 
 %hook AWESplashFakeLaunchScreenView
 - (UIImage *)logoImage {
-    return [UIImage imageNamed:@"cld_splash_logo_cloud"] ?: %orig;
+    return CLDResImage(@"cld_splash_logo_cloud") ?: %orig;
 }
 %end
 

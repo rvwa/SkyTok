@@ -5,8 +5,13 @@
 // saturation runs left → right (white → the pure hue) and brightness top → bottom (→ black), a rounded hue strip under
 // it, and seven ready colours (round; the chosen one a rounded square with a ring). Colours are plain RGB maths — the
 // UIColor factories go through the accent tint.
+#import "CLDM3Foot.h"
+#import "CLDM3Motion.h"
+#import "CLDHostTheme.h"
+#import "CLDTouch.h"
 #import "CLDColorPicker.h"
 #import "CLDTheme.h"
+#import "CLDSurfaceView.h"
 #import "CLDLoc.h"
 
 static CGColorRef CLDRGB(CGFloat r, CGFloat g, CGFloat b) {
@@ -51,14 +56,15 @@ static void CLDRGBtoHSV(CGFloat r, CGFloat g, CGFloat b, CGFloat *h, CGFloat *s,
     UIButton *_ok, *_cancel;
     NSMutableArray<UIView *> *_dots;
     CGFloat _h, _s, _v;
-    BOOL _closing;
+    BOOL _closing, _md;
+    CLDM3Foot *_foot;
 }
 static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x405FE8, 0x35B8E5, 0xFA4654 };
 
 - (instancetype)initWithFrame:(CGRect)f title:(NSString *)title initial:(UIColor *)initial {
     if ((self = [super initWithFrame:f])) {
         CLDTheme *t = CLDTheme.shared;
-        BOOL dark = self.traitCollection.userInterfaceStyle != UIUserInterfaceStyleLight;
+        BOOL dark = CLDThemeTextIsLight();
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         CGFloat r = 1, g = 0, b = 0, a = 1;
         if (initial) {
@@ -78,9 +84,10 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
         _card.layer.cornerRadius = 28;
         _card.layer.cornerCurve = kCACornerCurveContinuous;
         [self addSubview:_card];
+        if (CLDGlassUnder(_card, 28)) _dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.22];   // 2.1.119
         _title = [UILabel new];
         _title.text = title.length ? title : CLDL(@"Цвет");
-        _title.font = [t displayFontOfSize:22 weight:UIFontWeightRegular];
+        _title.font = [t menuTitleOfSize:22 weight:UIFontWeightRegular];
         _title.textColor = t.textPrimary;
         _title.numberOfLines = 2;
         [_card addSubview:_title];
@@ -133,10 +140,10 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
             [_card addSubview:d];
             [_dots addObject:d];
         }
-        UIColor *acc = t.accentBright;
+        UIColor *acc = t.menuAccent;
         _ok = [UIButton buttonWithType:UIButtonTypeSystem];
         [_ok setTitle:CLDL(@"Готово") forState:UIControlStateNormal];
-        _ok.titleLabel.font = [t bodyFontOfSize:14 weight:UIFontWeightMedium];
+        _ok.titleLabel.font = [t menuFontOfSize:14 weight:UIFontWeightMedium];
         _ok.backgroundColor = acc;
         CGFloat ar = 0, ag = 0, ab = 0, aa = 1;
         [acc getRed:&ar green:&ag blue:&ab alpha:&aa];
@@ -146,10 +153,21 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
         [_card addSubview:_ok];
         _cancel = [UIButton buttonWithType:UIButtonTypeSystem];
         [_cancel setTitle:CLDL(@"Отмена") forState:UIControlStateNormal];
-        _cancel.titleLabel.font = [t bodyFontOfSize:14 weight:UIFontWeightMedium];
+        _cancel.titleLabel.font = [t menuFontOfSize:14 weight:UIFontWeightMedium];
         [_cancel setTitleColor:acc forState:UIControlStateNormal];
         [_cancel addTarget:self action:@selector(cancel) forControlEvents:UIControlEventTouchUpInside];
         [_card addSubview:_cancel];
+        if ((_md = t.design == CLDDesignMaterial)) {   // 23.12 (the package's panel): at the foot, the buttons across it
+            _card.backgroundColor = UIColor.clearColor;
+            _card.layer.cornerRadius = 0;
+            CLDM3Ground(_card);
+            CLDM3HeadWords(_title, nil);
+            _hex.font = [UIFont monospacedSystemFontOfSize:16 weight:UIFontWeightMedium];
+            CLDWear(_hex, -1, CLDRoleOnSurfaceVariant);
+            _square.layer.cornerRadius = 19;
+            CLDM3DressButton(_ok, YES);
+            CLDM3DressButton(_cancel, NO);
+        }
         [self paint];
     }
     return self;
@@ -196,8 +214,38 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
     _squareMark.center = CGPointMake(CGRectGetMinX(sq) + _s * sq.size.width, CGRectGetMinY(sq) + (1 - _v) * sq.size.height);
     _hueMark.center = CGPointMake(CGRectGetMinX(hb) + _h * hb.size.width, CGRectGetMidY(hb));
 }
+- (void)layoutMd {
+    UIEdgeInsets sa = self.safeAreaInsets;
+    CGSize S = self.bounds.size;
+    CGFloat W = MIN(640, S.width), pad = 22, inner = W - pad * 2, y = 36, foot = MAX(sa.bottom, 2) + 14;
+    CGFloat btn = _ok.titleLabel.font.lineHeight > 30 ? 66 : 50;
+    CGFloat th = ceil([_title sizeThatFits:CGSizeMake(inner, CGFLOAT_MAX)].height);
+    CGFloat dsz = MIN(40, (inner - 6 * 6) / 7);
+    CGFloat rest = y + th + 16 + 32 + 16 + 16 + 24 + 18 + dsz + 24 + btn * 2 + 9 + foot;
+    CGFloat sq = MAX(110, MIN(200, S.height - sa.top - 16 - rest));   // a short screen: a lower field
+    _title.frame = CGRectMake(pad, y, inner, th); y += th + 16;
+    _sample.frame = CGRectMake(pad, y, 64, 32);
+    _sample.layer.cornerRadius = 16;
+    _hex.frame = CGRectMake(pad + 64 + 12, y, inner - 76, 32); y += 32 + 16;
+    _square.frame = CGRectMake(pad, y, inner, sq); y += sq + 16;
+    _white.frame = _square.bounds; _black.frame = _square.bounds;
+    UIView *hb = [_card viewWithTag:77];
+    hb.frame = CGRectMake(pad, y, inner, 24); y += 24 + 18;
+    hb.layer.cornerRadius = 12;
+    _hue.frame = hb.bounds;
+    CGFloat gap = (inner - dsz * 7) / 6;
+    for (UIView *d in _dots) d.frame = CGRectMake(pad + d.tag * (dsz + gap), y, dsz, dsz);
+    y += dsz + 24;
+    _ok.frame = CGRectMake(15, y, W - 30, btn); y += btn + 9;
+    _cancel.frame = CGRectMake(15, y, W - 30, btn); y += btn + foot;
+    _ok.layer.cornerRadius = _cancel.layer.cornerRadius = btn / 2;
+    _card.bounds = CGRectMake(0, 0, W, y);
+    _card.center = CGPointMake(S.width / 2, S.height - y / 2);
+    [self paint];
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
+    if (_md) { [self layoutMd]; return; }
     CGFloat W = MIN(340, self.bounds.size.width * 0.9), pad = 24, inner = W - pad * 2, y = pad;
     CGFloat th = ceil([_title sizeThatFits:CGSizeMake(inner, CGFLOAT_MAX)].height);
     _title.frame = CGRectMake(pad, y, inner, th); y += th + 16;
@@ -228,17 +276,26 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
     CGFloat w = MAX(1, v.bounds.size.width), h = MAX(1, v.bounds.size.height);
     if (v == _square) { _s = MIN(MAX(p.x / w, 0), 1); _v = 1 - MIN(MAX(p.y / h, 0), 1); }
     else _h = MIN(MAX(p.x / w, 0), 0.9999);
-    if (g.state == UIGestureRecognizerStateBegan || [g isKindOfClass:UITapGestureRecognizer.class]) [[UISelectionFeedbackGenerator new] selectionChanged];
+    if (g.state == UIGestureRecognizerStateBegan || [g isKindOfClass:UITapGestureRecognizer.class]) CLDHapticSelect();
     [self paint];
 }
 - (void)ready:(UITapGestureRecognizer *)g {
     uint32_t c = kReady[g.view.tag];
     CLDRGBtoHSV(((c >> 16) & 0xFF) / 255.0, ((c >> 8) & 0xFF) / 255.0, (c & 0xFF) / 255.0, &_h, &_s, &_v);
-    [[UISelectionFeedbackGenerator new] selectionChanged];
+    CLDHapticSelect();
+    if (CLDMenuCalm()) { [self paint]; return; }
     [UIView animateWithDuration:0.25 animations:^{ [self paint]; }];
 }
 - (void)present {
     [self layoutIfNeeded];
+    if (_md) {
+        CLDHostThemeKeep(self);
+        self.accessibilityViewIsModal = YES;
+        __weak CLDColorPickerView *ws = self;
+        _foot = [[CLDM3Foot alloc] initWithDim:_dim card:_card scroll:nil close:^{ [ws cancel]; }];
+        [_foot rise:nil];
+        return;
+    }
     _dim.alpha = 0; _card.alpha = 0;
     _card.transform = CGAffineTransformMakeScale(0.92, 0.92);
     [UIView animateWithDuration:0.18 animations:^{ self->_dim.alpha = 1; self->_card.alpha = 1; }];
@@ -249,13 +306,14 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
     if (_closing) return;
     _closing = YES;
     self.userInteractionEnabled = NO;
+    if (_md) { [_foot leave:^{ [self removeFromSuperview]; if (after) after(); }]; return; }
     [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
         self->_dim.alpha = 0; self->_card.alpha = 0;
         self->_card.transform = CGAffineTransformMakeScale(0.95, 0.95);
     } completion:^(__unused BOOL f) { [self removeFromSuperview]; if (after) after(); }];
 }
 - (void)done {
-    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    CLDHapticLight();
     UIColor *c = [self color];
     void (^pick)(UIColor *) = self.onPick;
     [self closeThen:^{ if (pick) pick(c); }];

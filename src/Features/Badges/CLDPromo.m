@@ -6,6 +6,7 @@
 // it is typed. Only a verified account redeems (the server checks the verification token, the account and the code's
 // limits); the badges arrive with the next badge list, which is fetched right away. Server contract: side notes
 // api-contract-2026-12-02 (POST /promo/redeem).
+#import "../../UI/Components/CLDGlyph.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import "CLDPanel.h"
@@ -15,6 +16,8 @@
 #import "CLDBadgeView.h"
 #import "CLDSheet.h"
 #import "CLDSettings.h"
+#import "CLDInfoCard.h"
+#import "CLDTheme.h"
 
 NSString *CLDSocialServerBase(void);
 NSString *CLDVerifyToken(NSString *uid);
@@ -45,6 +48,7 @@ static NSString *CLDPromoFormat(NSString *raw) {
 }
 @end
 
+BOOL CLDResponseSigned(NSData *body, NSURLResponse *resp);   // CLDResponseSig.m (2.1.71)
 static NSString *CLDPromoError(NSInteger status, NSString *err) {
     if ([err isEqualToString:@"need_verify"] || status == 401) return CLDL(@"Сначала подтверди аккаунт в «Моих значках».");
     if ([err isEqualToString:@"not_found"] || status == 404) return CLDL(@"Такого кода нет. Проверь буквы и цифры.");
@@ -54,6 +58,8 @@ static NSString *CLDPromoError(NSInteger status, NSString *err) {
     if ([err isEqualToString:@"already"]) return CLDL(@"Ты уже активировал этот код.");
     if ([err isEqualToString:@"slow_down"] || status == 429) return CLDL(@"Слишком много попыток. Подожди пару минут.");
     if (status == 0) return CLDL(@"Нет связи с сервером. Попробуй ещё раз.");
+    if ([err isEqualToString:@"need_link"]) return CLDL(@"Этот код даёт стикер для профиля, а он хранится в аккаунте SkyStore. Открой SkyStore, нажми «Войти через SkyTok» и введи код снова.");
+    if ([err isEqualToString:@"unsigned"]) return CLDL(@"Ответ сервера не прошёл проверку подлинности. Проверь, нет ли VPN или прокси, и попробуй снова.");
     return CLDL(@"Не получилось активировать код. Попробуй позже.");
 }
 
@@ -82,7 +88,14 @@ static void CLDPromoFake(NSDictionary *fake) {
     iv.alpha = 0.55;
     [v addSubview:iv];
     UILabel *l = [UILabel new];
-    l.text = [fake[@"text"] isKindOfClass:NSString.class] ? fake[@"text"] : @"";
+    // 2.1.70 (security audit, «враждебный хост»): a joke screen shows a short text without links or handles, and only a
+    // picture from SkyTok's own server, so it cannot pose as a sign-in or payment screen.
+    NSString *said = [fake[@"text"] isKindOfClass:NSString.class] ? fake[@"text"] : @"";
+    if (said.length > 160) said = [said substringToIndex:160];
+    NSString *low = said.lowercaseString;
+    if ([low containsString:@"http"] || [low containsString:@"www."] || [low containsString:@"t.me"] || [low containsString:@".com"] ||
+        [low containsString:@".ru"] || [low containsString:@"@"] || [low containsString:@"пароль"] || [low containsString:@"password"]) said = @"";
+    l.text = said;
     l.textColor = UIColor.whiteColor;
     l.font = [UIFont systemFontOfSize:34 weight:UIFontWeightHeavy];
     l.numberOfLines = 0;
@@ -100,7 +113,9 @@ static void CLDPromoFake(NSDictionary *fake) {
     [UIView animateWithDuration:0.25 animations:^{ v.alpha = 1; }];
     [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeWarning];
     NSString *img = [fake[@"img"] isKindOfClass:NSString.class] ? fake[@"img"] : nil;
-    if ([img hasPrefix:@"https://"]) {
+    NSURL *imgURL = [img hasPrefix:@"https://"] ? [NSURL URLWithString:img] : nil;
+    NSString *imgHost = imgURL.host.lowercaseString ?: @"";
+    if (imgURL && ([imgHost isEqualToString:@"skytok.site"] || [imgHost hasSuffix:@".skytok.site"])) {
         __weak UIImageView *wiv = iv;
         [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:img] completionHandler:^(NSData *d, __unused NSURLResponse *r, __unused NSError *e) {
             UIImage *im = d.length < 15 * 1024 * 1024 ? [UIImage imageWithData:d] : nil;
@@ -128,8 +143,11 @@ static void CLDPromoRedeem(NSString *code, void (^done)(NSArray<NSString *> *bad
         NSInteger status = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
         id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
         NSDictionary *jd = [j isKindOfClass:NSDictionary.class] ? j : nil;
-        NSString *err = [jd[@"error"] isKindOfClass:NSString.class] ? jd[@"error"] : nil;
+        __block NSString *err = [jd[@"error"] isKindOfClass:NSString.class] ? jd[@"error"] : nil;
         CLDLog(@"promo: redeem → %ld %@", (long)status, err ?: @"");
+        // 2.1.71: what a code gives (badges, a joke screen) is believed only when the server signed the answer
+        BOOL signedOK = CLDResponseSigned(d, r);
+        if (status == 200 && !signedOK) { status = -1; err = @"unsigned"; }
         NSArray *badges = status == 200 && [jd[@"badges"] isKindOfClass:NSArray.class] ? jd[@"badges"] : nil;
         NSDictionary *fake = status == 200 && [jd[@"fake"] isKindOfClass:NSDictionary.class] ? jd[@"fake"] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -141,6 +159,15 @@ static void CLDPromoRedeem(NSString *code, void (^done)(NSArray<NSString *> *bad
 }
 
 void CLDSocialSyncSoon(void);
+static NSString *CLDPromoFrameTitle(NSString *fid) {
+    if ([fid isEqualToString:@"catears"] || [fid isEqualToString:@"catears2"]) return CLDL(@"Кошачьи ушки");
+    if ([fid isEqualToString:@"tilkayo"]) return CLDL(@"Тилькайо-коната");
+    if ([fid isEqualToString:@"lace"]) return CLDL(@"Кружево");
+    if ([fid isEqualToString:@"patpat"]) return @"Pat-Pat";
+    if ([fid isEqualToString:@"rays"]) return CLDL(@"Ангельское свечение");
+    return fid;
+}
+
 void CLDPromoPresent(UIViewController *host, void (^done)(void)) {
     if (!CLDVerifyIsVerified()) {
         CLDVerifyPresent(host, ^(BOOL verified) { if (verified) CLDPromoPresent(host, done); });
@@ -174,17 +201,35 @@ void CLDPromoPresent(UIViewController *host, void (^done)(void)) {
             [wp close];
             NSMutableArray<CLDBadgeDef *> *defs = [NSMutableArray array];
             for (id b in badges) { CLDBadgeDef *d = [b isKindOfClass:NSString.class] ? [CLDRegistry.shared badgeForID:b] : nil; if (d) [defs addObject:d]; }
-            if (defs.count) [CLDBadgeCard showBadges:defs startingAt:0];
+            // 2.1.72 (owner: «при вводе промокода покажи, что ты получил, в окошке»): one card listing everything the code gave —
+            // badges by name, frames, the rest as the server named it — then the badges' own cards
+            NSMutableArray<NSString *> *got = [NSMutableArray array];
+            for (id b in badges) {
+                if (![b isKindOfClass:NSString.class]) continue;
+                NSString *x = b;
+                CLDBadgeDef *d = [CLDRegistry.shared badgeForID:x];
+                if (d) [got addObject:[NSString stringWithFormat:CLDL(@"Значок «%@»"), d.title]];
+                else if ([x hasPrefix:@"frame:"]) [got addObject:[NSString stringWithFormat:CLDL(@"Рамка «%@»"), CLDPromoFrameTitle([x substringFromIndex:6])]];
+                else if ([x hasPrefix:@"cosmetic:"]) [got addObject:[NSString stringWithFormat:CLDL(@"Стикер для профиля «%@»"), [x substringFromIndex:9]]];
+                else if ([x hasPrefix:@"grad"]) [got addObject:CLDL(@"Градиент ника")];
+                else [got addObject:x];
+            }
+            if (got.count) {
+                [CLDInfoCard showWithIcon:[UIImage cld_symbol:@"gift.fill" size:64 weight:UIImageSymbolWeightSemibold] tint:CLDTheme.shared.accentBright title:CLDL(@"Код активирован")
+                                     body:got.count == 1 ? [NSString stringWithFormat:CLDL(@"Ты получил: %@."), got.firstObject] : CLDL(@"Ты получил:")
+                                  details:got.count == 1 ? @[] : got];
+            } else if (!defs.count) {
+                [CLDInfoCard showWithIcon:[UIImage cld_symbol:@"checkmark.circle.fill" size:64 weight:UIImageSymbolWeightSemibold] tint:CLDTheme.shared.accentBright title:CLDL(@"Код активирован")
+                                     body:CLDL(@"Всё, что к нему привязано, уже у тебя.") details:@[]];
+            }
+            if (defs.count && !got.count) [CLDBadgeCard showBadges:defs startingAt:0];
             // 2.1.61: a code that gives a frame puts it on at once and says so
             for (id b in badges) {
                 if (![b isKindOfClass:NSString.class] || ![(NSString *)b hasPrefix:@"frame:"]) continue;
                 NSString *fid = [(NSString *)b substringFromIndex:6];
                 [CLDSettings.shared setObject:fid forKey:@"avatar.frameID"];
                 CLDSocialSyncSoon();
-                if (!defs.count && host)
-                    [CLDSheet showActionsFrom:host title:CLDL(@"Новая рамка аватара") subtitle:CLDL(@"Она уже надета. Сменить можно в «Мои бейджи».")
-                                      actions:@[CLDL(@"Класс")] symbols:@[@"sparkles"] destructive:-1 onPick:^(__unused NSInteger i) {}];
-                break;
+                break;   // 2.1.72: said in the card above
             }
             if (done) done();
         });

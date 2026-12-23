@@ -7,3 +7,5 @@
 void CLDUpdateStart(void);
 // The newer version on the feed ("0.8.0"), or nil when this build is current / unknown.
 NSString *CLDUpdateAvailable(void);
+// 21.12: the feed read now (the menu's «Проверить»); done on the main queue — read or not, and the newer version if any
+void CLDUpdateCheckNow(void (^done)(BOOL read, NSString *newer));

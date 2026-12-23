@@ -3,6 +3,7 @@
 #include "json.h"
 #include "archo.h"
 #include "signing.h"
+bool g_skytok_strip_apple_ents = false;   // SkyTok: set by the bridge for the export without a certificate
 
 uint64_t ZArchO::s_uExecSegLimit = 0;
 
@@ -20,6 +21,8 @@ ZArchO::ZArchO()
 	m_b64Bit = false;
 	m_bBigEndian = false;
 	m_bEnoughSpace = true;
+	m_uFileOffset = 0;
+	m_bReadOnly = false;
 	m_pCodeSignSegment = NULL;
 	m_pLinkEditSegment = NULL;
 	m_uLoadCommandsFreeSpace = 0;
@@ -365,6 +368,22 @@ bool ZArchO::BuildCodeSignature(ZSignAsset* pSignAsset,
 		if (!m_strExistEntitlements.empty()) {
 			strEnt = m_strExistEntitlements;
 		}
+		// SkyTok 1.4.12 (07.12, an IPA for LiveContainer asked for the Apple Account at every start): the export without
+		// a certificate drops what ties the app to an Apple ID / iCloud. The TrollStore build keeps everything.
+		if (g_skytok_strip_apple_ents && !strEnt.empty()) {
+			jvalue e;
+			if (e.read_plist(strEnt)) {
+				vector<string> keys;
+				e.get_keys(keys);
+				static const char* drop[] = { "com.apple.developer.icloud", "com.apple.developer.ubiquity", "com.apple.developer.in-app-payments",
+					"com.apple.developer.associated-domains", "com.apple.developer.applesignin", "com.apple.developer.associated-appclip",
+					"com.apple.developer.authentication-services", "com.apple.developer.game-center" };
+				for (const string& k : keys)
+					for (const char* d : drop)
+						if (0 == k.compare(0, strlen(d), d)) { e.erase(k.c_str()); break; }
+				strEnt = e.write_plist();
+			}
+		}
 		strDerEnt = strEnt;
 	} else {
 		strEnt = IsExecute() ? pSignAsset->m_strEntitleData : strEmptyEntitlements;
@@ -629,6 +648,9 @@ bool ZArchO::Sign(ZSignAsset* pSignAsset,
 		return false;
 	}
 
+	if (m_bReadOnly) {	// SkyTok 1.4.17: the map is read-only, the signature goes straight to the file
+		return ZFile::WriteFileAt(m_strFile.c_str(), (size_t)m_uFileOffset + m_uCodeLength, strCodeSignBlob.data(), strCodeSignBlob.size());
+	}
 	memcpy(m_pBase + m_uCodeLength, strCodeSignBlob.data(), strCodeSignBlob.size());
 	//memset(m_pBase + m_uCodeLength + strCodeSignBlob.size(), 0, nSpaceLength);
 	return true;

@@ -39,12 +39,27 @@ id CLDRemoteFlag(NSString *name) {
 NSString *CLDRemoteString(NSString *ru, NSString *lang) {
     NSDictionary *s = CLDCfg()[@"strings"];
     if (![s isKindOfClass:NSDictionary.class] || !s.count || !ru) return nil;
+    // 2.1.69 (security audit, NEW-4): a changed config could reword the account sheets — signing in, the check, codes,
+    // payments — into a lure. Lines about the account, codes, links and money keep their built-in wording; the new one
+    // must not carry a link either.
+    static NSArray<NSString *> *guarded;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        guarded = @[@"вход", @"войти", @"войд", @"код", @"подтвер", @"пароль", @"telegram", @"телеграм", @"skystore", @"аккаунт",
+                    @"токен", @"доступ", @"оплат", @"донат", @"поддерж", @"₽", @"карт", @"ссылк", @"http", @"бет", @"verify", @"промо"];
+    });
+    NSString *low = ru.lowercaseString;
+    for (NSString *g in guarded) if ([low containsString:g]) return nil;
     id v = s[ru];
+    if ([v isKindOfClass:NSString.class] && ([[v lowercaseString] containsString:@"http"] || [[v lowercaseString] containsString:@"t.me"])) return nil;
+    if ([v isKindOfClass:NSDictionary.class]) for (id t in [v allValues])
+        if ([t isKindOfClass:NSString.class] && ([[t lowercaseString] containsString:@"http"] || [[t lowercaseString] containsString:@"t.me"])) return nil;
     if ([v isKindOfClass:NSString.class]) return [lang isEqualToString:@"ru"] ? v : nil;   // one string: the Russian text
     if ([v isKindOfClass:NSDictionary.class]) { id t = v[lang]; return [t isKindOfClass:NSString.class] && [t length] ? t : nil; }
     return nil;
 }
 
+BOOL CLDResponseSigned(NSData *body, NSURLResponse *resp);   // CLDResponseSig.m
 static NSURL *CLDCfgFile(void) {
     NSURL *dir = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
     return [dir URLByAppendingPathComponent:@"skytok-config.json"];
@@ -69,7 +84,8 @@ static void CLDCfgFetch(void) {
     r.timeoutInterval = 15;
     r.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
     [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, __unused NSError *e) {
-        if ([resp isKindOfClass:NSHTTPURLResponse.class] && ((NSHTTPURLResponse *)resp).statusCode == 200) CLDCfgAdopt(d, YES);
+        // 2.1.71: only a config the server signed (CLDResponseSig.m); the copy on disk was signed when it was saved
+        if ([resp isKindOfClass:NSHTTPURLResponse.class] && ((NSHTTPURLResponse *)resp).statusCode == 200 && CLDResponseSigned(d, resp)) CLDCfgAdopt(d, YES);
     }] resume];
 }
 

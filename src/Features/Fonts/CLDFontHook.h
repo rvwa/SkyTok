@@ -7,3 +7,9 @@ void CLDFontHookRefresh(void);  // re-read the settings cache
 // The global font for the mod's own UI (chosen family + size), nil when the global
 // font is off — callers fall back to their own font.
 UIFont *CLDModFont(CGFloat size, UIFontWeight weight);
+// The app-wide face and size for any font (what the hooks give it).
+UIFont *CLDFontAdjusted(UIFont *f);
+// The size TikTok asked for, before the app-wide scale (the same size when it was not scaled).
+CGFloat CLDFontPlainSize(CGFloat size);
+// A font made exactly as asked, past the app-wide face and its size.
+UIFont *CLDFontAsIs(UIFont *(^make)(void));

@@ -11,6 +11,7 @@ ZMachO::ZMachO()
 	m_pBase = NULL;
 	m_sSize = 0;
 	m_bCSRealloced = false;
+	m_bReadOnly = false;
 }
 
 ZMachO::~ZMachO()
@@ -18,10 +19,10 @@ ZMachO::~ZMachO()
 	FreeArchOes();
 }
 
-bool ZMachO::Init(const char* szFile)
+bool ZMachO::Init(const char* szFile, bool bReadOnly)
 {
 	m_strFile = szFile;
-	return OpenFile(szFile);
+	return OpenFile(szFile, bReadOnly);
 }
 
 bool ZMachO::InitV(const char* szPath, ...)
@@ -36,9 +37,12 @@ bool ZMachO::Free()
 	return CloseFile();
 }
 
-bool ZMachO::NewArchO(uint8_t* pBase, uint32_t uLength)
+bool ZMachO::NewArchO(uint8_t* pBase, uint32_t uLength, uint32_t uFileOffset)
 {
 	ZArchO* archo = new ZArchO();
+	archo->m_strFile = m_strFile;
+	archo->m_uFileOffset = uFileOffset;
+	archo->m_bReadOnly = m_bReadOnly;
 	if (archo->Init(pBase, uLength)) {
 		m_arrArchOes.push_back(archo);
 		return true;
@@ -58,12 +62,23 @@ void ZMachO::FreeArchOes()
 	m_arrArchOes.clear();
 }
 
-bool ZMachO::OpenFile(const char* szPath)
+bool ZMachO::OpenFile(const char* szPath, bool bReadOnly)
 {
 	FreeArchOes();
 
 	m_sSize = 0;
-	m_pBase = (uint8_t*)ZFile::MapFile(szPath, 0, 0, &m_sSize, false);
+	m_bReadOnly = bReadOnly;
+	m_pBase = (uint8_t*)ZFile::MapFile(szPath, 0, 0, &m_sSize, bReadOnly);
+	if (NULL == m_pBase && !bReadOnly) {
+		// SkyTok 1.4.17: a writable map of a huge file can fail on a memory-limited device; read-only still works
+		// for everything but in-place edits (the signature then goes in with pwrite, archo.cpp)
+		ZLog::WarnV(">>> Writable map failed (%s), trying read-only\n", strerror(errno));
+		m_bReadOnly = true;
+		m_pBase = (uint8_t*)ZFile::MapFile(szPath, 0, 0, &m_sSize, true);
+	}
+	if (NULL == m_pBase) {
+		ZLog::ErrorV(">>> Can't map file (%s): %s\n", strerror(errno), szPath);
+	}
 	if (NULL != m_pBase) {
 		uint32_t magic = *((uint32_t*)m_pBase);
 		if (FAT_CIGAM == magic || FAT_MAGIC == magic) {
@@ -73,13 +88,14 @@ bool ZMachO::OpenFile(const char* szPath)
 				fat_arch* pFatArch = (fat_arch*)(m_pBase + sizeof(fat_header) + sizeof(fat_arch) * i);
 				uint8_t* pArchBase = m_pBase + ((FAT_MAGIC == magic) ? pFatArch->offset : LE(pFatArch->offset));
 				uint32_t uArchLength = (FAT_MAGIC == magic) ? pFatArch->size : LE(pFatArch->size);
-				if (!NewArchO(pArchBase, uArchLength)) {
+				uint32_t uArchOffset = (FAT_MAGIC == magic) ? pFatArch->offset : LE(pFatArch->offset);
+				if (!NewArchO(pArchBase, uArchLength, uArchOffset)) {
 					ZLog::ErrorV(">>> Invalid arch file in fat mach-o file!\n");
 					return false;
 				}
 			}
 		} else if (MH_MAGIC == magic || MH_CIGAM == magic || MH_MAGIC_64 == magic || MH_CIGAM_64 == magic) {
-			if (!NewArchO(m_pBase, (uint32_t)m_sSize)) {
+			if (!NewArchO(m_pBase, (uint32_t)m_sSize, 0)) {
 				ZLog::ErrorV(">>> Invalid mach-o file!\n");
 				return false;
 			}
@@ -90,6 +106,14 @@ bool ZMachO::OpenFile(const char* szPath)
 	}
 
 	return (!m_arrArchOes.empty());
+}
+
+// SkyTok 1.4.17: the signature did not fit the space the binary has; growing it edits the load commands in place,
+// which needs a writable map.
+bool ZMachO::RemapWritable()
+{
+	CloseFile();
+	return OpenFile(m_strFile.c_str(), false) && !m_bReadOnly;
 }
 
 bool ZMachO::CloseFile()
@@ -149,6 +173,14 @@ bool ZMachO::Sign(ZSignAsset* pSignAsset, bool bForce, string strBundleId, strin
 		}
 
 		if (!archo->Sign(pSignAsset, bForce, strBundleId, strInfoSHA1, strInfoSHA256, strCodeResourcesData)) {
+			if (!archo->m_bEnoughSpace && m_bReadOnly) {
+				// SkyTok 1.4.17: more room is needed, which edits the file in place: map it writable and start over
+				if (!RemapWritable()) {
+					ZLog::Error(">>> The signature needs more room and the file can't be mapped writable (not enough memory)\n");
+					return false;
+				}
+				return Sign(pSignAsset, bForce, strBundleId, strInfoSHA1, strInfoSHA256, strCodeResourcesData);
+			}
 			if (!archo->m_bEnoughSpace && !m_bCSRealloced) {
 				m_bCSRealloced = true;
 				if (ReallocCodeSignSpace()) {
@@ -261,6 +293,10 @@ bool ZMachO::ReallocCodeSignSpace()
 bool ZMachO::InjectDylib(bool bWeakInject, const char* szDylibFile)
 {
 	ZLog::WarnV(">>> InjectDylib: %s %s... \n", szDylibFile, bWeakInject ? "(weak)" : "");
+	if (m_bReadOnly) {	// SkyTok 1.4.17: the map fell back to read-only, an in-place edit would crash
+		ZLog::Error(">>> InjectDylib: the file is mapped read-only (not enough memory)\n");
+		return false;
+	}
 
 	vector<uint32_t> arrMachOesSizes;
 	for (size_t i = 0; i < m_arrArchOes.size(); i++) {
@@ -275,6 +311,10 @@ bool ZMachO::InjectDylib(bool bWeakInject, const char* szDylibFile)
 
 void ZMachO::RemoveDylibs(const set<string>& setDylibs)
 {
+	if (m_bReadOnly) {
+		ZLog::Error(">>> RemoveDylibs: the file is mapped read-only (not enough memory)\n");
+		return;
+	}
 	for (size_t i = 0; i < m_arrArchOes.size(); i++) {
 		m_arrArchOes[i]->RemoveDylibs(setDylibs);
 	}

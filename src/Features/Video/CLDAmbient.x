@@ -39,6 +39,7 @@ static const void *kGlowKey = &kGlowKey;       // on the host view: our glow
 // slowly. A new video starts from its own colour.
 @interface CLDAmbientGlow : UIView
 @property (nonatomic, strong) UIView *fill;
+@property (nonatomic, strong) CALayer *pic, *dim;   // 2.1.92: the reference's look — the frame, blurred, under a dimming
 @property (nonatomic, strong) CAGradientLayer *vignette;
 @property (nonatomic, strong) CAShapeLayer *hole;
 @property (nonatomic, strong) UIColor *current, *candidate;
@@ -63,6 +64,17 @@ static const void *kGlowKey = &kGlowKey;       // on the host view: our glow
         _vignette.endPoint = CGPointMake(1.15, 1.15);
         _vignette.colors = @[ (id)[UIColor colorWithWhite:0 alpha:0.12].CGColor, (id)[UIColor colorWithWhite:0 alpha:0.62].CGColor ];
         [self.layer addSublayer:_vignette];
+        // 2.1.92 (owner: «с эталона эмбиент режим полностью скопируй»): the reference stretches a 20×20 picture of the frame,
+        // softened, over the whole page round the video, a new one fading over the last, and dims it (0x6E black) so the
+        // video stays the brightest thing on screen. No one colour per scene, no vignette.
+        _vignette.hidden = YES;
+        _pic = [CALayer layer];
+        _pic.contentsGravity = kCAGravityResize;
+        _pic.magnificationFilter = kCAFilterLinear;
+        [self.layer addSublayer:_pic];
+        _dim = [CALayer layer];
+        _dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0x6E / 255.0].CGColor;
+        [self.layer addSublayer:_dim];
         _hole = [CAShapeLayer layer];
         _hole.fillRule = kCAFillRuleEvenOdd;
         self.layer.mask = _hole;
@@ -74,6 +86,8 @@ static const void *kGlowKey = &kGlowKey;       // on the host view: our glow
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _vignette.frame = self.bounds;
+    _pic.frame = self.bounds;
+    _dim.frame = self.bounds;
     _hole.frame = self.bounds;
     [CATransaction commit];
 }
@@ -101,6 +115,58 @@ static CGFloat CLDColorDistance(UIColor *a, UIColor *b) {
                                                    UIViewAnimationOptionCurveEaseInOut
                      animations:^{ self.fill.backgroundColor = c; self.fill.alpha = 1; } completion:nil];
 }
+// 2.1.92: the frame's picture as the reference makes it — 20×20, three passes of a 5-wide box blur each way.
+static CGImageRef CLDSoftened(UIImage *img) CF_RETURNS_RETAINED {
+    CGImageRef cg = img.CGImage;
+    if (!cg) return NULL;
+    enum { N = 20 };
+    static uint8_t a[N * N * 4], b[N * N * 4];
+    memset(a, 0, sizeof a);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(a, N, N, 8, N * 4, cs, kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+    if (!ctx) { CGColorSpaceRelease(cs); return NULL; }
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, N, N), cg);
+    CGContextRelease(ctx);
+    for (int pass = 0; pass < 6; pass++) {
+        BOOL across = pass % 2 == 0;
+        uint8_t *from = across ? a : b, *to = across ? b : a;
+        for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) {
+            int r = 0, g = 0, bl = 0, n = 0;
+            for (int d = -2; d <= 2; d++) {
+                int xx = across ? x + d : x, yy = across ? y : y + d;
+                if (xx < 0 || yy < 0 || xx >= N || yy >= N) continue;
+                const uint8_t *p = from + (yy * N + xx) * 4;
+                r += p[0]; g += p[1]; bl += p[2]; n++;
+            }
+            uint8_t *o = to + (y * N + x) * 4;
+            o[0] = r / n; o[1] = g / n; o[2] = bl / n; o[3] = 255;
+        }
+    }
+    ctx = CGBitmapContextCreate(a, N, N, 8, N * 4, cs, kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    CGImageRef out = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
+    if (ctx) CGContextRelease(ctx);
+    return out;
+}
+// A new picture of the frame (every 0.35 s): it fades over the last one in 0.9 s; a new video's first one comes in at once.
+- (void)offerPicture:(UIImage *)img engine:(id)e {
+    CGImageRef soft = CLDSoftened(img);
+    if (!soft) return;
+    BOOL fresh = e != self.engine || !_pic.contents;
+    self.engine = e;
+    if (!fresh) {
+        CATransition *fade = [CATransition animation];
+        fade.type = kCATransitionFade;
+        fade.duration = 0.9;
+        [_pic addAnimation:fade forKey:@"cld.fade"];
+    } else [_pic removeAnimationForKey:@"cld.fade"];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _pic.contents = (__bridge id)soft;
+    [CATransaction commit];
+    CGImageRelease(soft);
+}
 // One sample of the scene's colour (every 0.5 s).
 - (void)offer:(UIColor *)c engine:(id)e {
     if (!c) return;
@@ -118,7 +184,7 @@ static CGFloat CLDColorDistance(UIColor *a, UIColor *b) {
 
 // The scene's one colour from the small frame: an average that favours coloured parts over grey and black ones, then
 // deepened (richer, never bright) so the bars stay calm around the picture.
-static UIColor *CLDSceneColor(UIImage *img) {
+__attribute__((unused)) static UIColor *CLDSceneColor(UIImage *img) {
     CGImageRef cg = img.CGImage;
     if (!cg) return nil;
     const size_t W = 16, H = 16;
@@ -164,6 +230,19 @@ static double CLDNumberFrom(id o, SEL s) {
     }
 }
 
+// 2.1.117 (owner 09.12: «эмбиент не ворк»; his logs: «no glow (the video is moving)» on a resting video): any animation on
+// any view above the player counted — a fade, a colour, the glass bar's own — so the glow almost never came. Only an
+// animation that moves or resizes (position, bounds, transform, frame, a group) is movement.
+static BOOL CLDLayerMoving(CALayer *l) {
+    for (NSString *k in l.animationKeys) {
+        CAAnimation *a = [l animationForKey:k];
+        if ([a isKindOfClass:CAAnimationGroup.class]) return YES;
+        NSString *kp = [a isKindOfClass:CAPropertyAnimation.class] ? ((CAPropertyAnimation *)a).keyPath : nil;
+        if (!kp || [kp hasPrefix:@"position"] || [kp hasPrefix:@"bounds"] || [kp hasPrefix:@"transform"] || [kp hasPrefix:@"frame"]
+            || [kp hasPrefix:@"anchorPoint"] || [kp hasPrefix:@"sublayerTransform"]) return YES;
+    }
+    return NO;
+}
 static BOOL CLDInMotion(UIView *v) {
     for (UIView *s = v.superview; s; s = s.superview)
         if ([s isKindOfClass:UIScrollView.class] && (((UIScrollView *)s).isDragging || ((UIScrollView *)s).isDecelerating)) return YES;
@@ -217,12 +296,11 @@ static id CLDRestingEngine(UIView **viewOut, UIView **hostOut) {
         // speed's own label there and the video was taken for covered. A screen shown on top is the only cover now.
         // (owner's video 1: black boxes flew about while a video opened from search zoomed in and out): a video whose block
         // is moving (TikTok's zoom from a grid, a swipe back) gets no glow; only a block resting where it was 0.5 s ago.
-        CGRect where = [host convertRect:host.bounds toView:nil];
-        BOOL moving = host.layer.animationKeys.count > 0;
-        for (UIView *up = host.superview; up && !moving; up = up.superview) if (up.layer.animationKeys.count) moving = YES;
-        NSValue *last = objc_getAssociatedObject(host, kHostRectKey);
-        objc_setAssociatedObject(host, kHostRectKey, [NSValue valueWithCGRect:where], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (moving || !last || !CGRectEqualToRect(last.CGRectValue, where)) { why = @"the video is moving"; continue; }
+        // 2.1.126 (owner 10.12: «эмбиент переделай, возьми его принцип работы и отображения полностью с эталона»; his log still
+        // «no glow (the video is moving)»): the reference never waits for the page to rest — its glow is the cell's own
+        // background and moves with it. Ours lies inside the player's block too, so the block's drift and its pages' slides
+        // no longer stop it; only an animation between the player and its block (the comments closing) does, in the tick.
+        (void)kHostRectKey;
         *viewOut = pv;
         *hostOut = host;
         return e;
@@ -431,7 +509,7 @@ static CGRect CLDDrawingRect(UIView *pv) {
 }
 // Something on the way from the player to the page is animating (the comments closing, a page sliding): no glow now.
 static BOOL CLDPlayerAnimating(UIView *pv, UIView *host) {
-    for (UIView *v = pv; v && v != host.superview; v = v.superview) if (v.layer.animationKeys.count) return YES;
+    for (UIView *v = pv; v && v != host.superview; v = v.superview) if (CLDLayerMoving(v.layer)) return YES;
     return NO;
 }
 static BOOL gSampling;
@@ -450,10 +528,27 @@ static void CLDAmbientTick(void) {
     if (!zoomed) {
         CGRect pf = [pv convertRect:pv.bounds toView:host], hb0 = host.bounds;
         CGRect df = [pv convertRect:CLDDrawingRect(pv) toView:host];
-        BOOL inPlace = fabs(pf.size.width - hb0.size.width) <= 4 && fabs(CGRectGetMinX(pf)) <= 4
-                    && pf.size.height >= hb0.size.height - 90 && fabs(CGRectGetMinY(pf)) <= 60
-                    && fabs(df.size.width - pf.size.width) <= 4 && fabs(df.size.height - pf.size.height) <= 4;
-        if (!inPlace) { CLDAmbientOff(host); CLDAmbientWhy(@"player not in its place"); return; }
+        // 2.1.109 (owner: «эмбиент не работает»; his log: «no glow (player not in its place)» every minute): under the
+        // full-screen feed a landscape video's player is the part above the capsule while the view that draws it keeps the
+        // page's height, and a filled video draws wider than the player — neither passed. A drawing as wide as the player
+        // and up to the page's height is in place; a wider one is a filled video (no bars), left without a word.
+        if (df.size.width > pf.size.width + 4) { CLDAmbientOff(host); return; }
+        // 2.1.117 (owner 09.12: «эмбиент не ворк», still «player not in its place»): with the bar's backing gone the page and
+        // the player are laid out by TikTok's full-screen feed, and the player could start lower than 60 pt or be shorter
+        // than the page by more than the bar. In place now: as wide as the page, nothing on the way shrunk (the comments'
+        // transform), at least 60 % of the page tall, wholly on it; the drawing as wide as the player and no taller than the page.
+        BOOL shrunk = NO;
+        for (UIView *v = pv; v && v != host && !shrunk; v = v.superview) if (v.transform.a < 0.98 || v.transform.d < 0.98) shrunk = YES;
+        BOOL inPlace = !shrunk && fabs(pf.size.width - hb0.size.width) <= 4 && fabs(CGRectGetMinX(pf)) <= 4
+                    && pf.size.height >= hb0.size.height * 0.6 && CGRectGetMinY(pf) >= -4 && CGRectGetMaxY(pf) <= hb0.size.height + 4
+                    && fabs(df.size.width - pf.size.width) <= 4
+                    && df.size.height >= pf.size.height * 0.6 && df.size.height <= hb0.size.height + 4;
+        if (!inPlace) {
+            CLDAmbientOff(host);
+            CLDAmbientWhy([NSString stringWithFormat:@"player not in its place: player %@ drawing %@ page %@%@", NSStringFromCGRect(pf),
+                           NSStringFromCGRect(df), NSStringFromCGSize(hb0.size), shrunk ? @" shrunk" : @""]);
+            return;
+        }
     }
     // 2.1.8: a FILLED video (-[TTVideoEngine scaleMode] 2, cropped by TikTok) has no bars and gets no glow — except while it
     // is zoomed by hand, when the glow stays round what is shown
@@ -511,7 +606,7 @@ static void CLDAmbientTick(void) {
         else if ([host2.subviews indexOfObject:g] != [host2.subviews indexOfObject:branch] + 1) [host2 insertSubview:g aboveSubview:branch];
         if (!CGRectEqualToRect(g.frame, hb)) g.frame = hb;
         [g setBand:band];
-        [g offer:CLDSceneColor(img) engine:e2];
+        [g offerPicture:img engine:e2];
         static int n;
         if (n++ < 3) CLDLog(@"ambient: glow around %@ in %@ (picture rows %.2f–%.2f)", NSStringFromCGRect(band), NSStringFromCGRect(hb), top, bottom);
     };
@@ -537,6 +632,11 @@ id CLDPlayingEngine(void) {
     return best;
 }
 
+// 2.1.114: the glass tab bar draws the playing video under it from the same frames (UI/Components/CLDMetalGlass.m)
+NSArray *CLDPlayingEngines(void) { return gEngines.allObjects ?: @[]; }
+CGRect CLDVideoDrawingRect(UIView *pv) { return CLDDrawingRect(pv); }
+BOOL CLDVideoFilled(id engine, UIView *pv) { return CLDNumberFrom(engine, NSSelectorFromString(@"scaleMode")) >= 2 || CLDDrawnFilled(pv); }
+
 %hook TTVideoEngine
 - (void)play {
     %orig;
@@ -550,9 +650,10 @@ BOOL CLDModDisabled(void);
     if (CLDModDisabled()) return;
     if (!objc_getClass("TTVideoEngine")) return;
     %init;
-    NSTimer *tick = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *t) {
+    // 2.1.92: the reference's pace, a look every 0.35 s
+    NSTimer *tick = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:YES block:^(__unused NSTimer *t) {
         if (!gEngines.count && !gHosts.count) return;
-        static unsigned n;   // «Режим производительности»: a look once a second instead of twice
+        static unsigned n;   // «Режим производительности»: half as often
         if ((n++ & 1) && [CLDSettings.shared perfMode]) return;
         @try { CLDAmbientTick(); } @catch (__unused NSException *e) {}
     }];

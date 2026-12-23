@@ -119,6 +119,48 @@ static BOOL CLDHoldsPicture(UIView *v, int depth) {
     }
     return NO;
 }
+// 19.12 (owner's photos of the new chat: the back arrow on a grey circle, the camera a tonal circle, the input one long
+// pill with the mic, gallery, stickers and «+» inside it, the sticker button a filled accent square): plates of our own,
+// laid BEHIND a view in its superview (a button smaller than its plate is not clipped), found again by key.
+static CALayer *CLDPlateBehind(UIView *v, const void *key, CGRect frameInSuper, CGFloat radius, UIColor *color) {
+    CALayer *pl = objc_getAssociatedObject(v, key);
+    if (!v.superview || !color) {
+        [pl removeFromSuperlayer];
+        if (pl) objc_setAssociatedObject(v, key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return nil;
+    }
+    if (!pl) {
+        pl = [CALayer layer];
+        pl.cornerCurve = kCACornerCurveContinuous;
+        objc_setAssociatedObject(v, key, pl, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (pl.superlayer != v.superview.layer) [v.superview.layer insertSublayer:pl below:v.layer];
+    pl.frame = frameInSuper;
+    pl.cornerRadius = radius;
+    pl.backgroundColor = color.CGColor;
+    [CATransaction commit];
+    return pl;
+}
+// What a control is for: the classes of the objects its actions go to (TikTok's input is built of «feature packs» —
+// ChatInputCameraFeaturePack, ChatInputStickerFeaturePack…) and its accessibility label / identifier. Never its text.
+static NSString *CLDControlOwner(UIView *v) {
+    NSMutableString *o = [NSMutableString string];
+    if ([v isKindOfClass:UIControl.class]) for (id t in ((UIControl *)v).allTargets) [o appendFormat:@"%@ ", NSStringFromClass([t class])];
+    if (v.accessibilityIdentifier.length) [o appendFormat:@"#%@ ", v.accessibilityIdentifier];
+    if (v.accessibilityLabel.length) [o appendFormat:@"%@", v.accessibilityLabel];
+    return o;
+}
+static BOOL CLDIsStickerControl(UIView *v) {
+    NSString *o = CLDControlOwner(v).lowercaseString;
+    return [o containsString:@"sticker"] || [o containsString:@"стикер"] || [o containsString:@"emoji"] || [o containsString:@"эмодзи"];
+}
+static BOOL CLDIsCameraControl(UIView *v) {
+    NSString *o = CLDControlOwner(v).lowercaseString;
+    return [o containsString:@"camera"] || [o containsString:@"камер"];
+}
+
 static void CLDChatLookApply(UIViewController *vc) {
     UIView *root = vc.view;
     if (!root.window) return;
@@ -137,7 +179,8 @@ static void CLDChatLookApply(UIViewController *vc) {
     CGFloat H = root.bounds.size.height, W = root.bounds.size.width;
     Class listCls = NSClassFromString(@"AWEIMMessageListCollectionView");
     NSMutableArray<UIView *> *headRight = [NSMutableArray array], *bottom = [NSMutableArray array], *chips = [NSMutableArray array];
-    UIView *inputBox = nil, *backBtn = nil;
+    UIView *inputBox = nil, *backBtn = nil, *textIn = nil;
+    NSMutableArray<UIView *> *ctrls = [NSMutableArray array], *cells = [NSMutableArray array];
     NSMutableArray<NSArray *> *q = [NSMutableArray array];
     for (UIView *v in root.subviews) [q addObject:@[v, @NO]];
     for (int k = 0; q.count && k < 900; k++) {
@@ -148,16 +191,11 @@ static void CLDChatLookApply(UIViewController *vc) {
         CGRect f = [v convertRect:v.bounds toView:root];
         NSString *cls = NSStringFromClass(v.class);
         // the text input's capsule at the bottom
-        if (!inList && ([v isKindOfClass:UITextView.class] || [v isKindOfClass:UITextField.class]) && CGRectGetMinY(f) > H * 0.6) {
-            UIView *box = v;
-            for (int up = 0; up < 3 && box.superview && box.superview != root; up++) {
-                CGRect bf = [box.superview convertRect:box.superview.bounds toView:root];
-                if (bf.size.height <= 64 && bf.size.width > 140 && bf.size.width < W - 20) box = box.superview; else break;
-            }
-            CGFloat br = MIN(box.bounds.size.height / 2, 26);
-            CLDRestyle(box, glass ? UIColor.clearColor : plain, br);
-            CLDChatGlass(box, glass, box.bounds, nil, br, !dark);
-            inputBox = box;
+        // 19.12: with the keyboard up the input stands near the middle of the screen (the server's reports: «input no» in
+        // a tenth of the passes) — the lowest text input below the header is the chat's
+        if (!inList && ([v isKindOfClass:UITextView.class] || [v isKindOfClass:UITextField.class]) && CGRectGetMinY(f) > H * 0.25
+            && f.size.width > 100 && (!textIn || CGRectGetMinY(f) > CGRectGetMinY([textIn convertRect:textIn.bounds toView:root]))) {
+            textIn = v;
             continue;
         }
         // small buttons in the header: the back button a tonal circle, the ones on the right a connected group
@@ -168,19 +206,21 @@ static void CLDChatLookApply(UIViewController *vc) {
             else { CLDRestyle(v, glass ? UIColor.clearColor : plain, 14); CLDChatGlass(v, glass, v.bounds, nil, 14, !dark); }
             continue;
         }
-        // the buttons round the input (camera, gallery, stickers, «+», the heart)
-        if (!inList && [v isKindOfClass:UIButton.class] && CGRectGetMinY(f) > H * 0.72 && f.size.width >= 30 && f.size.width <= 52
-            && f.size.height >= 30 && f.size.height <= 52) {
-            [bottom addObject:v];
+        // the buttons round the input (camera, gallery, stickers, «+», the heart): any control of an icon's size; which of
+        // them stand in the input's row is decided once the input is known
+        if (!inList && [v isKindOfClass:UIControl.class] && ![v isKindOfClass:UITextField.class] && CGRectGetMinY(f) > H * 0.25
+            && f.size.width >= 20 && f.size.width <= 60 && f.size.height >= 20 && f.size.height <= 60) {
+            [ctrls addObject:v];
             continue;
         }
         // TikTok's quick replies above the input: cells of a sideways list
-        if (!inList && [v isKindOfClass:UICollectionViewCell.class] && CGRectGetMinY(f) > H * 0.6 && f.size.height >= 28 && f.size.height <= 48
-            && f.size.width >= 60 && f.size.width < W * 0.8) {
+        if (!inList && [v isKindOfClass:UICollectionViewCell.class] && CGRectGetMinY(f) > H * 0.25 && f.size.height >= 26 && f.size.height <= 48
+            && f.size.width >= 36 && f.size.width < W * 0.8) {
             UIView *sv = v.superview;
             UICollectionViewFlowLayout *fl = [sv isKindOfClass:UICollectionView.class] && [((UICollectionView *)sv).collectionViewLayout isKindOfClass:UICollectionViewFlowLayout.class]
                 ? (UICollectionViewFlowLayout *)((UICollectionView *)sv).collectionViewLayout : nil;
-            if (fl.scrollDirection == UICollectionViewScrollDirectionHorizontal) { [chips addObject:v]; continue; }
+            // a sideways list, or any list of one row (the reference's chips are a plain row of three)
+            if (fl.scrollDirection == UICollectionViewScrollDirectionHorizontal || sv.bounds.size.height <= 56) { [cells addObject:v]; continue; }
         }
         // message bubbles (inside a message cell, never the page-wide wallpaper / background views): rounder corners
         // 2.1.22 (owner: «стикеры закругляются, даже если функция вырублена»): a bubble that holds a sticker or a picture
@@ -192,6 +232,29 @@ static void CLDChatLookApply(UIViewController *vc) {
             v.layer.masksToBounds = YES;
         }
         for (UIView *s in v.subviews) [q addObject:@[s, @(inList)]];
+    }
+    UIColor *plainSolid = dark ? [UIColor colorWithWhite:0.16 alpha:1] : [UIColor colorWithWhite:0.93 alpha:1];
+    if (textIn) {
+        UIView *box = textIn;
+        for (int up = 0; up < 3 && box.superview && box.superview != root; up++) {
+            CGRect bf = [box.superview convertRect:box.superview.bounds toView:root];
+            if (bf.size.height <= 64 && bf.size.width > 140 && bf.size.width < W - 20) box = box.superview; else break;
+        }
+        CGFloat br = MIN(box.bounds.size.height / 2, 26);
+        CLDRestyle(box, glass ? UIColor.clearColor : plainSolid, br);
+        CLDChatGlass(box, glass, box.bounds, nil, br, !dark);
+        inputBox = box;
+    }
+    CGRect boxF = inputBox ? [inputBox convertRect:inputBox.bounds toView:root] : CGRectNull;
+    for (UIView *v in ctrls) {
+        if (!inputBox) break;
+        CGRect f = [v convertRect:v.bounds toView:root];
+        if (fabs(CGRectGetMidY(f) - CGRectGetMidY(boxF)) <= boxF.size.height / 2 + 10) [bottom addObject:v];
+    }
+    for (UIView *c in cells) {
+        if (!inputBox) break;
+        CGRect f = [c convertRect:c.bounds toView:root];
+        if (CGRectGetMaxY(f) <= CGRectGetMinY(boxF) + 4 && CGRectGetMinY(f) > CGRectGetMinY(boxF) - 80) [chips addObject:c];
     }
     // The header's right buttons, left to right: neighbours (gap ≤ 12 pt) form one group.
     [headRight sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
@@ -226,27 +289,82 @@ static void CLDChatLookApply(UIViewController *vc) {
     // 2.1.48: as tall as the group's plates (kHeadPlate), smaller than the button when the button is bigger
     // 2.1.62 (owner: «в новом виде чата убери подложку круглую под стрелочкой назад»): the arrow stands on its own — no
     // plate, no glass, and TikTok's own dark circle in the button is cleared too.
+    // 19.12 (owner's new photo of the chat): the arrow on a neutral circle as tall as the call · menu group again.
+    // 19.12, 2.1.164 (owner, Saved 331762: «в новом виде чатов убери фон у стрелочки, которая назад ведёт, она старая должна
+    // остаться»): back to 2.1.62 — the arrow alone, no plate and no glass; TikTok's own circle in the button stays cleared.
     if (backBtn) {
         CGFloat own = MIN(backBtn.bounds.size.width, backBtn.bounds.size.height);
         static const void *kPlateKey = &kPlateKey;
         CALayer *plate = objc_getAssociatedObject(backBtn, kPlateKey);
         if (plate) { [plate removeFromSuperlayer]; objc_setAssociatedObject(backBtn, kPlateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
         CLDRestyle(backBtn, UIColor.clearColor, own / 2);
-        CLDChatGlass(backBtn, NO, backBtn.bounds, nil, own / 2, !dark);
         CLDClearPlates(backBtn);
+        static const void *kBackPlateKey = &kBackPlateKey;
+        CLDPlateBehind(backBtn, kBackPlateKey, CGRectZero, 0, nil);   // a plate left by 2.1.162–2.1.163 goes
+        CLDChatGlass(backBtn, NO, CGRectZero, nil, 0, NO);
     }
+    static const void *kCamPlateKey = &kCamPlateKey, *kStickPlateKey = &kStickPlateKey, *kTintKey = &kTintKey, *kPillKey = &kPillKey;
+    NSUInteger nCam = 0, nStick = 0;
+    CGFloat pillMaxX = CGRectIsNull(boxF) ? 0 : CGRectGetMaxX(boxF);
+    UIColor *accent = t.accentBright ?: UIColor.systemTealColor;
     for (UIView *v in bottom) {
-        if (inputBox && [v isDescendantOfView:inputBox]) continue;   // the mic inside the input stays plain
+        CGRect f = [v convertRect:v.bounds toView:root];
         CLDClearPlates(v);
-        CGFloat rr = MIN(v.bounds.size.width, v.bounds.size.height) / 2;
-        CLDRestyle(v, glass ? UIColor.clearColor : plain, rr);
-        CLDChatGlass(v, glass, v.bounds, nil, rr, !dark);
+        BOOL left = CGRectGetMaxX(f) <= CGRectGetMinX(boxF) + 4;
+        BOOL cam = left || CLDIsCameraControl(v), stick = !cam && CLDIsStickerControl(v);
+        if (!left && CGRectGetMinX(f) >= CGRectGetMaxX(boxF) - 4) pillMaxX = MAX(pillMaxX, CGRectGetMaxX(f) + 6);
+        CGFloat side = MIN(MAX(MIN(f.size.width, f.size.height), 36), boxF.size.height + 4);
+        CGRect pr = CGRectMake(CGRectGetMidX(v.bounds) - side / 2, CGRectGetMidY(v.bounds) - side / 2, side, side);
+        if (![v isKindOfClass:UITextField.class] && !objc_getAssociatedObject(v, kTintKey))
+            objc_setAssociatedObject(v, kTintKey, v.tintColor ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CLDRestyle(v, UIColor.clearColor, MIN(v.bounds.size.width, v.bounds.size.height) / 2);
+        if (glass) {
+            CLDPlateBehind(v, kCamPlateKey, CGRectZero, 0, nil);
+            CLDPlateBehind(v, kStickPlateKey, CGRectZero, 0, nil);
+            CLDChatGlass(v, cam, pr, nil, side / 2, !dark);
+            continue;
+        }
+        CLDChatGlass(v, NO, CGRectZero, nil, 0, NO);
+        CGRect inSuper = [v convertRect:pr toView:v.superview];
+        CLDPlateBehind(v, kCamPlateKey, inSuper, side / 2, cam ? tonal : nil);
+        CLDPlateBehind(v, kStickPlateKey, CGRectInset(inSuper, 0, 2), 12, stick ? accent : nil);
+        if (stick) v.tintColor = UIColor.whiteColor;
+        else {
+            id was = objc_getAssociatedObject(v, kTintKey);
+            if (was && was != NSNull.null && ![v.tintColor isEqual:was]) v.tintColor = was;
+        }
+        nCam += cam; nStick += stick;
     }
+    // the input and the buttons right of it: one pill (a plate under both, the input's own colour, opaque — no seam)
+    if (inputBox) {
+        BOOL wide = !glass && pillMaxX > CGRectGetMaxX(boxF) + 1;
+        UIView *host = inputBox.superview;
+        CGRect pill = CGRectMake(CGRectGetMinX(boxF), CGRectGetMinY(boxF), pillMaxX - CGRectGetMinX(boxF), boxF.size.height);
+        CLDPlateBehind(inputBox, kPillKey, wide && host ? [root convertRect:pill toView:host] : CGRectZero, MIN(boxF.size.height / 2, 26),
+                       wide && host ? plainSolid : nil);
+    }
+    // TikTok's quick replies above the input: whole pills (the photo's ❤️ · Share post · Saved replies)
     for (UIView *c in chips) {
         UIView *cv = ((UICollectionViewCell *)c).contentView;
-        CLDRestyle(cv, glass ? UIColor.clearColor : plain, MIN(14, cv.bounds.size.height / 2));
-        CLDChatGlass(cv, glass, cv.bounds, nil, MIN(14, cv.bounds.size.height / 2), !dark);
+        CGFloat cr = cv.bounds.size.height / 2;
+        CLDRestyle(cv, glass ? UIColor.clearColor : plainSolid, cr);
+        CLDChatGlass(cv, glass, cv.bounds, nil, cr, !dark);
         cv.layer.masksToBounds = YES;
+    }
+    {   // twice a session: what stands in the input's row (classes and sizes only — the developer report)
+        static int told;
+        if (bottom.count && told < 2) {
+            told++;
+            NSMutableString *o = [NSMutableString string];
+            for (UIView *v in bottom) {
+                CGRect f = [v convertRect:v.bounds toView:root];
+                NSString *own = CLDControlOwner(v);
+                [o appendFormat:@"%@ %.0fx%.0f %@ [%@]; ", NSStringFromClass(v.class), f.size.width, f.size.height,
+                 CGRectGetMaxX(f) <= CGRectGetMinX(boxF) + 4 ? @"left" : CGRectGetMinX(f) >= CGRectGetMaxX(boxF) - 4 ? @"right" : @"in",
+                 own.length > 80 ? [own substringToIndex:80] : own];
+            }
+            CLDLog(@"chat look controls (camera %lu, sticker %lu): %@", (unsigned long)nCam, (unsigned long)nStick, o);
+        }
     }
     // 2.1.19 (owner's photo 5: «когда в чате нет обоев, то всё норм, а когда есть, появляется такая полоса»): with a
     // wallpaper TikTok leaves the strip under the input see-through, and the accent tint of TikTok's surfaces turned that
@@ -283,7 +401,7 @@ static void CLDChatLookApply(UIViewController *vc) {
         CFTimeInterval now = CACurrentMediaTime();
         if (now - said > 60) {
             said = now;
-            CLDLog(@"chat look: input %@, header right %lu, round %lu, chips %lu", inputBox ? @"yes" : @"no",
+            CLDLog(@"chat look: input %@, header right %lu, round %lu, chips %lu", inputBox ? (CGRectGetMaxY(boxF) < H * 0.7 ? @"yes (keyboard)" : @"yes") : @"no",
                    (unsigned long)headRight.count, (unsigned long)bottom.count, (unsigned long)chips.count);
         }
     }
@@ -340,10 +458,72 @@ static void CLDChatLookPass(UIViewController *vc) {
     } @catch (__unused NSException *e) {}
 }
 
+// 21.12 (owner, Saved 332797: «ПОФИКСИ ЗАВИСАНИЯ», «пофикси зависание в лс при печати!!!»): the list lays out on every
+// letter typed (the input beside it grows, the keyboard's accessory moves), and each layout asked for a pass over up to
+// 900 views — twice a second, for as long as the chat was open, because a pass itself (masks, corners) lays the screen out
+// again. A pass now goes only when what it styles can have changed: the list's frame (keyboard, a new line in the input),
+// its content (a new message), which messages are on screen (scrolling), or the screen's size.
+static const void *kListSigKey = &kListSigKey;
+static UICollectionView *CLDMessageList(UIView *root) {
+    static Class listCls;
+    if (!listCls) listCls = NSClassFromString(@"AWEIMMessageListCollectionView");
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
+    for (int k = 0; q.count && k < 60; k++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if ((listCls && [v isKindOfClass:listCls]) || (!listCls && [v isKindOfClass:UICollectionView.class])) return (UICollectionView *)v;
+        [q addObjectsFromArray:v.subviews];
+    }
+    return nil;
+}
+static NSString *CLDListSignature(UIViewController *vc) {
+    static const void *kListKey = &kListKey;
+    // 22.12: held weakly (a table with one weak place). A bare ASSIGN pointed at freed memory once TikTok made the chat's list anew.
+    NSPointerArray *box = objc_getAssociatedObject(vc, kListKey);
+    UICollectionView *cv = box.count ? (__bridge UICollectionView *)[box pointerAtIndex:0] : nil;
+    if (!cv || !cv.window) {
+        cv = CLDMessageList(vc.view);
+        if (cv) {
+            box = [NSPointerArray weakObjectsPointerArray];
+            [box addPointer:(__bridge void *)cv];
+            objc_setAssociatedObject(vc, kListKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    CGSize root = vc.view.bounds.size;
+    if (!cv) return [NSString stringWithFormat:@"%.0fx%.0f", root.width, root.height];
+    NSIndexPath *first = nil;
+    for (NSIndexPath *ip in cv.indexPathsForVisibleItems) if (!first || [ip compare:first] == NSOrderedAscending) first = ip;
+    CGRect f = cv.frame;
+    return [NSString stringWithFormat:@"%.0fx%.0f|%.0f,%.0f,%.0f,%.0f|%.0f|%lu|%ld.%ld|%.0f", root.width, root.height,
+            f.origin.x, f.origin.y, f.size.width, f.size.height, cv.contentSize.height,
+            (unsigned long)cv.visibleCells.count, (long)first.section, (long)first.item, floor(cv.contentOffset.y / 40)];
+}
+// 22.12 (owner: «зависание в лс, при попытке ответить, напечатать, нажать на кнопку стикеров»): a pass ran inside the layout
+// that asked for it, and TikTok lays the chat out from within the input's own layout: plates, masks and corners were put
+// in while the views above were still being measured, which starts the measuring again. Layouts now only ask; the look at
+// the list and the pass itself run on the next turn of the run loop, once for all the layouts of this one.
+static void CLDChatLookSoon(UIViewController *vc, BOOL list) {
+    static const void *kAskedKey = &kAskedKey;
+    if (objc_getAssociatedObject(vc, kAskedKey)) return;
+    objc_setAssociatedObject(vc, kAskedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIViewController *wvc = vc;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *c = wvc;
+        if (!c) return;
+        objc_setAssociatedObject(c, kAskedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (list) {
+            @try {
+                NSString *sig = CLDListSignature(c);
+                if ([sig isEqualToString:objc_getAssociatedObject(c, kListSigKey)]) return;   // a letter typed: nothing to restyle
+                objc_setAssociatedObject(c, kListSigKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            } @catch (__unused NSException *e) { return; }
+        }
+        CLDChatLookPass(c);
+    });
+}
 %hook AWEIMMessageListViewController
 - (void)viewDidLayoutSubviews {
     %orig;
-    if (CLDChatLookOn()) CLDChatLookPass((UIViewController *)self);
+    if (CLDChatLookOn()) CLDChatLookSoon((UIViewController *)self, YES);
 }
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
@@ -361,9 +541,19 @@ static void CLDChatLookPass(UIViewController *vc) {
 
 %group ChatInput
 %hook _TtC17TikTokIMImplSwift23ChatInputViewController
+// 2.1.98 (owner: «в чатах просто зависает», «зависания при попытке напечатать текст»): typing lays the input out on every
+// letter, and every one started a walk over the whole chat. The input asks for the look again only when its size
+// changes (a new line, the keyboard); the list's own layouts still do.
 - (void)viewDidLayoutSubviews {
     %orig;
-    if (CLDChatLookOn()) CLDChatLookPass((UIViewController *)self);
+    if (!CLDChatLookOn()) return;
+    static const void *kInputSizeKey = &kInputSizeKey;
+    UIViewController *vc = (UIViewController *)self;
+    CGSize now = vc.view.bounds.size;
+    NSValue *was = objc_getAssociatedObject(vc, kInputSizeKey);
+    if (was && CGSizeEqualToSize(was.CGSizeValue, now)) return;
+    objc_setAssociatedObject(vc, kInputSizeKey, [NSValue valueWithCGSize:now], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CLDChatLookSoon(vc, NO);
 }
 %end
 %end

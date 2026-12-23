@@ -6,16 +6,23 @@
 //   GET https://margy.narez.xyz/api/badges  → {"badges": [{id, users:[uid…], image:"x.png?v=…", colour:"RRGGBB",
 //                                                         title, title_ru, title_uk, text, text_ru, text_uk}, …], …}
 //   GET https://margy.narez.xyz/api/icon/<image>  → the badge picture (PNG)
-// The list is read at launch and every 10 minutes and cached on disk, so the badges are there offline too. Pictures
-// go through SkyTok's own badge picture cache (CLDBadgeImage). A badge with a «colour» has its picture painted in
+// The list is read at launch and every 10 minutes and cached on disk, so the badges are there offline too.
+// 23.12: 562 of 753 phones got the answer's head and not its end: the list is 975 KB and its server hands it out at a few
+// KB a second. SkyTok's server keeps a whole copy, only what is read here, packed (server/vps/peer-badges.mjs); the
+// phone asks for that one first, with the SHA-256 of the list it has (the copy's ETag), so an unchanged list costs one
+// empty 304. While that server could not read the worn gifts whole (764 KB of the list), its copy has the badges alone and
+// says so ("missing": ["gifts"]): the gifts this phone read before stay, and the list's own server is asked as well.
+// Pictures go through SkyTok's own badge picture cache (CLDBadgeImage). A badge with a «colour» has its picture painted in
 // that colour, the way the reference draws it. Nothing of the reference (code, pictures) is copied into SkyTok — everything is
 // loaded from the reference's server at runtime, and the badge says it is the reference's.
 #import <UIKit/UIKit.h>
+#import <CommonCrypto/CommonDigest.h>
 #import "CLDRegistry.h"
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 #import "CLDLoc.h"
 
+static NSString * const kPeerCopy = @"https://skytok.site/peer-badges.json?some=1";
 static NSString * const kPeerList = @"https://margy.narez.xyz/api/badges";
 static NSString * const kPeerIcon = @"https://margy.narez.xyz/api/icon/";
 static NSDictionary<NSString *, NSArray<NSDictionary *> *> *gByUID;   // uid → the reference badge entries
@@ -79,27 +86,79 @@ static void CLDPeerLoadCache(void) {
     });
 }
 
-static void CLDPeerRefresh(void) {
-    if (!CLDPeerOn()) return;
-    NSURLRequest *req = [NSURLRequest requestWithURL:[NSURL URLWithString:kPeerList]
-                                         cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20];
+static NSString *CLDPeerTag(NSData *d) {
+    unsigned char h[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(d.bytes, (CC_LONG)d.length, h);
+    NSMutableString *t = [NSMutableString stringWithString:@"\""];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [t appendFormat:@"%02x", h[i]];
+    [t appendString:@"\""];
+    return t;
+}
+
+// The copy without the gifts → a whole list with the gifts of the last one (ids «gift_…»).
+static NSData *CLDPeerWithGifts(NSDictionary *part) {
+    NSDictionary *last = gLastData.length ? [NSJSONSerialization JSONObjectWithData:gLastData options:0 error:nil] : nil;
+    NSArray *old = [last isKindOfClass:NSDictionary.class] && [last[@"badges"] isKindOfClass:NSArray.class] ? last[@"badges"] : @[];
+    NSMutableArray *all = [part[@"badges"] mutableCopy];
+    for (NSDictionary *b in old)
+        if ([b isKindOfClass:NSDictionary.class] && [b[@"id"] isKindOfClass:NSString.class] && [b[@"id"] hasPrefix:@"gift_"]) [all addObject:b];
+    NSDictionary *grads = [part[@"gradients"] isKindOfClass:NSDictionary.class] ? part[@"gradients"] : @{};
+    return [NSJSONSerialization dataWithJSONObject:@{ @"badges": all, @"gradients": grads } options:0 error:nil];
+}
+
+static NSString *gCopyTag;      // the ETag of the copy this phone has; nil: the SHA-256 of what is on the disk
+static BOOL gCopyNoGifts;       // that copy had no gifts
+static CFAbsoluteTime gOwnAt;   // when the list's own server was last asked because of that: once an hour is enough
+static BOOL gPeerBusy;   // main thread: one reading at a time, the list's own server can take minutes
+
+static void CLDPeerFetch(BOOL copy) {
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:copy ? kPeerCopy : kPeerList]
+                                                       cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20];
+    if (copy && gLastData.length) [req setValue:gCopyTag ?: CLDPeerTag(gLastData) forHTTPHeaderField:@"If-None-Match"];
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
-        if (code != 200 || !d.length || d.length > 4 * 1024 * 1024) {
-            static int logged;
-            if (logged++ < 3) CLDLog(@"peer badges: list not loaded (%ld %@)", (long)code, e.localizedDescription ?: @"");
-            return;
-        }
         dispatch_async(dispatch_get_main_queue(), ^{
-            if ([d isEqualToData:gLastData]) return;   // nothing new
-            if (!CLDPeerIndex(d)) { CLDLog(@"peer badges: unexpected answer, ignored"); return; }
-            gLastData = d;
-            [d writeToFile:CLDPeerCacheFile() atomically:YES];
-            CLDLog(@"peer badges: %lu accounts with badges", (unsigned long)gByUID.count);
-            // Names on screen and badge rows look again (CLDBadgeHook sweeps on this).
-            [NSNotificationCenter.defaultCenter postNotificationName:CLDRegistryNamesChangedNotification object:nil];
+            BOOL whole = !e && code == 200 && d.length && d.length <= 4 * 1024 * 1024;
+            // done with this address; for the gifts the list's own server is asked too
+            void (^end)(void) = ^{
+                CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+                if (copy && gCopyNoGifts && (!gOwnAt || now - gOwnAt > 3600)) { gOwnAt = now; CLDPeerFetch(NO); }
+                else gPeerBusy = NO;
+            };
+            if (copy && !e && code == 304) { end(); return; }
+            NSData *list = d;
+            if (copy && whole) {
+                id j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+                BOOL good = [j isKindOfClass:NSDictionary.class] && [j[@"badges"] isKindOfClass:NSArray.class];
+                NSArray *missing = good ? j[@"missing"] : nil;
+                BOOL noGifts = [missing isKindOfClass:NSArray.class] && missing.count;
+                if (noGifts) list = CLDPeerWithGifts(j);
+                if (good) { gCopyNoGifts = noGifts; gCopyTag = [(NSHTTPURLResponse *)r valueForHTTPHeaderField:@"ETag"]; }
+            }
+            if (whole && [list isEqualToData:gLastData]) { end(); return; }   // nothing new
+            if (whole && CLDPeerIndex(list)) {
+                gLastData = list;
+                [list writeToFile:CLDPeerCacheFile() atomically:YES];
+                CLDLog(@"peer badges: %lu accounts with badges%@", (unsigned long)gByUID.count,
+                       !copy ? @" (from the list's own server)" : gCopyNoGifts ? @" (our copy, no new gifts in it)" : @"");
+                // Names on screen and badge rows look again (CLDBadgeHook sweeps on this).
+                [NSNotificationCenter.defaultCenter postNotificationName:CLDRegistryNamesChangedNotification object:nil];
+                end();
+                return;
+            }
+            static int logged;
+            if (logged++ < 6) CLDLog(@"peer badges: %@ not loaded (%ld %@)", copy ? @"our copy" : @"list", (long)code,
+                                     e.localizedDescription ?: (whole ? @"unexpected answer" : @""));
+            if (copy) CLDPeerFetch(NO);
+            else gPeerBusy = NO;
         });
     }] resume];
+}
+
+static void CLDPeerRefresh(void) {   // main thread
+    if (!CLDPeerOn() || gPeerBusy) return;
+    gPeerBusy = YES;
+    CLDPeerFetch(YES);
 }
 
 // A field in the phone's language: title_ru / title_uk, else the plain one.

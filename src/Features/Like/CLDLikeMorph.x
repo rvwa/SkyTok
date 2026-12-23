@@ -139,7 +139,7 @@ static CGPathRef CLDCookieAround(CGPoint c, CGFloat side) {
 static BOOL CLDTintOn(void) {
     id on = [CLDSettings.shared objectForKey:@"feature.accentTint"];
     id like = [CLDSettings.shared objectForKey:@"like.accent"];
-    return (!on || [on boolValue]) && (!like || [like boolValue]);
+    return (!on || [on boolValue]) && (!like || [like boolValue]) && ![CLDSettings.shared boolForKey:@"theme.tiktok"];   // 23.12: «Сбросить к теме TikTok» — its red heart
 }
 
 // Gradient stops (both the accent since 2.1.48), or TikTok's red pair.
@@ -228,6 +228,7 @@ static UIColor *CLDAccentSolid(void);
 // image (→ gradient heart) or its tint (template image → accent), a vector layer's
 // fill / stroke (Lottie / shape heart → accent), or a layer's bitmap contents
 // (→ gradient heart). Every check is cached, so running it on each layout is cheap.
+static CGFloat gHeartMax = 90;   // 19.12: the double tap's big heart is recoloured too (CLDTintBurst)
 static void CLDFillLikedHeart(CALayer *layer, int depth) {
     if (!layer || depth < 0) return;
     if ([layer.delegate isKindOfClass:UIImageView.class]) {
@@ -236,7 +237,7 @@ static void CLDFillLikedHeart(CALayer *layer, int depth) {
         CGSize sz = iv.bounds.size;
         if (img.renderingMode == UIImageRenderingModeAlwaysTemplate || img.isSymbolImage) {
             if (CLDIsRedColor(iv.tintColor)) iv.tintColor = CLDAccentSolid();
-        } else if (img.CGImage && sz.width >= 12 && sz.width <= 90 && objc_getAssociatedObject(iv, kFilledKey) != img &&
+        } else if (img.CGImage && sz.width >= 12 && sz.width <= gHeartMax && objc_getAssociatedObject(iv, kFilledKey) != img &&
                    CLDIsRedIcon(img.CGImage)) {
             CGImageRef f = CLDGradientIcon(img.CGImage);
             if (f) {
@@ -256,7 +257,7 @@ static void CLDFillLikedHeart(CALayer *layer, int depth) {
     id c = layer.contents;
     CGSize sz = layer.bounds.size;
     if (c && ![layer.delegate isKindOfClass:UIImageView.class] && CFGetTypeID((__bridge CFTypeRef)c) == CGImageGetTypeID() &&
-        sz.width >= 12 && sz.width <= 90 && objc_getAssociatedObject(layer, kFilledKey) != c && CLDIsRedIcon((__bridge CGImageRef)c)) {
+        sz.width >= 12 && sz.width <= gHeartMax && objc_getAssociatedObject(layer, kFilledKey) != c && CLDIsRedIcon((__bridge CGImageRef)c)) {
         CGImageRef f = CLDGradientIcon((__bridge CGImageRef)c);
         if (f) {
             id fo = (__bridge_transfer id)f;
@@ -817,10 +818,11 @@ static void CLDRefilterLike(UIView *button) {
     } @catch (__unused NSException *e) {}
 }
 
-static void CLDPlayMorph(UIView *host) {
+// `pop` (19.12, fly mode, a tap on the button): the same accent heart without the cookie and the spin, a short bounce.
+static const void *kLottieHiddenKey = &kLottieHiddenKey;   // on TikTok's Lottie heart: kept unseen by us (its opacity before)
+static void CLDPlayMorphOn(UIView *host, UIView *button, BOOL pop) {
     UIWindow *win = host.window;
     if (!win) return;
-    UIView *button = CLDLikeButtonNear(host);
     if (button) objc_setAssociatedObject(button, kLikeBtnKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UIView *icon = nil;
     if (button) { @try { icon = [button valueForKey:@"aweImageView"]; } @catch (__unused NSException *e) {} }
@@ -854,6 +856,7 @@ static void CLDPlayMorph(UIView *host) {
     }
     CGPathRef cookie = heart ? CLDCookieAround(c, MIN(ir.size.width, ir.size.height)) : CLDCookiePath(local);
     if (!heart) heart = CLDHeartPath(local);
+    if (pop) { CGPathRelease(cookie); cookie = CGPathCreateCopy(heart); }
     CAShapeLayer *shape = [CAShapeLayer layer];
     shape.frame = local;
     shape.path = heart;
@@ -870,7 +873,7 @@ static void CLDPlayMorph(UIView *host) {
     l.zPosition = 10000;
     [parent addSublayer:l];
 
-    CFTimeInterval total = 0.95;
+    CFTimeInterval total = pop ? 0.5 : 0.95;
     NSArray *times = @[ @0, @0.18, @0.5, @0.62, @1 ];
     NSArray *timing = @[ [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear],
                          [CAMediaTimingFunction functionWithControlPoints:0.4 :0 :0.2 :1],
@@ -922,7 +925,7 @@ static void CLDPlayMorph(UIView *host) {
     });
 
     CAKeyframeAnimation *scale = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
-    scale.values = @[ @0.4, @1.18, @0.96, @1.06, @1.0 ];
+    scale.values = pop ? @[ @0.3, @1.22, @0.94, @1.03, @1.0 ] : @[ @0.4, @1.18, @0.96, @1.06, @1.0 ];
     scale.keyTimes = @[ @0, @0.18, @0.5, @0.75, @1 ];
     scale.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     CAKeyframeAnimation *spin = [CAKeyframeAnimation animationWithKeyPath:@"transform.rotation.z"];
@@ -934,7 +937,7 @@ static void CLDPlayMorph(UIView *host) {
     // now stays solid to the end; the button's heart is put back UNDER it (same outline) a moment
     // before, and the shape is simply taken away on top of an identical heart.
     CAAnimationGroup *g = [CAAnimationGroup animation];
-    g.animations = @[ scale, spin ];
+    g.animations = pop ? @[ scale ] : @[ scale, spin ];
     g.duration = total;
     g.fillMode = kCAFillModeForwards;
     g.removedOnCompletion = NO;
@@ -972,7 +975,7 @@ static void CLDPlayMorph(UIView *host) {
             if (ov.superview) ov.alpha = 1;
             CLDLikeWatchdog(btn);
         }
-        whost.layer.opacity = 1;
+        if (!objc_getAssociatedObject(whost, kLottieHiddenKey)) whost.layer.opacity = 1;   // TikTok's Lottie stays unseen
         if (!CLDTintOn()) return;
         CLDLikeDump(wbutton);
         // TikTok may switch the button to its liked state late: place our heart now and twice more.
@@ -995,6 +998,10 @@ static void CLDPlayMorph(UIView *host) {
     [CATransaction commit];
     CGPathRelease(heart);
     CGPathRelease(cookie);
+}
+
+static void CLDPlayMorph(UIView *host) {
+    if (host.window) CLDPlayMorphOn(host, CLDLikeButtonNear(host), NO);
 }
 
 %hook _TtC24TikTokFeedInteractionBiz23PlayInteractionLikeView
@@ -1287,7 +1294,23 @@ static void CLDFlyStock(UIView *view, CGPoint loc, NSArray<UIView *> *views, NSA
             if (v.superview != vw || v.hidden) continue;
             CALayer *pl = v.layer.presentationLayer ?: v.layer;
             if (pl.opacity <= 0.02) continue;
-            UIView *snap = [v snapshotViewAfterScreenUpdates:NO];
+            // 2.1.89 (owner: «лайк который летит в кнопку при анимации не такого же цвета как сама кнопка лайка»): TikTok's
+            // heart is red; with the accent on, the copy is its shape filled with the button's colour.
+            UIView *snap = nil;
+            if (CLDTintOn() && v.bounds.size.width >= 4 && v.bounds.size.height >= 4) {
+                UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+                fmt.opaque = NO;
+                UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:v.bounds.size format:fmt] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
+                    [v drawViewHierarchyInRect:v.bounds afterScreenUpdates:NO];
+                }];
+                if (img) {
+                    UIImageView *iv = [[UIImageView alloc] initWithImage:[img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
+                    iv.contentMode = UIViewContentModeScaleToFill;
+                    iv.tintColor = CLDAccentSolid();
+                    snap = iv;
+                }
+            }
+            if (!snap) snap = [v snapshotViewAfterScreenUpdates:NO];
             if (!snap) continue;
             CGRect f = [vw convertRect:pl.frame toView:w];
             snap.frame = CGRectOffset(f, -hrW.origin.x, -hrW.origin.y);
@@ -1364,10 +1387,31 @@ static void CLDFlyStock(UIView *view, CGPoint loc, NSArray<UIView *> *views, NSA
     });
 }
 
+// 19.12 (owner, Saved 326840, 331606: «при двойном тапе заметна смена двух вариантов окраски»): the heart TikTok pops on a
+// double tap was its red one while the button turned to the gradient. The hearts it adds are recoloured in the same pass,
+// before the frame is drawn, so the burst and the button wear one palette from the first frame.
+static CFTimeInterval gLastDigg;   // the last double-tap heart: the button's own like animation then plays no pop
+static void CLDTintBurst(NSArray<UIView *> *views, NSArray<CALayer *> *layers) {
+    if (!CLDTintOn()) return;   // not the button: «overlay mode» (CLDLikeFilterOn) covers only the side bar's heart
+    gHeartMax = 260;
+    @try {
+        for (UIView *v in views) CLDFillLikedHeart(v.layer, 6);
+        for (CALayer *l in layers) CLDFillLikedHeart(l, 6);
+    } @catch (__unused NSException *e) {}
+    gHeartMax = 90;
+}
 %hook AWEDiggAnimationManager
 + (void)playDiggAnimationInView:(UIView *)view location:(CGPoint)loc shouldImpact:(BOOL)impact groupAnimationCompletion:(id)done {
+    gLastDigg = CACurrentMediaTime();
     if ([CLDSettings.shared integerForKey:@"like.anim"] != 1 || ![view isKindOfClass:UIView.class]) {
+        if (![view isKindOfClass:UIView.class]) { %orig; return; }
+        NSArray *was = [view.subviews copy], *wasL = [view.layer.sublayers copy];
         %orig;
+        NSMutableArray<UIView *> *nv = [NSMutableArray array];
+        NSMutableArray<CALayer *> *nl = [NSMutableArray array];
+        for (UIView *s in view.subviews) if (![was containsObject:s]) [nv addObject:s];
+        for (CALayer *l in view.layer.sublayers) if (![wasL containsObject:l] && !l.delegate) [nl addObject:l];
+        CLDTintBurst(nv, nl);
         return;
     }
     // 2.1.31 (owner: «при анимации, где лайк летит в лайк, можно прям быстро тапать по экрану, и все лайки будут лететь в
@@ -1387,6 +1431,7 @@ static void CLDFlyStock(UIView *view, CGPoint loc, NSArray<UIView *> *views, NSA
         NSMutableArray<CALayer *> *ls = [NSMutableArray array];
         for (UIView *s in view.subviews) if (![before containsObject:s] && ![s.layer.name hasPrefix:@"cld."]) [vs addObject:s];
         for (CALayer *l in view.layer.sublayers) if (![beforeL containsObject:l] && !l.delegate && ![l.name hasPrefix:@"cld."]) [ls addObject:l];
+        CLDTintBurst(vs, ls);
         if (fly) {
             CLDFlyStock(view, loc, vs, ls);
         } else {
@@ -1409,6 +1454,141 @@ static void CLDFlyStock(UIView *view, CGPoint loc, NSArray<UIView *> *views, NSA
     // morph now runs only in cookie mode; fly mode is handled by the digg hook below.
     if ([CLDSettings.shared integerForKey:@"like.anim"] != 0) return;
     @try { CLDPlayMorph((UIView *)self); } @catch (__unused NSException *e) {}
+}
+%end
+
+#pragma mark - the button's own like animation: TikTok's Lottie heart
+
+// 19.12 (owner, Saved 326840, 331606: «лайк сначала обычный, а потом градиентный»): the feed's like button animates
+// through TTKLikeAnimationHelper (PlayInteractionLikeAnimator), which has two players — the native view hooked above and
+// a Lottie view. The Lottie one was never touched: TikTok's red heart played, and the accent heart came only once it was
+// done. With the accent on, the Lottie heart is now unseen from its first frame and ours plays in its place: the cookie
+// morph, or in fly mode a short pop (after a double tap the flying heart lands on the button instead). Comment likes use
+// the same helper and are left alone: only a helper inside the feed's like button counts.
+static UIView *CLDHelperView(id helper, const char *ivar) {
+    Ivar iv = helper ? class_getInstanceVariable(object_getClass(helper), ivar) : NULL;
+    id v = iv ? object_getIvar(helper, iv) : nil;
+    return [v isKindOfClass:UIView.class] ? v : nil;
+}
+static BOOL CLDShownNow(UIView *v) {
+    return v.window && !v.hidden && v.alpha > 0.01 && v.bounds.size.width >= 8 && v.bounds.size.height >= 8;
+}
+static UIView *CLDFeedLikeButtonOf(UIView *v) {
+    static Class btnCls, likeViewCls;
+    if (!btnCls) btnCls = NSClassFromString(@"AWEFeedVideoButton");
+    if (!likeViewCls) likeViewCls = NSClassFromString(@"_TtC24TikTokFeedInteractionBiz23PlayInteractionLikeView");
+    if (!btnCls) return nil;
+    for (int up = 0; v && up < 6; up++, v = v.superview) {
+        if ([v isKindOfClass:btnCls]) return CLDIsLikeButton(v) ? v : nil;
+        if (likeViewCls && [v isKindOfClass:likeViewCls]) {
+            for (UIView *s in v.subviews) if ([s isKindOfClass:btnCls]) return s;
+            for (UIView *s in v.subviews) for (UIView *x in s.subviews) if ([x isKindOfClass:btnCls]) return x;
+            return nil;
+        }
+    }
+    return nil;
+}
+static void CLDLottieShow(id helper) {
+    UIView *lottie = CLDHelperView(helper, "_likeAnimationView");
+    NSNumber *was = lottie ? objc_getAssociatedObject(lottie, kLottieHiddenKey) : nil;
+    if (!was) return;
+    objc_setAssociatedObject(lottie, kLottieHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    lottie.layer.opacity = was.floatValue > 0.01 ? was.floatValue : 1;
+}
+static void CLDHelperLiked(id helper, UIView *iconArg) {
+    UIView *lottie = CLDHelperView(helper, "_likeAnimationView");
+    UIView *native = CLDHelperView(helper, "_nativeAnimationView");
+    BOOL lot = CLDShownNow(lottie), nat = CLDShownNow(native);
+    UIView *anchor = iconArg ?: CLDHelperView(helper, "_iconView") ?: CLDHelperView(helper, "_targetView");
+    UIView *button = CLDFeedLikeButtonOf(anchor);
+    static int logged;
+    if (logged < 4) {
+        logged++;
+        CLDLog(@"like anim: lottie %d native %d feed button %d (%@)", lot, nat, button != nil, anchor ? NSStringFromClass(anchor.class) : @"-");
+    }
+    if (!button) return;
+    if (!CLDTintOn()) { CLDLottieShow(helper); return; }
+    NSInteger mode = [CLDSettings.shared integerForKey:@"like.anim"];
+    if (!lot) {
+        // Fly mode keeps TikTok's native heart (the cookie mode hides it under the morph): in the accent, as the button.
+        if (nat && mode != 0) CLDFillLikedHeart(native.layer, 4);
+        return;
+    }
+    [lottie.layer removeAnimationForKey:@"opacity"];
+    if (!objc_getAssociatedObject(lottie, kLottieHiddenKey))
+        objc_setAssociatedObject(lottie, kLottieHiddenKey, @(lottie.layer.opacity), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    lottie.layer.opacity = 0;
+    if (objc_getAssociatedObject(button, kMorphingKey)) return;   // ours already plays (the native view started it)
+    if (mode == 0) { CLDPlayMorphOn(lottie, button, NO); return; }
+    // Fly mode: a double tap's heart is popped by TikTok in this same touch — decided on the next turn of the run loop.
+    __weak UIView *wl = lottie, *wb = button;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *l = wl, *b = wb;
+        if (!l || !b || objc_getAssociatedObject(b, kMorphingKey)) return;
+        @try {
+            if (CACurrentMediaTime() - gLastDigg < 0.6) CLDFilterLikeButton(b);   // the flying heart lands and bumps
+            else CLDPlayMorphOn(l, b, YES);
+        } @catch (__unused NSException *e) {}
+    });
+}
+
+static int gHelperDepth;
+// 23.12 (owner, Saved 336676): the number by a comment's heart, as in the reference: the heart's colour while the comment is
+// liked, TikTok's own grey again when it is not.
+static const void *kCountInkKey = &kCountInkKey;     // on the label: TikTok's colour under ours
+static const void *kCountOursKey = &kCountOursKey;   // and ours, while it is on
+static void CLDCommentCount(UILabel *l, BOOL liked) {
+    if (![l isKindOfClass:UILabel.class]) return;
+    UIColor *own = objc_getAssociatedObject(l, kCountInkKey);
+    if (liked && CLDTintOn()) {
+        if (!own) objc_setAssociatedObject(l, kCountInkKey, l.textColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIColor *ours = [UIColor colorWithCGColor:(__bridge CGColorRef)CLDLikeColors().firstObject];
+        objc_setAssociatedObject(l, kCountOursKey, ours, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        l.textColor = ours;
+    } else if (own) {
+        if ([l.textColor isEqual:objc_getAssociatedObject(l, kCountOursKey)]) l.textColor = own;   // TikTok has not painted it itself
+        objc_setAssociatedObject(l, kCountInkKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+@interface AWECommentPanelBaseCell : UIView
+- (UILabel *)likesLabel;
+@end
+@interface TTKCommentInteractionLikeView : UIView
+- (UILabel *)countLabel;
+@end
+%hook AWECommentPanelBaseCell
+- (void)updateLikeUI:(BOOL)liked count:(NSInteger)count animated:(BOOL)animated {
+    %orig;
+    CLDCommentCount([self likesLabel], liked);
+}
+%end
+%hook TTKCommentInteractionLikeView
+- (void)p_updateCountLabelColorForLikedState:(BOOL)liked {
+    %orig;
+    CLDCommentCount([self countLabel], liked);
+}
+%end
+
+%hook TTKLikeAnimationHelper
+- (void)playLikeAnimationWithIconView:(UIView *)icon {
+    gHelperDepth++;
+    %orig;
+    gHelperDepth--;
+    if (!gHelperDepth) { @try { CLDHelperLiked(self, [icon isKindOfClass:UIView.class] ? icon : nil); } @catch (__unused NSException *e) {} }
+}
+- (void)playLikeAnimation {
+    gHelperDepth++;
+    %orig;
+    gHelperDepth--;
+    if (!gHelperDepth) { @try { CLDHelperLiked(self, nil); } @catch (__unused NSException *e) {} }
+}
+- (void)playDislikeAnimationWithIconView:(UIView *)icon {
+    @try { CLDLottieShow(self); } @catch (__unused NSException *e) {}
+    %orig;
+}
+- (void)playDislikeAnimation {
+    @try { CLDLottieShow(self); } @catch (__unused NSException *e) {}
+    %orig;
 }
 %end
 

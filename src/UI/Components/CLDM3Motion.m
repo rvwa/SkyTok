@@ -1,0 +1,97 @@
+// SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+#import "CLDM3Motion.h"
+#import <objc/runtime.h>
+#import "CLDTheme.h"
+
+CGFloat CLDCurveAt(CGFloat x1, CGFloat y1, CGFloat x2, CGFloat y2, CGFloat x) {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    CGFloat lo = 0, hi = 1, s = x;
+    for (int i = 0; i < 22; i++) {   // x(s) only grows
+        CGFloat u = 1 - s, at = 3 * u * u * s * x1 + 3 * u * s * s * x2 + s * s * s;
+        if (fabs(at - x) < 0.0002) break;
+        if (at < x) lo = s; else hi = s;
+        s = (lo + hi) / 2;
+    }
+    CGFloat u = 1 - s;
+    return 3 * u * u * s * y1 + 3 * u * s * s * y2 + s * s * s;
+}
+static const CGFloat kCurves[][4] = {
+    { .25, 1, .5, 1 }, { .3, 0, .8, .15 }, { .4, 0, .2, 1 }, { .05, .7, .1, 1 }, { .2, 0, 0, 1 }, { .4, 0, 1, 1 },
+};
+CGFloat CLDCurveValue(CLDCurve c, CGFloat x) { const CGFloat *k = kCurves[c]; return CLDCurveAt(k[0], k[1], k[2], k[3], x); }
+UICubicTimingParameters *CLDCurveTiming(CLDCurve c) {
+    const CGFloat *k = kCurves[c];
+    return [[UICubicTimingParameters alloc] initWithControlPoint1:CGPointMake(k[0], k[1]) controlPoint2:CGPointMake(k[2], k[3])];
+}
+CAMediaTimingFunction *CLDCurveFunction(CLDCurve c) {
+    const CGFloat *k = kCurves[c];
+    return [CAMediaTimingFunction functionWithControlPoints:k[0] :k[1] :k[2] :k[3]];
+}
+CGFloat CLDOver(CGFloat s, CGFloat t) { CGFloat u = t - 1; return t <= 0 ? 0 : t >= 1 ? 1 : 1 + u * u * ((s + 1) * u + s); }
+CGFloat CLDSpatial(CGFloat t) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    return 1 - exp(-6.2 * t) * (cos(8.8 * t) + 0.7045 * sin(8.8 * t));
+}
+BOOL CLDMenuCalm(void) {
+    return CLDTheme.shared.design == CLDDesignMaterial && UIAccessibilityIsReduceMotionEnabled();
+}
+
+@interface CLDMenuClock : NSObject
+@end
+@implementation CLDMenuClock {
+    @public
+    __weak NSObject *_owner;
+    NSString *_key;
+    CFTimeInterval _start, _seconds;
+    void (^_step)(CGFloat);
+    void (^_done)(void);
+    CADisplayLink *_link;
+}
+- (void)tick:(CADisplayLink *)l {
+    if (!_owner) { [self stop]; return; }
+    CGFloat x = _seconds <= 0 ? 1 : (l.targetTimestamp - _start) / _seconds;
+    x = MAX(0, MIN(1, x));
+    void (^step)(CGFloat) = _step;
+    void (^done)(void) = _done;
+    if (x >= 1) {
+        NSObject *o = _owner;
+        NSMutableDictionary *all = objc_getAssociatedObject(o, &kCurves);
+        if (all[_key] == self) [all removeObjectForKey:_key];
+        [self stop];
+        if (step) step(1);
+        if (done) done();
+        return;
+    }
+    if (step) step(x);
+}
+- (void)stop { [_link invalidate]; _link = nil; _step = nil; _done = nil; }
+@end
+
+void CLDMotionStop(NSObject *owner, NSString *key) {
+    NSMutableDictionary *all = objc_getAssociatedObject(owner, &kCurves);
+    CLDMenuClock *c = all[key];
+    [all removeObjectForKey:key];
+    [c stop];
+}
+void CLDMotionRun(NSObject *owner, NSString *key, CFTimeInterval seconds, void (^step)(CGFloat), void (^done)(void)) {
+    if (!owner) return;
+    CLDMotionStop(owner, key);
+    NSMutableDictionary *all = objc_getAssociatedObject(owner, &kCurves);
+    if (!all) {
+        all = [NSMutableDictionary dictionary];
+        objc_setAssociatedObject(owner, &kCurves, all, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CLDMenuClock *c = [CLDMenuClock new];
+    c->_owner = owner;
+    c->_key = [key copy];
+    c->_seconds = seconds;
+    c->_start = CACurrentMediaTime();
+    c->_step = [step copy];
+    c->_done = [done copy];
+    c->_link = [CADisplayLink displayLinkWithTarget:c selector:@selector(tick:)];
+    if (@available(iOS 15.0, *)) c->_link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+    all[key] = c;
+    [c->_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}

@@ -46,6 +46,7 @@
 
 - (void)setLight:(BOOL)light { _light = light; [self applyTheme]; }
 - (void)setBare:(BOOL)bare { _bare = bare; [self applyTheme]; }
+- (void)setGrouped:(BOOL)grouped { _grouped = grouped; [self applyTheme]; }
 
 - (void)dropGlass {
     [_plate removeFromSuperview]; _plate = nil;
@@ -56,7 +57,7 @@
 
 // 2.1.19: glass cards are rounder than the other styles' (as round as the card allows).
 - (CGFloat)shownRadius {
-    if (CLDTheme.shared.design != CLDDesignGlass) return _radius;
+    if (CLDTheme.shared.design != CLDDesignGlass || _grouped) return _radius;
     CGFloat r = _radius > 0 ? _radius + 10 : 0;
     CGFloat h = self.bounds.size.height;
     return h > 1 ? MIN(r, h / 2) : r;
@@ -70,62 +71,45 @@
     if (d != CLDDesignGlass) [self dropGlass];
     // 2.1.38 (owner: «понижение прозрачности не должно влиять»): iOS makes Apple's glass opaque with «Понижение
     // прозрачности», so the menu's cards are the drawn veil again (2.1.36 used Apple's glass on iOS 26+).
-    if (d == CLDDesignGlass && _light) {
-        // 2.1.9 (owner: «очень хорошо оптимизируй жидкое стекло»): a card in a long list (the menu's sections) is
-        // frosted glass drawn without sampling what is under it — a light veil, a sheen from the top left and the bright
-        // rim. Over the menu's calm background it looks the same and costs nothing per frame; with real glass every
-        // card re-blurred the screen under it on each frame of a scroll.
-        [_glass removeFromSuperview]; _glass = nil;
-        self.backgroundColor = UIColor.clearColor;
+    if (d == CLDDesignGlass && _grouped) {
+        // 23.12 (support chat, photo 3909; owner: «лучше с кнопок его убери, в разделах, сделай там SwiftUI стиль»): a list on a
+        // section's page is one calm opaque card; glass stays with what floats over it (the header's buttons, the search, sheets)
+        [self dropGlass];
+        self.backgroundColor = t.listFill;
         self.layer.borderWidth = 0;
         self.layer.shadowOpacity = 0;
-        CGFloat ink = 1;
-        [t.textPrimary getWhite:&ink alpha:NULL];
-        BOOL lightUI = ink < 0.5;   // dark text: the light appearance
-        // 2.1.48 (owner: «вкладкам ликвид глас в меню мода добавь тоже эффект стекла, как на таббаре, пооптимизируй
-        // хорошо»): the tab bar's glass (light live blur + rim) on every card; all the menu's cards share one capture
+    } else if (d == CLDDesignGlass) {
+        // 21.12 (owner: «при понижении прозрачности меняться не должно ничего, стекло в меню максимально приближенно к
+        // примеру»): every glass surface of the menu is the same plate — a CABackdropLayer blur that iOS leaves as it is with
+        // «Понижение прозрачности», a tint, a top-left light, a 1 pt rim brighter top-left and a short soft shadow (photo 8).
+        // UIVisualEffectView / UIGlassEffect turned opaque there, so the menu no longer uses them.
+        [_glass removeFromSuperview]; _glass = nil;
         [_glassFill removeFromSuperlayer]; _glassFill = nil;
+        [_rim removeFromSuperlayer]; _rim = nil; _rimMask = nil;
+        self.backgroundColor = UIColor.clearColor;
+        self.layer.borderWidth = 0;
+        BOOL lightUI = t.glassLight;
         if (!_plate) {
             _plate = [[CLDGlassPlate alloc] initWithGroup:@"cld.menu.glass"];
             [self insertSubview:_plate atIndex:0];
         }
-        _plate.lightUI = YES;
-        _plate.tintAlpha = lightUI ? 0.55 : 0.10;
+        _plate.lightUI = lightUI;
+        // a sheet or a dialog (elevated) is denser: its words stay readable over a busy page or a video
+        _plate.tintAlpha = lightUI ? (_elevated ? 0.74 : 0.46) : (_elevated ? 0.66 : 0.30);
+        _plate.tone = t.accentBright;
+        _plate.toneMix = lightUI ? 0.12 : 0.18;
+        _plate.rimOff = NO;
+        _plate.matte = YES;
+        _plate.sheen = YES;
         _plate.radius = [self shownRadius];
-        [_rim removeFromSuperlayer]; _rim = nil; _rimMask = nil;
-
-    } else if (d == CLDDesignGlass) {
-        [_glassFill removeFromSuperlayer]; _glassFill = nil;
-        self.backgroundColor = UIColor.clearColor;
-        self.layer.borderWidth = 0;
-        if (!_glass) {
-            _glass = [[UIVisualEffectView alloc] initWithEffect:[CLDTheme glassEffectTint:nil clear:NO interactive:NO]];
-            _glass.userInteractionEnabled = NO;
-            _glass.clipsToBounds = YES;
-            _glass.layer.cornerCurve = kCACornerCurveContinuous;
-            [self insertSubview:_glass atIndex:0];
-        }
-        [_rim removeFromSuperlayer]; _rim = nil; _rimMask = nil;
-        // 2.1.62 (owner: «на ликвид глас меню, которые вылазят, слишком прозрачные, и то, что на них написано, не видно»):
-        // a surface that pops up over the app (a sheet, a menu) gets a dense veil of the page's colour inside its glass.
-        {
-            CGFloat ink = 1;
-            [t.textPrimary getWhite:&ink alpha:NULL];
-            BOOL lightUI = ink < 0.5;
-            UIColor *veil = _elevated ? [UIColor colorWithWhite:lightUI ? 0.98 : 0.07 alpha:lightUI ? 0.74 : 0.66] : nil;
-            UIColor *had = objc_getAssociatedObject(_glass, @selector(effect));
-            if (!(veil == had || [veil isEqual:had])) {
-                _glass.effect = [CLDTheme glassEffectTint:veil clear:NO interactive:NO];
-                objc_setAssociatedObject(_glass, @selector(effect), veil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-        }
-        _glass.layer.cornerRadius = [self shownRadius];
-        self.layer.shadowOpacity = _elevated ? 0.22 : 0.0;
-        if (_elevated) {
-            self.layer.shadowColor = UIColor.blackColor.CGColor;
-            self.layer.shadowRadius = 22;
-            self.layer.shadowOffset = CGSizeMake(0, 10);
-        }
+        // 22.12 (the example): a card is its ink at 0.76 on the SwiftUI glass with the example's shadow; a sheet stays denser
+        // and keeps its own deep shadow
+        _plate.depth = _elevated ? 0.88 : 0.76;
+        _plate.glassShadow = !_elevated;
+        self.layer.shadowColor = [CLDTheme colorFromHex:0x1A2440].CGColor;
+        self.layer.shadowOpacity = _elevated ? 0.22 : (_plate.swiftGlass ? 0 : _light ? 0.10 : 0.0);
+        self.layer.shadowRadius = _elevated ? 22 : 10;
+        self.layer.shadowOffset = CGSizeMake(0, _elevated ? 10 : 4);
     } else if (d == CLDDesignNothing) {
         self.backgroundColor = t.surface;
         self.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale * 1.5;
@@ -187,3 +171,15 @@
     [self bringSubviewToFront:_content];
 }
 @end
+
+BOOL CLDGlassUnder(UIView *card, CGFloat radius) {
+    if (!card || CLDTheme.shared.design != CLDDesignGlass) return NO;
+    CLDSurfaceView *glass = [[CLDSurfaceView alloc] initWithRadius:radius];
+    glass.elevated = YES;   // its veil keeps the text readable over a busy video
+    glass.frame = card.bounds;
+    glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    glass.userInteractionEnabled = NO;
+    [card insertSubview:glass atIndex:0];
+    card.backgroundColor = UIColor.clearColor;
+    return YES;
+}

@@ -15,7 +15,7 @@
 // Trade-off: with ghost on, other devices of this account keep chats unread.
 //
 // Deleted messages — a message the sender took back ("unsent") stays in the chat, drawn
-// at 55 % opacity. TikTok builds a recalled message as a placeholder:
+// at 45 % opacity. TikTok builds a recalled message as a placeholder:
 //   +[AWEIMMessageConvertor p_createIMMessageFromContentDict:…isRecalled:YES] (from storage),
 //   -[AWEIMMessage setRecalled:YES] (live, while the chat is open).
 // Both keep the real message when it still has its content and was not sent by you; its
@@ -26,6 +26,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <os/lock.h>
 #import "CLDSafeKV.h"
 #import "CLDSettings.h"
 #import "CLDAvatarHook.h"
@@ -59,10 +60,14 @@ id CLDGhostReadOperator(void) { return gReadOperator; }
 static BOOL CLDKeepDeleted(void) { return [CLDSettings.shared boolForKey:@"feature.keepDeleted"]; }
 
 static void CLDGhostNote(NSString *what) {
-    static NSMutableSet *seen;
+    static NSMutableSet *seen;   // the IM SDK calls from its own queues too
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    os_unfair_lock_lock(&lock);
     if (!seen) seen = [NSMutableSet set];
-    if ([seen containsObject:what]) return;   // once per kind per launch
-    [seen addObject:what];
+    BOOL known = [seen containsObject:what];
+    if (!known) [seen addObject:what];
+    os_unfair_lock_unlock(&lock);
+    if (known) return;   // once per kind per launch
     CLDLog(@"ghost: %@ not sent", what);
 }
 
@@ -119,6 +124,58 @@ static void CLDGhostNote(NSString *what) {
     if (CLDGhostFor(@"typing")) { CLDGhostNote(@"typing"); return; }
     %orig;
 }
+%end
+
+#pragma mark - the last gate before the network (read, typing)
+
+// 22.12 (owner: «призрак — 1в1 как в эталоне»): the reference stops these two where every message request leaves the phone,
+// whatever part of the app asked for it (requests from strangers go a way of their own, past the hooks above). Here HTTP and
+// WebSocket share one way out, -[TIMPBAutoFallbackRequest send]; the kind is read from the request's body, never its text.
+// A stopped request ends as TikTok's own cancelled one, so whoever waits for it goes on.
+static NSString *CLDOutgoingKind(id request) {
+    static NSArray<NSString *> *reads;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        reads = @[@"hasMarkConversationReadBody", @"hasBatchMarkReadBody", @"hasMarkStrangerConversationReadBody",
+                  @"hasMarkStrangerAllConversationReadBody", @"hasMarkMultiStrangerConversationReadBody"];
+    });
+    BOOL (^flag)(id, NSString *) = ^BOOL(id o, NSString *k) {
+        SEL sel = NSSelectorFromString(k);
+        return [o respondsToSelector:sel] && ((BOOL (*)(id, SEL))objc_msgSend)(o, sel);
+    };
+    SEL ro = @selector(requestObject), bo = @selector(body);
+    id obj = [request respondsToSelector:ro] ? ((id (*)(id, SEL))objc_msgSend)(request, ro) : nil;
+    if (!flag(obj, @"hasBody") || ![obj respondsToSelector:bo]) return nil;
+    id body = ((id (*)(id, SEL))objc_msgSend)(obj, bo);
+    if (flag(body, @"hasSendInputStatusBody")) return @"typing";
+    for (NSString *k in reads) if (flag(body, k)) return @"read";
+    return nil;
+}
+
+%group GhostGate
+%hook TIMPBAutoFallbackRequest
+- (void)send {
+    NSString *kind = nil;
+    if (CLDGhostOn()) @try { kind = CLDOutgoingKind(self); } @catch (__unused NSException *e) {}
+    if (!kind || !CLDGhostFor(kind)) { %orig; return; }
+    CLDGhostNote([kind stringByAppendingString:@" (request)"]);
+    id me = self;
+    NSError *cancelled = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        ((void (*)(id, SEL, id, id))objc_msgSend)(me, @selector(callFailureBlockWithError:errorObj:), cancelled, nil);
+    });
+}
+%end
+%end
+
+// a «read» stopped here is not put aside to be sent later (the reference denies its retries as well)
+%group GhostRetry
+%hook TIMAutoRetryMarkReadHandler
+- (void)saveFailedRequest:(id)request {
+    if (CLDGhostFor(@"read")) return;
+    %orig;
+}
+%end
 %end
 
 #pragma mark - online
@@ -218,20 +275,11 @@ static NSMutableOrderedSet<NSString *> *CLDKeptIDs(void) {
     return set;
 }
 
+static void CLDRememberKeptID(NSString *mid);
 static void CLDRememberKept(id msg) {
     if (!msg) return;
-    objc_setAssociatedObject(msg, kKeptMsgKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSString *mid = CLDMsgID(msg);
-    if (!mid) return;
-    if (!NSThread.isMainThread) {   // messages are often built on IM queues; the set lives on main
-        dispatch_async(dispatch_get_main_queue(), ^{ CLDRememberKept(msg); });
-        return;
-    }
-    NSMutableOrderedSet *set = CLDKeptIDs();
-    if ([set containsObject:mid]) return;
-    [set addObject:mid];
-    while (set.count > 1500) [set removeObjectAtIndex:0];
-    [CLDSettings.shared setQuietObject:set.array forKey:kKeptKey];
+    objc_setAssociatedObject(msg, kKeptMsgKey, @YES, OBJC_ASSOCIATION_RETAIN);   // messages are often built on IM queues
+    CLDRememberKeptID(CLDMsgID(msg));
 }
 
 static BOOL CLDIsKept(id msg) {   // main thread (cell layout)
@@ -245,14 +293,19 @@ static BOOL CLDIsKept(id msg) {   // main thread (cell layout)
     id cm = CLDKV(msg, @"messageID");
     return [cm isKindOfClass:NSString.class] && [set containsObject:cm];
 }
+// The chat's rows now on screen (weak): a message taken back while you look at it fades at that moment, as in the reference.
+static NSHashTable<UIView *> *gRows;
+static void CLDDimKept(UIView *cell);
 static void CLDRememberKeptID(NSString *mid) {
     if (!mid.length) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    dispatch_async(dispatch_get_main_queue(), ^{   // the set lives on the main thread
         NSMutableOrderedSet *set = CLDKeptIDs();
-        if ([set containsObject:mid]) return;
-        [set addObject:mid];
-        while (set.count > 4000) [set removeObjectAtIndex:0];
-        [CLDSettings.shared setQuietObject:set.array forKey:kKeptKey];
+        if (![set containsObject:mid]) {
+            [set addObject:mid];
+            while (set.count > 4000) [set removeObjectAtIndex:0];   // the reference's 4000
+            [CLDSettings.shared setQuietObject:set.array forKey:kKeptKey];
+        }
+        for (UIView *row in gRows.allObjects) if (row.window) @try { CLDDimKept(row); } @catch (__unused NSException *e) {}
     });
 }
 
@@ -262,6 +315,14 @@ static BOOL CLDFromOther(id msg) {
     id s = CLDKV(msg, @"senderUid");
     NSString *sender = [s respondsToSelector:@selector(stringValue)] ? [s stringValue] : ([s isKindOfClass:NSString.class] ? s : nil);
     return me.length && sender.length && ![sender isEqualToString:me];
+}
+
+// Taken back by you (your own message, or someone's in a group you run): TikTok's own way, nothing is kept.
+static BOOL CLDTakenBackByMe(id msg) {
+    if ([CLDKV(msg, @"recalledByMe") respondsToSelector:@selector(boolValue)] && [CLDKV(msg, @"recalledByMe") boolValue]) return YES;
+    NSString *me = [CLDRegistry.shared currentUID];
+    id by = CLDKV(msg, @"recallUID");
+    return me.length && by && [[by description] isEqualToString:me];
 }
 
 // Something to show: text, or any non-empty content the placeholder would have replaced.
@@ -280,7 +341,7 @@ static BOOL CLDHasContent(id msg) {
     BOOL notRecalled = NO;
     id real = %orig(dict, type, pb, scene, violated, notRecalled);
     BOOL content = [dict isKindOfClass:NSDictionary.class] && [(NSDictionary *)dict count] > 0 && CLDHasContent(real);
-    if (real && content && CLDFromOther(real)) {
+    if (real && content && CLDFromOther(real) && !CLDTakenBackByMe(real)) {
         static int n = 0;
         if (n++ < 5) CLDLog(@"deleted: kept a message the sender took back (type %lld)", type);
         CLDRememberKept(real);
@@ -295,7 +356,7 @@ static BOOL CLDHasContent(id msg) {
 
 %hook AWEIMMessage
 - (void)setRecalled:(BOOL)recalled {
-    if (recalled && CLDKeepDeleted() && CLDFromOther(self) && CLDHasContent(self)) {
+    if (recalled && CLDKeepDeleted() && CLDFromOther(self) && !CLDTakenBackByMe(self) && CLDHasContent(self)) {
         CLDLog(@"deleted: kept a message unsent while the chat was open");
         CLDRememberKept(self);
         %orig(NO);
@@ -323,24 +384,59 @@ static NSString *CLDRawUID(id selfObj, SEL sel, NSUInteger argIndex, void *raw) 
     return nil;
 }
 
+// 22.12: a recall is held back exactly when the reference holds it: who took the message back is known and is not you, the
+// message is not yours, and this phone has its content. Otherwise TikTok does what it always did (its «unsent a message»
+// used to be lost for a message the phone never had). The stored message is asked for the way TikTok's own recall does it.
+static id CLDStoredMessage(id actor, NSString *server, NSString *local, NSString *cid, BOOL *storeFound) {
+    id page = CLDKV(CLDKV(actor, @"r"), @"singletonPage"), bridge = CLDKV(page, @"coreBridgeManager");
+    Protocol *p = NSProtocolFromString(@"TIMMessageStoreProtocol");
+    SEL get = NSSelectorFromString(@"getInstanceConformsToProtocol:");
+    id store = p && [bridge respondsToSelector:get] ? ((id (*)(id, SEL, id))objc_msgSend)(bridge, get, p) : nil;
+    *storeFound = store != nil;
+    SEL byServer = NSSelectorFromString(@"messageWithServerMessageID:"), byLocal = NSSelectorFromString(@"messageWithIdentifier:inConversationWithIdentifier:");
+    if (server.longLongValue > 0 && [store respondsToSelector:byServer])
+        return ((id (*)(id, SEL, long long))objc_msgSend)(store, byServer, server.longLongValue);
+    if (local.length && cid.length && [store respondsToSelector:byLocal])
+        return ((id (*)(id, SEL, id, id))objc_msgSend)(store, byLocal, local, cid);
+    *storeFound = NO;
+    return nil;
+}
+static BOOL CLDHoldBack(id actor, NSString *by, NSString *server, NSString *local, NSString *cid) {
+    NSString *me = [CLDRegistry.shared currentUID];
+    if (!CLDKeepDeleted() || !me.length || !by.length || by.longLongValue == 0 || [by isEqualToString:me]) return NO;
+    BOOL store = NO;
+    id msg = CLDStoredMessage(actor, server, local, cid, &store);
+    if (store) {
+        id text = CLDKV(msg, @"content"), pb = CLDKV(msg, @"contentPb");
+        BOOL content = ([text isKindOfClass:NSString.class] && [(NSString *)text length]) || ([pb isKindOfClass:NSData.class] && [(NSData *)pb length]);
+        if (!content) {
+            static int n; if (n++ < 5) CLDLog(@"deleted: nothing kept of %@ on this phone — left to TikTok", server ?: local ?: @"?");
+            return NO;
+        }
+        if ([[CLDKV(msg, @"sender") description] isEqualToString:me]) return NO;
+        CLDRememberKept(msg);
+    }
+    CLDRememberKeptID(server);
+    CLDRememberKeptID(local);
+    static int n; if (n++ < 5) CLDLog(@"deleted: taken back by someone else (%@) — kept as it was", server ?: local ?: @"?");
+    return YES;
+}
+
 %hook TIMMessageUpdater
 // 2.1.12 (owner: «удалённые сообщения — механизм как у эталон»): TikTok deletes nothing when a message is recalled — it
 // only marks it, and every screen then shows «unsent a message». A recall by someone else is simply not marked any more:
 // the message stays what it was, everywhere, and its id is remembered to draw it see-through. Your own unsend goes the
 // usual way (so «Отменить отправку» and editing keep working).
 - (void)localMarkMessageAsRecalledWithMessageID:(void *)mid conversationID:(void *)cid recallUID:(void *)uid completion:(id)completion {
+    BOOL held = NO;
     @try {
-        if (CLDKeepDeleted()) {
-            NSString *by = CLDRawUID((id)self, _cmd, 4, uid), *me = [CLDRegistry.shared currentUID];
-            if (by.length && me.length && ![by isEqualToString:me]) {
-                NSString *m = CLDRawUID((id)self, _cmd, 2, mid);
-                CLDRememberKeptID(m);
-                static int n; if (n++ < 5) CLDLog(@"deleted: recall by %@ of %@ — not marked, kept as it was", by, m ?: @"?");
-                return;
-            }
-        }
+        held = CLDHoldBack((id)self, CLDRawUID((id)self, _cmd, 4, uid), nil, CLDRawUID((id)self, _cmd, 2, mid), CLDRawUID((id)self, _cmd, 3, cid));
     } @catch (__unused NSException *e) {}
-    %orig;
+    if (!held) { %orig; return; }
+    // 22.12: TikTok's own method ends every path with this block; held back, it was never called, and the IM queue behind the
+    // recall went on waiting for it
+    void (^done)(NSError *) = completion;
+    if (done) done(nil);
 }
 %end
 
@@ -371,18 +467,25 @@ static void CLDDimKept(UIView *cell) {
     BOOL kept = CLDKeepDeleted() && CLDIsKept(CLDKV(cell, @"message"));
     BOOL dimmed = objc_getAssociatedObject(cell, kDimmedKey) != nil;
     if (kept) {
-        if (cell.alpha > 0.56) cell.alpha = 0.55;
         if (!dimmed) objc_setAssociatedObject(cell, kDimmedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (cell.alpha > 0.46) cell.alpha = 0.45;   // 2.1.136: the reference's 0.45 (was 0.55)
     } else if (dimmed) {
-        cell.alpha = 1;
         objc_setAssociatedObject(cell, kDimmedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        cell.alpha = 1;
     }
 }
 
 %hook AWEIMMessageBaseCellView
 - (void)configWithCellViewModel:(id)model {
     %orig;
+    if (!gRows) gRows = [NSHashTable weakObjectsHashTable];
+    [gRows addObject:(UIView *)self];
     @try { CLDDimKept((UIView *)self); } @catch (__unused NSException *e) {}
+}
+// The list animates its rows whenever something in it changes and ends each animation at full opacity: a faded row stays
+// faded for as long as it shows this message (the reference looks at it before every frame).
+- (void)setAlpha:(CGFloat)alpha {
+    %orig(alpha > 0.45 && objc_getAssociatedObject(self, kDimmedKey) ? 0.45 : alpha);
 }
 - (void)layoutSubviews {
     %orig;
@@ -413,6 +516,38 @@ static void CLDInstallViewGhost(void) {
     CLDLog(@"ghost: video-view filter installed");
 }
 
+// 2.1.136 (owner 10.12, Saved 320410: «функцию удалённых сообщений фулл возьми с эталона»; the logs of 10–11.12: ~150
+// «no content to keep», one live catch): the reference takes the server's recall command where it lands. Here that is
+// TikTok's command actor for recalls (TIMCommandActorRecallMessage), which also runs for the recalls that come with a sync
+// after the app was closed — the path that wiped the text before anything of the mod saw it. A recall by someone else is
+// not carried out: the message stays as it was, its server id is remembered to draw it faded. Your own unsend goes the
+// usual way. Installed only where the method returns nothing and takes ids as integers or objects.
+static void CLDHookRecallCommand(void) {
+    Class c = objc_getClass("TIMCommandActorRecallMessage");
+    SEL sel = NSSelectorFromString(@"performRecallMessageWithServerMessageID:recallUID:context:");
+    Method m = c ? class_getInstanceMethod(c, sel) : NULL;
+    if (!m) { CLDLog(@"deleted: no recall command actor in this TikTok"); return; }
+    char ret[8] = {0}, a2[8] = {0}, a3[8] = {0}, a4[8] = {0};
+    method_getReturnType(m, ret, sizeof ret);
+    method_getArgumentType(m, 2, a2, sizeof a2);
+    method_getArgumentType(m, 3, a3, sizeof a3);
+    method_getArgumentType(m, 4, a4, sizeof a4);
+    BOOL (^word)(const char *) = ^BOOL(const char *t) { return t[0] && strchr("qQlL@", t[0]) != NULL; };
+    if (ret[0] != 'v' || method_getNumberOfArguments(m) != 5 || !word(a2) || !word(a3) || a4[0] != '@') {
+        CLDLog(@"deleted: the recall command is %s — left alone", method_getTypeEncoding(m) ?: "?");
+        return;
+    }
+    void (*orig)(id, SEL, void *, void *, id) = (void (*)(id, SEL, void *, void *, id))method_getImplementation(m);
+    method_setImplementation(m, imp_implementationWithBlock(^(id me, void *sid, void *uid, id ctx) {
+        BOOL held = NO;
+        @try { held = CLDHoldBack(me, CLDRawUID(me, sel, 3, uid), CLDRawUID(me, sel, 2, sid), nil, nil); } @catch (__unused NSException *e) {}
+        if (!held) { orig(me, sel, sid, uid, ctx); return; }
+        // the command is done (nothing went wrong): the commands that came after it are waiting for this
+        id done = [ctx respondsToSelector:@selector(completion)] ? ((id (*)(id, SEL))objc_msgSend)(ctx, @selector(completion)) : nil;
+        if (done) ((void (^)(id, NSError *))done)(ctx, nil);
+    }));
+}
+
 // 2.1.1 version gate: a revoked version installs none of these hooks (explicit %ctor instead of Logos auto-init).
 BOOL CLDModDisabled(void);
 %ctor {
@@ -429,5 +564,15 @@ BOOL CLDModDisabled(void);
     }
     if (voidAll) %init(RecallCleanup);
     else CLDLog(@"deleted: no recall cleanup to stop in this TikTok");
+    @try { CLDHookRecallCommand(); } @catch (__unused NSException *e) {}
+    BOOL (^plain)(NSString *, NSString *, unsigned) = ^BOOL(NSString *cls, NSString *name, unsigned args) {
+        Class k = objc_getClass(cls.UTF8String);
+        Method m = k ? class_getInstanceMethod(k, NSSelectorFromString(name)) : NULL;
+        const char *t = m ? method_getTypeEncoding(m) : NULL;
+        return t && t[0] == 'v' && method_getNumberOfArguments(m) == args;
+    };
+    if (plain(@"TIMPBAutoFallbackRequest", @"send", 2) && plain(@"TIMPBAutoFallbackRequest", @"callFailureBlockWithError:errorObj:", 4)) %init(GhostGate);
+    else CLDLog(@"ghost: no common way out of the message requests in this TikTok");
+    if (plain(@"TIMAutoRetryMarkReadHandler", @"saveFailedRequest:", 3)) %init(GhostRetry);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDInstallViewGhost(); });
 }

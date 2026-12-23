@@ -25,6 +25,8 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
     private var onProgress: ((Int64, Int64) -> Void)?
     private var task: URLSessionDownloadTask?
     private var lastReport: CFAbsoluteTime = 0
+    /// 1.4.21 (review P1): a download with secret headers may not be redirected off its own origin.
+    private var withSecrets = false
 
     override init() {
         super.init()
@@ -42,13 +44,26 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
                 self.destination = dest
                 self.onProgress = progress
                 var req = URLRequest(url: url)
-                headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
+                // 1.4.21 (review P1): secret headers go only to the server's own HTTPS origin
+                let send = TrustedOrigin.isTrusted(url) ? headers : [:]
+                self.withSecrets = !send.isEmpty
+                send.forEach { req.setValue($1, forHTTPHeaderField: $0) }
                 let t = self.session.downloadTask(with: req)
                 self.task = t
                 t.resume()
             }
         } onCancel: { [weak self] in
             self?.task?.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        if withSecrets && !TrustedOrigin.sameOrigin(task.originalRequest?.url, request.url) {
+            BuildLog.add("download: redirect to another origin refused (\(request.url?.host ?? "?"))")
+            completionHandler(nil)
+        } else {
+            completionHandler(request)
         }
     }
 
@@ -107,15 +122,21 @@ enum FileChecks {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    /// 1.4.11 (owner 07.12: «сделать IPA не получается: ошибка подписи, Info.plist не читается, к хранилищу нет доступа»):
+    /// the «important usage» figure counts space iOS could purge later, but a write in the middle of a build gets only the
+    /// space free right now; with less, unpacking, signing or saving failed in different places. The smaller one counts.
     static func freeSpace() -> Int64 {
         let home = URL(fileURLWithPath: NSHomeDirectory())
-        let v = try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        return v?.volumeAvailableCapacityForImportantUsage ?? Int64.max
+        let v = try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        let important = v?.volumeAvailableCapacityForImportantUsage ?? Int64.max
+        let now = v?.volumeAvailableCapacity.map(Int64.init) ?? Int64.max
+        return min(important, now)
     }
 
     /// Unpacked bundle (~1.7× the zipped TikTok) + re-zipped output (~1.1×, or ~1.7× stored) + headroom.
     static func ensureSpace(forPatching ipaSize: Int64, stored: Bool = false) throws {
-        let need = Int64(Double(ipaSize) * (stored ? 3.8 : 3.2))
+        // TikTok 48 unpacks to ~2.8× its IPA; plus the packed result and headroom (1.4.11: was 3.2 / 3.8)
+        let need = Int64(Double(ipaSize) * (stored ? 4.6 : 4.0))
         let have = freeSpace()
         if have < need { throw DownloadError.noSpace(need: need, have: have) }
     }

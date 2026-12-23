@@ -21,7 +21,7 @@
 //   /verify…            2.1.40: account verification by a comment (verify.js); with it turned on, PUT /me needs its token
 // The mod validates privileged grants itself (only `_owner` may grant owner/developer/custom), so this
 // server only decides who may write at all. Give a token to the owner and to each developer.
-import { handleVerify, enforced, verifiedRequest } from "./verify.js";
+import { handleVerify, verifiedRequest } from "./verify.js";
 import { isPromoPath, handlePromo } from "./promo.js";
 const KEY = "badges";
 const MAX_BYTES = 512 * 1024;
@@ -32,7 +32,8 @@ const BACKUPS = 20;                    // previous badges.json versions kept (ba
 
 // 2.1.8: every write goes through one queue, so two writers never read the same document and lose each other's change.
 let writeChain = Promise.resolve();
-function serialized(fn) {
+// 2.1.65: also used by vps/economy.mjs (badge exchange takes a badge off in this same queue)
+export function serialized(fn) {
   const run = writeChain.then(fn, fn);
   writeChain = run.catch(() => {});
   return run;
@@ -43,7 +44,7 @@ const JSON_HEADERS = {
   "access-control-allow-origin": "*",
 };
 const RESERVED = ["owner", "developer", "создатель", "разработчик", "supporter", "old", "олд", "bughunter", "skytok", "admin", "админ", "verified", "рекомендуемый", "manager", "менеджер", "фишка-дел", "помощь в разработке", "helper", "тестер", "tester", "друг", "friend", "сладость", "sweet",
-  "promocoder", "promocoder_secret", "промокодер", "dolbaeb", "artist", "рисовальщик", "burgerking", "бургер кинг", "nickgrad"];
+  "promocoder", "promocoder_secret", "промокодер", "dolbaeb", "artist", "рисовальщик", "burgerking", "бургер кинг", "nickgrad", "skyid", "sky id", "скайайди"];
 
 // 2.1.8: names compared by their «skeleton»: compatibility form, no invisible / formatting characters, lower case,
 // Cyrillic and Greek look-alikes as their Latin twins, only letters and digits.
@@ -78,7 +79,25 @@ const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, 
 // open the beta or the own gradient now change only with the owner's own token (OWNER_WRITE_TOKEN); other tokens keep
 // every other badge.
 const PRIVILEGED = new Set(["owner", "developer", "supporter", "beta", "nickgrad"]);
-const isPrivileged = (bid) => PRIVILEGED.has(bid) || /^c\d+$/.test(bid);
+const isPrivileged = (bid) => typeof bid === "string" && (PRIVILEGED.has(bid) || /^c\d+$/.test(bid));
+const isRecord = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+function boundedDoc(value) {
+  const stack = [[value,0]];
+  let seen = 0;
+  while (stack.length) {
+    const [item,depth] = stack.pop();
+    if (++seen > 40000 || depth > 12) return false;
+    if (item && typeof item === "object") {
+      for (const [k,v] of Object.entries(item)) {
+        if (["__proto__", "constructor", "prototype"].includes(k)) return false;
+        stack.push([v,depth+1]);
+      }
+    }
+  }
+  return true;
+}
+const normalized = (value) => Array.isArray(value) ? value.map(normalized) : isRecord(value)
+  ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, normalized(value[key])])) : value;
 export function ownerTokenOK(request, env) {
   const given = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
   const t = String(env.OWNER_WRITE_TOKEN || "");
@@ -87,9 +106,11 @@ export function ownerTokenOK(request, env) {
 function privilegedChange(before, after) {
   if (String(before._owner || "") !== String(after._owner || "")) return "_owner";
   const pick = (e) => {
-    if (!e || typeof e !== "object") return "";
-    const list = (Array.isArray(e.badges) ? e.badges : []).filter(isPrivileged).sort();
-    return JSON.stringify(list.map((b) => [b, (e.grants && e.grants[b]) || null, (e.custom && e.custom[b]) ? 1 : 0]).concat([[Array.isArray(e.perms) ? e.perms.sort() : []]]));
+    const badges = [...new Set((Array.isArray(e?.badges) ? e.badges : []).filter(isPrivileged))].sort();
+    const grants = Object.entries(isRecord(e?.grants) ? e.grants : {}).filter(([key]) => isPrivileged(key));
+    const custom = Object.entries(isRecord(e?.custom) ? e.custom : {}).filter(([key]) => isPrivileged(key));
+    const perms = [...new Set(Array.isArray(e?.perms) ? e.perms.filter((p) => typeof p === "string") : [])].sort();
+    return JSON.stringify(normalized({ badges, grants: Object.fromEntries(grants), custom: Object.fromEntries(custom), perms }));
   };
   for (const uid of new Set([...Object.keys(before), ...Object.keys(after)])) {
     if (uid.startsWith("_")) continue;
@@ -148,6 +169,9 @@ async function rebind(request, env, uid, approve) {
     try { body = JSON.parse(text); } catch { return json({ error: "bad json" }, 400); }
     const secret = typeof body?.secret === "string" ? body.secret : "";
     if (secret.length < 16 || secret.length > 200) return json({ error: "no secret" }, 401);
+    // 2.1.63 (audit 05.12, NEW-6): a request for someone else's uid replaced the real one; now only the account itself
+    // (its verification token) may ask, once verification is on
+    if (!(await verifiedRequest(request, env, uid))) return json({ error: "verify" }, 428);
     const h = await sha256(secret);
     const bound = ((await env.BADGES.get("sec:" + uid)) || "").trim();
     if (!bound || bound === h) return json({ ok: true, bound: true });   // nothing to move
@@ -171,7 +195,7 @@ async function rebind(request, env, uid, approve) {
 async function putMe(request, env, uid) {
   // 2.1.40: once the owner turns verification on (PUT /verify.json), only a phone that proved the account (verify.js)
   // or an admin writes its entry. 428, not 403: the front counts 401/403 as a failed sign-in.
-  if (!tokenOK(request, env) && await enforced(env) && !(await verifiedRequest(request, env, uid)))
+  if (!tokenOK(request, env) && !(await verifiedRequest(request, env, uid)))
     return json({ error: "verify" }, 428);
   const text = await request.text();
   if (text.length > ME_BODY_MAX) return json({ error: "too large" }, 413);
@@ -207,7 +231,7 @@ async function putMe(request, env, uid) {
   }
   if ("name" in body) {
     const n = String(body.name || "").toLowerCase();
-    if (!/^[a-z0-9._]{1,40}$/.test(n)) return json({ error: "bad name" }, 400);
+    if (!/^[\p{L}\p{N}._]{1,40}$/u.test(n)) return json({ error: "bad name" }, 400);   // 2.1.67: Cyrillic handles too
     entry.name = n;
   }
   // 2.1.42 (owner 27.11, through the patcher): which of the user's badges colours the nick (the mod's «badges.gradPick»), so
@@ -223,10 +247,11 @@ async function putMe(request, env, uid) {
   if ("fr" in body) {
     const fr = body.fr;
     if (fr === null || fr === "" || fr === "none") delete entry.fr;
-    else if (fr === "catears" || fr === "catears2" || fr === "tilkayo" || fr === "lace" || fr === "rays") {   // 2.1.61: «кружево»
+    else if (fr === "catears" || fr === "catears2" || fr === "tilkayo" || fr === "lace" || fr === "patpat" || fr === "rays") {   // 2.1.61: «кружево»
       const held = (await readDoc(env, KEY))[uid] || {};
       const ok = fr === "rays" ? Array.isArray(held.badges) && held.badges.includes("supporter")
-        : Array.isArray(held.frames) && held.frames.includes(fr);
+        // 2.1.63 (owner 05.12: «кошачьи уши одной рамкой»): either cat-ear frame held lets the user wear both looks
+        : Array.isArray(held.frames) && (held.frames.includes(fr) || (fr.startsWith("catears") && held.frames.some((x) => x.startsWith("catears"))));
       if (!ok) return json({ error: "not your frame" }, 403);
       entry.fr = fr;
     } else return json({ error: "bad fr" }, 400);
@@ -239,11 +264,35 @@ async function putMe(request, env, uid) {
       const g = body.ng;
       const c = g && Array.isArray(g.c) ? g.c : null;
       const sp = Number(g?.s ?? 0);
-      if (!c || c.length < 2 || c.length > 3 || !c.every((x) => /^#[0-9A-Fa-f]{6}$/.test(String(x))) || !Number.isFinite(sp) || sp < 0 || sp > 20)
+      // 15.12 (owner: «как в эталоне»): two to five colours (it was three), and a new gradient once a minute — everyone
+      // sees it, so it does not need changing by the second; checked here, where an edited mod cannot skip it
+      if (!c || c.length < 2 || c.length > 5 || !c.every((x) => /^#[0-9A-Fa-f]{6}$/.test(String(x))) || !Number.isFinite(sp) || sp < 0 || sp > 20)
         return json({ error: "bad ng" }, 400);
       if (!mayNickGrad(await readDoc(env, KEY), uid)) return json({ error: "no right" }, 403);
-      entry.ng = { c: c.map((x) => String(x).toUpperCase()), s: Math.round(sp * 10) / 10 };
+      const next = { c: c.map((x) => String(x).toUpperCase()), s: Math.round(sp * 10) / 10 };
+      const same = !!entry.ng && Array.isArray(entry.ng.c) && entry.ng.c.join() === next.c.join();
+      if (!same) {
+        const wait = 60 - Math.floor((Date.now() - (Number(entry.ngAt) || 0)) / 1000);
+        if (wait > 0 && !tokenOK(request, env)) return json({ error: "too_often", wait }, 429);
+        entry.ngAt = Date.now();
+      }
+      entry.ng = next;
     }
+  }
+  // 2.1.65 (owner 06.12: «менять порядок капсул в профиле по зажатию, изменённый порядок видят все»): the profile's
+  // capsules in the order the user put them, e.g. ["rec","frame","tg","music","since","stickers"]; null takes it off.
+  if ("caps" in body) {
+    if (body.caps === null) delete entry.caps;
+    else if (!Array.isArray(body.caps) || body.caps.length > 10 || body.caps.some((c) => typeof c !== "string" || !/^[a-z0-9_-]{1,16}$/.test(c)))
+      return json({ error: "bad caps" }, 400);
+    else entry.caps = [...new Set(body.caps)];
+  }
+  // 2.1.67 (owner 07.12: «шрифт ника… только для саппортов, свой шрифт из файла нельзя»): one of the fonts at /fonts/<id>.ttf.
+  if ("font" in body) {
+    if (body.font === null || body.font === "") delete entry.font;
+    else if (!FONTS.includes(String(body.font))) return json({ error: "bad font" }, 400);
+    else if (!mayFont(await readDoc(env, KEY), uid, String(body.font))) return json({ error: "font_supporters_only" }, 403);
+    else entry.font = String(body.font);
   }
   if ("order" in body) {
     if (!Array.isArray(body.order) || body.order.length > 30 || body.order.some((b) => typeof b !== "string" || b.length > 40))
@@ -314,27 +363,53 @@ function mayNickGrad(doc, uid) {
   const held = doc[uid] || {};
   const badges = Array.isArray(held.badges) ? held.badges : [];
   const owner = String(doc._owner || "");
-  return badges.some((b) => b === "owner" || b === "nickgrad") ||
+  // 15.12 (owner: «саппорты тоже могут ставить кастомный градиент»): the supporter badge gives the right too
+  return badges.some((b) => b === "owner" || b === "nickgrad" || b === "supporter") ||
     (Array.isArray(held.perms) && held.perms.includes("nickgrad")) ||
     badges.some((b) => /^c\d+$/.test(b) && held.grants?.[b]?.by === owner) || (!!owner && uid === owner);
+}
+const FONTS = ["googlesans", "lilita", "minecraft", "sfexpanded", "lobster", "mono", "poster", "russo", "hand"];   // 2.1.72: +4; 22.12: +hand (Caveat)
+// 2.1.68: or the font given by a promo code (badges.json entry "fonts", promo.js "font:<id>" / "font:all")
+function mayFont(doc, uid, font) {
+  const b = Array.isArray(doc[uid]?.badges) ? doc[uid].badges : [];
+  return b.some((x) => x === "supporter" || x === "developer" || x === "owner") || (!!doc._owner && uid === String(doc._owner)) ||
+    (Array.isArray(doc[uid]?.fonts) && doc[uid].fonts.includes(font));
+}
+// 2.1.67: the upgraded gift a user wears for everyone (economy.mjs POST /gifts/wear); null takes it off. Written by the
+// server only (PUT /me never touches "wear"), in this queue, so it never races a PUT /me.
+export function setWear(env, uid, wear, onlyIid) {
+  return serialized(async () => {
+    const me = await readDoc(env, "me");
+    const e = me[uid];
+    if (onlyIid && (!e || !e.wear || e.wear.iid !== onlyIid)) return false;
+    if (!wear && (!e || !e.wear)) return false;
+    me[uid] = { ...(e || {}) };
+    if (wear) me[uid].wear = wear; else delete me[uid].wear;
+    await env.BADGES.put("me", JSON.stringify(me));
+    meOut.at = 0;
+    return true;
+  });
 }
 // 2.1.55 (owner 03.12: «градиент проверялся на достоверность»): me.json goes out without the "ng" of anyone who lost the
 // right since (a badge taken away), so it stops showing at once, not only at their next write. Rebuilt at most every 10 s.
 let meOut = { at: 0, text: "" };
 async function meForReaders(env) {
-  if (Date.now() - meOut.at < 10_000) return meOut.text;
+  if (meOut.source === env.BADGES && Date.now() - meOut.at < 10_000) return meOut.text;
   const raw = (await env.BADGES.get("me")) || "{}";
   let text = raw;
-  if (raw.includes('"ng"')) {
+  if (raw.includes('"ng"') || raw.includes('"font"')) {
     try {
       const me = JSON.parse(raw);
       const doc = await readDoc(env, KEY);
       let cut = false;
-      for (const [uid, e] of Object.entries(me)) if (e && e.ng && !mayNickGrad(doc, uid)) { me[uid] = { ...e }; delete me[uid].ng; cut = true; }
+      for (const [uid, e] of Object.entries(me)) {
+        if (e && e.ng && !mayNickGrad(doc, uid)) { me[uid] = { ...e }; delete me[uid].ng; cut = true; }
+        if (e && e.font && !mayFont(doc, uid, e.font)) { me[uid] = { ...me[uid] }; delete me[uid].font; cut = true; }
+      }
       if (cut) text = JSON.stringify(me);
     } catch { text = raw; }
   }
-  meOut = { at: Date.now(), text };
+  meOut = { at: Date.now(), source: env.BADGES, text };
   return text;
 }
 
@@ -360,7 +435,7 @@ async function rec(request, env, uid) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url);
     if (request.method === "OPTIONS") {
       return new Response(null, { headers: { ...JSON_HEADERS, "access-control-allow-methods": "GET, PUT, POST, DELETE", "access-control-allow-headers": "authorization, content-type, x-skytok-verify" } });
@@ -369,7 +444,10 @@ export default {
     if (img) return request.method === "GET" ? image(request, env, img[1]) : serialized(() => image(request, env, img[1]));
 
     if (pathname === "/verify.json" || pathname.startsWith("/verify/")) {
-      const r = await handleVerify(request, env, pathname, (req) => tokenOK(req, env));
+      const r = await handleVerify(request, env, pathname, {
+        isOwner: (req) => ownerTokenOK(req, env),
+        isLocalBot: (req) => ctx?.trustedLocalBot === true && tokenOK(req, env),
+      });
       if (r) return r;
     }
     // 2.1.49 (owner 03.12: «мелкие обновления приходят без обновления приложения»): a light config the mod reads at
@@ -380,18 +458,33 @@ export default {
         return new Response((await env.BADGES.get("config")) || '{"v":0,"flags":{},"strings":{}}', { headers: { ...JSON_HEADERS, "cache-control": "public, max-age=300" } });
       if (request.method !== "PUT") return new Response("method not allowed", { status: 405 });
       if (!tokenOK(request, env)) return json({ error: "bad token" }, 401);
+      if (!ownerTokenOK(request, env)) return json({ error: "owner_only" }, 403);
       const text = await request.text();
       if (text.length > CONFIG_MAX) return json({ error: "too large" }, 413);
       let c;
       try { c = JSON.parse(text); } catch { return json({ error: "bad json" }, 400); }
       const obj = (x) => x && typeof x === "object" && !Array.isArray(x);
-      if (!obj(c) || !Number.isInteger(c.v) || c.v < 0 || !obj(c.flags ?? {}) || !obj(c.strings ?? {})) return json({ error: "bad config" }, 400);
+      if (!obj(c) || !Number.isSafeInteger(c.v) || c.v < 0 || !obj(c.flags ?? {}) || !obj(c.strings ?? {})) return json({ error: "bad config" }, 400);
       const flagOK = (x) => typeof x === "boolean" || (typeof x === "number" && Number.isFinite(x)) || (typeof x === "string" && x.length <= 500);
       const strOK = (x) => typeof x === "string" ? x.length <= 2000 : obj(x) && Object.values(x).every((t) => typeof t === "string" && t.length <= 2000);
       if (!Object.values(c.flags ?? {}).every(flagOK) || !Object.values(c.strings ?? {}).every(strOK)) return json({ error: "bad config" }, 400);
       const out = JSON.stringify({ v: c.v, flags: c.flags ?? {}, strings: c.strings ?? {} });
-      await serialized(() => env.BADGES.put("config", out));
-      return json({ ok: true, v: c.v });
+      return serialized(async () => {
+        const raw = await env.BADGES.get("config");
+        if (raw !== null && raw !== undefined) {
+          let cur;
+          try { cur = JSON.parse(raw); } catch { return json({ error: "unavailable" }, 503); }
+          if (!Number.isSafeInteger(cur?.v)) return json({ error: "unavailable" }, 503);
+          if (c.v <= cur.v) {
+            if (c.v === cur.v && JSON.stringify(normalized(c.flags ?? {})) === JSON.stringify(normalized(cur.flags ?? {})) &&
+                JSON.stringify(normalized(c.strings ?? {})) === JSON.stringify(normalized(cur.strings ?? {})))
+              return json({ ok: true, v: cur.v });
+            return json({ error: "version_not_newer", v: cur.v }, 409);
+          }
+        }
+        await env.BADGES.put("config", out);
+        return json({ ok: true, v: c.v });
+      });
     }
     if (isPromoPath(pathname)) return handlePromo(request, env, pathname, (req) => tokenOK(req, env), serialized, (req) => ownerTokenOK(req, env));
     if (pathname === "/me.json" && request.method === "GET")
@@ -447,7 +540,19 @@ export default {
       if (text.length > MAX_BYTES) return json({ error: "too large" }, 413);
       let doc;
       try { doc = JSON.parse(text); } catch { doc = null; }
-      if (!doc || typeof doc !== "object" || Array.isArray(doc)) return json({ error: "not an object" }, 400);
+      if (!isRecord(doc) || !boundedDoc(doc)) return json({ error: "bad_document" }, 400);
+      for (const [uid, entry] of Object.entries(doc)) {
+        if (uid === "_owner") {
+          if (!/^\d{1,30}$/.test(String(entry ?? ""))) return json({ error: "bad_owner" }, 400);
+          continue;
+        }
+        if (!/^\d{1,30}$/.test(uid) || !isRecord(entry) ||
+            (entry.badges !== undefined && (!Array.isArray(entry.badges) || entry.badges.some((b) => typeof b !== "string"))) ||
+            (entry.grants !== undefined && !isRecord(entry.grants)) ||
+            (entry.custom !== undefined && !isRecord(entry.custom)) ||
+            (entry.perms !== undefined && (!Array.isArray(entry.perms) || entry.perms.some((p) => typeof p !== "string"))))
+          return json({ error: "bad_entry" }, 400);
+      }
       // 2.1.8: a writer that read the document first sends its hash (If-Match); if someone wrote in between, it gets
       // 412 and reads again instead of overwriting that change. The previous version is kept as a backup.
       return serialized(async () => {
@@ -455,8 +560,9 @@ export default {
         const want = (request.headers.get("if-match") || "").replace(/"/g, "").trim();
         if (want && want !== await sha256(cur)) return json({ error: "changed", etag: await sha256(cur) }, 412);
         if (!ownerTokenOK(request, env)) {
-          let before = {};
-          try { before = JSON.parse(cur); } catch { before = {}; }
+          let before;
+          try { before = JSON.parse(cur); } catch { return json({ error: "unavailable" }, 503); }
+          if (!isRecord(before) || !boundedDoc(before)) return json({ error: "unavailable" }, 503);
           const who = privilegedChange(before, doc);
           if (who) return json({ error: "owner_only", uid: who }, 403);
         }

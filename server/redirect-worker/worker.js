@@ -8,7 +8,7 @@ export default {
     const url = new URL(request.url);
     return new Response(null, {
       status: 308,
-      headers: { location: `https://skytok.site${url.pathname}${url.search}`, "cache-control": "public, max-age=3600" },
+      headers: { location: `https://skytok.site${url.pathname}${url.search}`, "cache-control": "private, no-store", "referrer-policy": "no-referrer" },
     });
   },
 };

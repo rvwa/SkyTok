@@ -4,7 +4,7 @@
 # are in the IPA's injected dylib.
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
-IPA="${1:-$HOME/Claudetok/build/out/Claudetok.ipa}"
+IPA="${1:-$HOME/SkyTok/build/out/Claudetok.ipa}"
 T="$(mktemp -d)"
 unzip -q "$IPA" 'Payload/*/Frameworks/SkyTok.dylib' -d "$T"
 D="$(find "$T" -name SkyTok.dylib | head -1)"

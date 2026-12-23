@@ -79,6 +79,7 @@ typedef NS_ENUM(NSInteger, CLDStreakServerSyncState) {
 @property (nonatomic, copy) NSString *displayName;
 @property (nonatomic, copy, nullable) NSString *animateURL;
 @property (nonatomic, copy, nullable) NSString *staticURL;
+@property (nonatomic, copy, nullable) NSArray<NSString *> *links;   // every address of its picture, the small one first
 @property (nonatomic, assign) NSInteger stickerType;
 @property (nonatomic, assign) CGFloat width;
 @property (nonatomic, assign) CGFloat height;

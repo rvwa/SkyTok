@@ -39,26 +39,56 @@ static void CLDAnnounce(void) {
     UIViewController *top = [CLDDownloader topViewController];
     if (!top) return;
     [CLDSettings.shared setObject:v forKey:kNotifiedKey];
-    [CLDSheet showActionsFrom:top title:[NSString stringWithFormat:CLDL(@"Вышла skytok %@"), v]
-                     subtitle:[NSString stringWithFormat:CLDL(@"У тебя %@. Обнови через SkyStore."), CLDVersionString()]
+    NSString *ln = [NSUserDefaults.standardUserDefaults stringForKey:@"skytok.latestUpdateName"];
+    NSString *shown = ln.length ? [NSString stringWithFormat:@"%@ · %@", v, ln] : v;   // 18.12: with the name the owner gave it
+    [CLDSheet showActionsFrom:top title:[NSString stringWithFormat:CLDL(@"Вышла skytok %@"), shown]
+                     subtitle:[NSString stringWithFormat:CLDL(@"У тебя %@. Обнови через SkyStore."), CLDUpdateLabel()]
                       actions:@[CLDL(@"Понятно")] symbols:@[@"arrow.down.circle"] destructive:-1 onPick:^(__unused NSInteger i) {}];
 }
 
-static void CLDUpdateCheck(void) {
+static void CLDUpdateCheckThen(void (^done)(BOOL, NSString *));
+static void CLDUpdateCheck(void) { CLDUpdateCheckThen(nil); }
+void CLDUpdateCheckNow(void (^done)(BOOL read, NSString *newer)) { CLDUpdateCheckThen(done); }
+static void CLDUpdateCheckThen(void (^done)(BOOL, NSString *)) {
     NSURLRequest *req = [NSURLRequest requestWithURL:[NSURL URLWithString:kFeed]
                                          cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         id json = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
         NSDictionary *first = [json isKindOfClass:NSArray.class] ? [(NSArray *)json firstObject] : nil;
         NSString *v = [first isKindOfClass:NSDictionary.class] ? CLDCleanVersion(first[@"tag_name"]) : nil;
-        if (!v.length) { CLDLog(@"update: feed not read (%@)", e); return; }
+        if (!v.length) {
+            CLDLog(@"update: feed not read (%@)", e);
+            if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(NO, nil); });
+            return;
+        }
         id mb = first[@"mod_build"];
         NSNumber *build = [mb respondsToSelector:@selector(integerValue)] && [mb integerValue] > 0 ? @([mb integerValue]) : nil;
+        // 18.12: the name the owner gave this very build on promote (mod_build matches), for CLDUpdateName()
+        NSString *myName = nil, *myVersion = nil;
+        for (NSDictionary *x in (NSArray *)json) {
+            if (![x isKindOfClass:NSDictionary.class]) continue;
+            id xb = x[@"mod_build"];
+            if (![xb respondsToSelector:@selector(integerValue)] || [xb integerValue] != CLD_BUILD) continue;
+            if ([x[@"update_name"] isKindOfClass:NSString.class]) myName = x[@"update_name"];
+            myVersion = CLDCleanVersion(x[@"tag_name"]);   // the version it was released under
+            break;
+        }
+        NSString *latestName = [first[@"update_name"] isKindOfClass:NSString.class] ? first[@"update_name"] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
+            NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+            if (myName.length) { [ud setObject:myName forKey:@"skytok.feedUpdateName"]; [ud setObject:@(CLD_BUILD) forKey:@"skytok.feedUpdateBuild"]; }
+            if (myVersion.length) {
+                BOOL known = [CLDReleaseVersion() isEqualToString:myVersion];
+                [ud setObject:myVersion forKey:@"skytok.feedVersion"];
+                [ud setObject:@(CLD_BUILD) forKey:@"skytok.feedVersionBuild"];
+                if (!known) [NSNotificationCenter.defaultCenter postNotificationName:@"CLDReleaseVersionKnown" object:nil];
+            }
+            if (latestName.length) [ud setObject:latestName forKey:@"skytok.latestUpdateName"]; else [ud removeObjectForKey:@"skytok.latestUpdateName"];
             if (![[CLDSettings.shared objectForKey:kLatestKey] isEqual:v]) [CLDSettings.shared setObject:v forKey:kLatestKey];
             [CLDSettings.shared setObject:build forKey:kLatestBuildKey];
             CLDLog(@"update: feed %@, this build %@%@", v, CLDVersionString(), CLDUpdateAvailable() ? @" → update available" : @"");
             CLDAnnounce();
+            if (done) done(YES, CLDUpdateAvailable());
         });
     }] resume];
 }

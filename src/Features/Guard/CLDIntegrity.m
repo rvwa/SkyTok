@@ -2,7 +2,7 @@
 //
 // Build-integrity lock. At launch the mod hashes its OWN __TEXT (code + literals) with the
 // shared hasher and verifies an ECDSA-P256 signature that the release pipeline wrote into the
-// app Info.plist (SkyTokBuildSignature over SkyTokBuildHash). The private key lives only on the
+// app Info.plist, or that of the .deb's SkyTok.bundle (SkyTokBuildSignature over SkyTokBuildHash). The private key lives only on the
 // owner's machine, so:
 //   • re-signing (ldid / zsign / SideStore) does NOT change __TEXT → the signature still checks;
 //   • editing the mod's code (to rebrand, strip a watermark, change behaviour) DOES change
@@ -21,6 +21,7 @@
 #import <dlfcn.h>
 #import <objc/runtime.h>
 #import "CLDMachHash.h"
+#import "CLDRes.h"
 #import "CLDLogger.h"
 
 BOOL CLDIntegrityOK(void);
@@ -66,7 +67,7 @@ static BOOL cld_verify(void) {
         return YES;
     }
 
-    id sigObj = [NSBundle.mainBundle objectForInfoDictionaryKey:@"SkyTokBuildSignature"];
+    id sigObj = [CLDResBundle() objectForInfoDictionaryKey:@"SkyTokBuildSignature"];
     if (![sigObj isKindOfClass:NSString.class] || [(NSString *)sigObj length] == 0) {
         CLDLog(@"integrity: build has no signature — BLOCK");
         return NO;                                  // not a genuine signed build

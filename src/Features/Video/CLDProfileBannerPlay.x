@@ -58,6 +58,7 @@ __attribute__((unused)) static void CLDBannerPlay(id comp) {
 @property (nonatomic, strong) AVPlayerLooper *looper;
 @property (nonatomic, copy) NSString *url;
 @property (nonatomic, copy) NSString *aid;   // 2.1.40: the post this player is for
+@property (nonatomic) BOOL waiting;          // left the screen before its first frame
 @end
 @implementation CLDBannerPlayerView
 + (Class)layerClass { return AVPlayerLayer.class; }
@@ -85,15 +86,19 @@ static NSString *CLDBannerUA(void) {
     [self.player play];
     // Shown once the first frame is there — never a black box over the still.
     __weak typeof(self) ws = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((local ? 0.05 : 0.35) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws revealWhenReady:0]; });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((local ? 0.03 : 0.08) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws revealWhenReady:0]; });
 }
 - (void)revealWhenReady:(int)n {
     AVPlayerLayer *pl = (AVPlayerLayer *)self.layer;
     if (pl.isReadyForDisplay) {
-        [UIView animateWithDuration:0.2 animations:^{ self.alpha = 1; }];
+        [UIView animateWithDuration:0.35 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{ self.alpha = 1; } completion:nil];
         static int ok; if (ok++ < 3) CLDLog(@"profile banner: preview playing");
         return;
     }
+    // 2.1.186 (server logs: «preview failed (timeout)» of profiles that were simply closed): off the screen the film stands
+    // still and shows nothing; it is waited for again once it is back
+    if (!self.player) return;
+    if (!self.window) { self.waiting = YES; return; }
     AVPlayerItem *it = self.player.currentItem;
     if (it.status == AVPlayerItemStatusFailed || n > 100) {
         static int bad; if (bad++ < 4) CLDLog(@"profile banner: preview failed (%@)", it.error.localizedDescription ?: @"timeout");
@@ -105,7 +110,9 @@ static NSString *CLDBannerUA(void) {
 - (void)resume { if (self.window && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [self.player play]; }
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (self.window) [self resume]; else [self.player pause];
+    if (!self.window) { [self.player pause]; return; }
+    [self resume];
+    if (self.waiting) { self.waiting = NO; [self revealWhenReady:0]; }
 }
 - (void)stop {
     [self.player pause];
@@ -232,6 +239,12 @@ static id CLDBannerPostFor(NSString *aid, id comp) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!gBannerPosts) gBannerPosts = [NSMutableDictionary dictionary];
             gBannerPosts[aid] = a;
+            // 2.1.186: a whole post is heavy; the last sixteen profiles are kept, an older one is asked for again
+            static NSMutableArray<NSString *> *order;
+            if (!order) order = [NSMutableArray array];
+            [order removeObject:aid];
+            [order addObject:aid];
+            while (order.count > 16) { [gBannerPosts removeObjectForKey:order[0]]; [gBannerAsked removeObject:order[0]]; [order removeObjectAtIndex:0]; }
             id c = wc;
             if (c) CLDBannerInline(c);
         });
@@ -328,28 +341,63 @@ static void CLDBannerInline(id comp) {
         objc_setAssociatedObject(bg, kBannerCompKey, [CLDBannerCompBox boxWith:comp], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if ([u hasPrefix:@"/"] || !aid.length) { mine.aid = aid; [mine playURL:u]; }
         else if (![mine.aid isEqualToString:aid] || !mine.player) {
-            // first visit: the file is fetched whole (a banner is a few seconds), then played from the cache; if it cannot
-            // be fetched, it is streamed as before
+            // 22.12 (owner: «когда только заходишь на профиль, переход к баннеру красивый не сразу появляется»): on the first
+            // visit the banner waited for its whole file before it played, so the still stayed and the fade into the video
+            // came seconds later. Now it streams at once and the file is kept for the next visits (played from the cache).
             mine.aid = aid;
-            __weak CLDBannerPlayerView *wm = mine;
-            NSString *stream = u, *want = aid;
-            CLDBannerFetch(aid, u, ^(NSString *path) {
-                CLDBannerPlayerView *m = wm;
-                if (m && [m.aid isEqualToString:want]) [m playURL:path ?: stream];
-            });
+            [mine playURL:u];
+            CLDBannerFetch(aid, u, ^(__unused NSString *path) {});
         }
         static int n; if (n++ < 3) CLDLog(@"profile banner: inline muted player");
     } @catch (__unused NSException *e) {}
 }
 
 %group Banner
+// 2.1.129 (supporters' chat 10.12, video: «не показывает баннер, чтобы появился — нужно перезапускать приложение»): the
+// banner's component is built before the profile's data comes and hides itself for a reason then; when the data comes and
+// the component itself says «show», TikTok did not take the reason back, so the banner showed only on the next launch.
+// The reasons are lifted through TikTok's own setHidden:forReason:animation: (the reason's type read from the method).
+static void CLDBannerUnhide(id comp) {
+    SEL show = @selector(shouldComponentShow), hide = NSSelectorFromString(@"setHidden:forReason:animation:");
+    if (![comp respondsToSelector:show] || ![comp respondsToSelector:hide]) return;
+    BOOL want = NO;
+    NSSet *why = nil;
+    @try {
+        want = ((BOOL (*)(id, SEL))objc_msgSend)(comp, show);
+        id r = [comp valueForKey:@"currentHideStateChangeReasons"];
+        if ([r isKindOfClass:NSSet.class]) why = [(NSSet *)r copy];
+    } @catch (__unused NSException *e) { return; }
+    static int told;
+    if (told < 10 && (want || why.count)) { told++; CLDLog(@"banner: component show %d, hidden for %@", want, why.count ? why : @"nothing"); }
+    if (!want || !why.count) return;
+    Method m = class_getInstanceMethod(object_getClass(comp), hide);
+    char t[16] = {0};
+    if (m) method_getArgumentType(m, 3, t, sizeof t);
+    NSUInteger lifted = 0;
+    for (id r in why) {
+        @try {
+            if (t[0] == '@') { ((void (*)(id, SEL, BOOL, id, BOOL))objc_msgSend)(comp, hide, NO, r, NO); lifted++; }
+            else if (t[0] && strchr("qQiIlLsScC", t[0]) && [r respondsToSelector:@selector(longLongValue)]) {
+                ((void (*)(id, SEL, BOOL, long long, BOOL))objc_msgSend)(comp, hide, NO, [r longLongValue], NO); lifted++;
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    if (lifted) CLDLog(@"banner: %lu hide reasons lifted — shown without a restart", (unsigned long)lifted);
+}
+
 %hook TTKProfileBackGroundComponent
+- (void)componentDataDidUpdate:(id)data {
+    %orig;
+    __weak id ws = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ id me = ws; if (me) @try { CLDBannerUnhide(me); } @catch (__unused NSException *e) {} });
+}
 // 2.1.5 (owner: «не делай, чтобы они сразу нажимались при заходе; сделай, чтобы у видео-баннеров при заходе на
 // профиль вместо фото-превью было видео-превью»): TikTok's own banner player is no longer started (that played the
 // banner as if it had been tapped). The still is simply covered by our muted looping preview; a tap still opens
 // TikTok's banner screen as usual.
 - (void)updateUI {
     %orig;
+    @try { CLDBannerUnhide(self); } @catch (__unused NSException *e) {}   // 2.1.129
     // 2.1.7 (owner: «сразу анимированные прям в профиле, но это не всегда работает»): the banner view is often not in
     // the window yet at the first try, and nothing asked again. Now: a few tries while the profile settles, and again
     // whenever the banner view itself joins a window or lays out with a new size (hooks below).

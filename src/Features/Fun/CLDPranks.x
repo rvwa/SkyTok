@@ -26,10 +26,12 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import "CLDSettings.h"
+#import "CLDRes.h"
 #import "CLDLogger.h"
 #import "CLDFiles.h"
 #import "CLDLoc.h"
 #import "CLDPickerHost.h"
+#import "../Debug/CLDRun.h"
 
 UIImage *CLDKonataBuiltinImage(void);
 NSData *CLDKonataBuiltinSound(void);
@@ -157,7 +159,7 @@ static void CLDLagAsk(void) {
     [a addAction:[UIAlertAction actionWithTitle:CLDL(@"Закрыть") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *x) {
         [CLDSettings.shared setBool:NO forKey:@"fun.lags"];   // saved before TikTok goes, so it does not come back on
         CLDLagStop();
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ exit(0); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDRunEnds(CLDRunEndRelaunch); exit(0); });   // asked for: not a crash
     }]];
     [a addAction:[UIAlertAction actionWithTitle:CLDL(@"Подождать") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *x) {
         gLagAlert = nil;
@@ -347,15 +349,69 @@ static BOOL CLDPrankMenuOpen(void) {
 static UIWindow *gAlarmWindow;
 static CFAbsoluteTime gNextAlarm;
 
+// 21.12 (owner, Saved 334937: «аварийка не переведена на другие языки»): the card is the owner's picture with Russian
+// words. In English, Ukrainian and Belarusian the words are painted over in place — each block is covered with its own
+// ground colour (taken from the picture: 1840×1348) and the translation is drawn into it in the same colour and weight,
+// shrunk to fit. The phone photo on the left stays as it is. In Russian the picture is shown untouched.
+static void CLDAlarmWords(CGRect r, NSString *text, UIColor *ground, UIColor *ink, CGFloat size, NSInteger lines) {
+    if (ground) { [ground setFill]; UIRectFill(r); }
+    NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
+    ps.alignment = NSTextAlignmentCenter;
+    ps.lineBreakMode = NSLineBreakByWordWrapping;
+    CGFloat sz = size;
+    NSDictionary *at = nil;
+    CGRect fit = CGRectZero;
+    for (; sz > 10; sz -= 2) {   // the biggest size that keeps the words inside the block in at most `lines` lines
+        UIFont *f = [UIFont systemFontOfSize:sz weight:UIFontWeightHeavy];
+        at = @{ NSFontAttributeName: f, NSForegroundColorAttributeName: ink, NSParagraphStyleAttributeName: ps };
+        fit = [text boundingRectWithSize:CGSizeMake(r.size.width, CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin attributes:at context:nil];
+        BOOL oneWord = YES;
+        for (NSString *w in [text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet])
+            if ([w sizeWithAttributes:at].width > r.size.width) { oneWord = NO; break; }
+        if (oneWord && fit.size.height <= r.size.height && fit.size.height <= f.lineHeight * lines + 1) break;
+    }
+    CGRect into = CGRectMake(r.origin.x, r.origin.y + (r.size.height - fit.size.height) / 2, r.size.width, fit.size.height);
+    [text drawWithRect:into options:NSStringDrawingUsesLineFragmentOrigin attributes:at context:nil];
+}
+static UIImage *CLDAlarmLocalized(UIImage *img, BOOL dark) {
+    NSString *head = CLDL(@"ЭКСТРЕННОЕ ОБНОВЛЕНИЕ");
+    if ([head isEqualToString:@"ЭКСТРЕННОЕ ОБНОВЛЕНИЕ"] || img.size.width < 100) return img;   // Russian: the picture itself
+    static NSCache *made;
+    if (!made) made = [NSCache new];
+    NSString *key = [NSString stringWithFormat:@"%@|%d", head, dark];
+    UIImage *had = [made objectForKey:key];
+    if (had) return had;
+    CGFloat k = img.size.width / 1840.0;
+    CGRect (^R)(CGFloat, CGFloat, CGFloat, CGFloat) = ^CGRect(CGFloat x0, CGFloat y0, CGFloat x1, CGFloat y1) { return CGRectMake(x0 * k, y0 * k, (x1 - x0) * k, (y1 - y0) * k); };
+    UIColor *red = [UIColor colorWithRed:217 / 255.0 green:15 / 255.0 blue:15 / 255.0 alpha:1];
+    UIColor *paper = dark ? [UIColor colorWithWhite:10 / 255.0 alpha:1] : UIColor.whiteColor;
+    UIColor *ink = dark ? UIColor.whiteColor : UIColor.blackColor;
+    UIColor *pill = dark ? [UIColor colorWithRed:1 green:212 / 255.0 blue:3 / 255.0 alpha:1] : [UIColor colorWithWhite:10 / 255.0 alpha:1];
+    UIColor *pillInk = dark ? [UIColor colorWithWhite:10 / 255.0 alpha:1] : UIColor.whiteColor;
+    UIColor *urgent = dark ? [UIColor colorWithRed:240 / 255.0 green:70 / 255.0 blue:60 / 255.0 alpha:1] : red;
+    UIGraphicsImageRendererFormat *fm = [UIGraphicsImageRendererFormat preferredFormat];
+    fm.scale = img.scale;
+    UIImage *out = [[[UIGraphicsImageRenderer alloc] initWithSize:img.size format:fm] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
+        [img drawAtPoint:CGPointZero];
+        CLDAlarmWords(R(505, 90, 1338, 172), head, red, UIColor.whiteColor, 66 * k, 1);
+        CLDAlarmWords(R(760, 380, 1760, 512), CLDL(@"СРОЧНО!"), paper, urgent, 150 * k, 1);
+        CLDAlarmWords(R(700, 540, 1775, 730), CLDL(@"СКАЧАЙТЕ АВАРИЙНУЮ ХУЦНЮ"), paper, ink, 84 * k, 2);
+        CLDAlarmWords(R(858, 884, 1604, 962), CLDL(@"НА САЙТЕ POSHELNAHUI"), pill, pillInk, 56 * k, 1);
+        CLDAlarmWords(R(742, 1018, 1720, 1082), CLDL(@"И МАКС КАНАЛЕ @NEBESNYPIDOREBANY"), pill, pillInk, 44 * k, 1);
+        CLDAlarmWords(R(912, 1160, 1425, 1242), CLDL(@"СКАЧАТЬ СЕЙЧАС"), red, UIColor.whiteColor, 54 * k, 1);
+    }];
+    if (out) [made setObject:out forKey:key];
+    return out ?: img;
+}
 static UIImage *CLDAlarmImage(BOOL dark) {
     NSString *name = dark ? @"cld_alarm_dark" : @"cld_alarm_light";
-    NSString *path = [NSBundle.mainBundle pathForResource:name ofType:@"jpg"];
+    NSString *path = [CLDResBundle() pathForResource:name ofType:@"jpg"];
     UIImage *img = path ? [UIImage imageWithContentsOfFile:path] : nil;
     if (!img) {   // the mod package keeps the mod's files next to the dylib on some installs
         NSString *alt = [[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Frameworks"] stringByAppendingPathComponent:[name stringByAppendingString:@".jpg"]];
         img = [UIImage imageWithContentsOfFile:alt];
     }
-    return img;
+    return img ? CLDAlarmLocalized(img, dark) : nil;
 }
 
 @interface CLDAlarmTarget : NSObject

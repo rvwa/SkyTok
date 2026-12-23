@@ -16,6 +16,7 @@
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 #import "CLDLoc.h"
+#import "CLDSheet.h"
 
 static const void *kWantKey = &kWantKey;     // on a label: the text it must show
 static const void *kOrigKey = &kOrigKey;     // on TikTok's label: @{text, hidden} before us
@@ -63,8 +64,15 @@ static NSString *CLDUnit(long n, int unit) {
 }
 
 // Full units since 0.42 (owner: with a flag instead of the country name there is room).
+// 2.1.93 (owner: «функцию времени видео (дата и регион) возьми её фулл с эталона, и её переключатели»): as the reference —
+// a post younger than a week says how long ago, an older one its date, «12.03.2025».
 static NSString *CLDAge(double created) {
     double d = MAX(0, NSDate.date.timeIntervalSince1970 - created);
+    if (d >= 7 * 86400) {
+        static NSDateFormatter *f;
+        if (!f) { f = [NSDateFormatter new]; f.dateFormat = @"dd.MM.yyyy"; f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]; }
+        return [f stringFromDate:[NSDate dateWithTimeIntervalSince1970:created]];
+    }
     if (d < 60) return CLDUnit(0, -1);
     if (d < 3600) return CLDUnit((long)(d / 60), 0);
     if (d < 86400) return CLDUnit((long)(d / 3600), 1);
@@ -114,7 +122,107 @@ static NSString *CLDMetaText(id aweme) {
         NSString *joke = [jc isKindOfClass:NSString.class] ? CLDRegionJokeLabel(jc, real) : nil;
         if (joke) flag = joke;
     } @catch (__unused NSException *e) {}
-    return flag ? [NSString stringWithFormat:@"%@ %@", age, flag] : age;
+    return flag ? [NSString stringWithFormat:@"%@ %@", flag, age] : age;   // 2.1.93: the flag first, as the reference
+}
+
+#pragma mark - the date's card (2.1.93)
+
+// The reference opens the whole publication time by a tap on the date: the date in words, the time to the second with its
+// zone, how long ago in the two largest units, the country; a tap on a row copies it.
+static const void *kInfoKey = &kInfoKey;   // on a label: @{t: created, r: region ISO}
+static const void *kTapKey = &kTapKey;     // on a label: our tap, and whether it took touches before
+static const void *kPostKey = &kPostKey;   // 18.12: on a label: the post itself, weakly (a pointer array of one)
+NSString *CLDVSAid(id aweme);
+BOOL CLDVStatsOpen(UIViewController *host, id aweme, NSString *ago);
+static NSString *CLDAgoLong(double created) {
+    long s = (long)MAX(0, NSDate.date.timeIntervalSince1970 - created);
+    long parts[5] = { s / (365 * 86400), (s % (365 * 86400)) / (30 * 86400), (s % (30 * 86400)) / 86400, (s % 86400) / 3600, (s % 3600) / 60 };
+    int units[5] = { 5, 4, 2, 1, 0 };
+    NSMutableArray *out = [NSMutableArray array];
+    for (int i = 0; i < 5 && out.count < 2; i++) {
+        if (parts[i] > 0) [out addObject:CLDUnit(parts[i], units[i])];
+        else if (out.count) break;   // only neighbouring units: «2 месяца 3 дня», never «2 месяца 5 минут»
+    }
+    if (!out.count) return CLDUnit(0, -1);
+    NSDictionary *ago = @{ @"ru": @"назад", @"uk": @"тому", @"be": @"таму", @"en": @"ago" };
+    return [NSString stringWithFormat:@"%@ %@", [out componentsJoinedByString:@" "], ago[CLDLang()] ?: @"ago"];
+}
+static UIViewController *CLDTopVC(UIView *v) {
+    UIViewController *vc = v.window.rootViewController;
+    while (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) vc = vc.presentedViewController;
+    return vc;
+}
+@interface CLDMetaTap : NSObject
++ (instancetype)shared;
+- (void)tap:(UITapGestureRecognizer *)g;
+@end
+@implementation CLDMetaTap
++ (instancetype)shared { static CLDMetaTap *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [CLDMetaTap new]; }); return t; }
+- (void)tap:(UITapGestureRecognizer *)g {
+    @try {
+        NSDictionary *info = objc_getAssociatedObject(g.view, kInfoKey);
+        double t = [info[@"t"] doubleValue];
+        UIViewController *host = CLDTopVC(g.view);
+        // 18.12 (owner, kit 8/9, photos 23–24): the date opens the post's statistics — this very post: the one the label
+        // was laid out for, still alive and with the same ID (a reused cell never opens its neighbour). Without it, the card.
+        NSPointerArray *box = objc_getAssociatedObject(g.view, kPostKey);
+        id post = box.count ? (__bridge id)[box pointerAtIndex:0] : nil;
+        NSString *aid = info[@"a"];
+        if (post && aid.length && [CLDVSAid(post) isEqualToString:aid] && CLDVStatsOpen(host, post, t > 0 ? CLDAgoLong(t) : nil)) return;
+        if (t <= 0 || !host) return;
+        NSString *lang = CLDLang();
+        NSLocale *loc = [NSLocale localeWithLocaleIdentifier:[lang isEqualToString:@"en"] ? @"en_US" : lang];
+        NSDate *when = [NSDate dateWithTimeIntervalSince1970:t];
+        NSDateFormatter *day = [NSDateFormatter new];
+        day.locale = loc;
+        [day setLocalizedDateFormatFromTemplate:@"EEEEdMMMMyyyy"];
+        NSDateFormatter *clock = [NSDateFormatter new];
+        clock.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        clock.dateFormat = @"HH:mm:ss";
+        NSString *zone = [NSTimeZone.localTimeZone localizedName:NSTimeZoneNameStyleShortStandard locale:loc] ?: NSTimeZone.localTimeZone.abbreviation ?: @"";
+        NSString *dayText = [day stringFromDate:when], *timeText = [NSString stringWithFormat:@"%@ · %@", [clock stringFromDate:when], zone];
+        NSString *iso = info[@"r"];
+        NSString *country = iso.length == 2 ? [loc localizedStringForCountryCode:iso.uppercaseString] : nil;
+        NSString *flag = CLDFlag(iso);
+        NSString *place = country.length ? (flag ? [NSString stringWithFormat:@"%@ %@", flag, country] : country) : nil;
+        NSString *unix = [NSString stringWithFormat:@"Unix · %.0f", t];
+        NSMutableArray *rows = [NSMutableArray arrayWithObjects:timeText, nil], *syms = [NSMutableArray arrayWithObjects:@"clock", nil];
+        if (place) { [rows addObject:place]; [syms addObject:@"globe"]; }
+        [rows addObject:unix]; [syms addObject:@"number"];
+        [rows addObject:CLDL(@"Скопировать всё")]; [syms addObject:@"doc.on.doc"];
+        NSString *all = [@[dayText, timeText, place ?: @"", unix] componentsJoinedByString:@"\n"];
+        NSArray *copy = [rows copy];
+        [CLDSheet showActionsFrom:host title:dayText subtitle:CLDAgoLong(t) actions:copy symbols:syms destructive:-1 onPick:^(NSInteger i) {
+            NSString *s = i == (NSInteger)copy.count - 1 ? all : copy[(NSUInteger)i];
+            if ([s hasPrefix:@"Unix · "]) s = [s substringFromIndex:7];
+            UIPasteboard.generalPasteboard.string = s;
+            [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+        }];
+    } @catch (__unused NSException *e) {}
+}
+@end
+static void CLDMetaTapOn(UILabel *l, id aweme) {
+    id created = CLDKV(aweme, @"createTime");
+    NSString *iso = CLDRegionRealAwemeRegion(aweme);
+    objc_setAssociatedObject(l, kInfoKey, @{ @"t": @([created doubleValue]), @"r": [iso isKindOfClass:NSString.class] ? iso : @"",
+                                             @"a": CLDVSAid(aweme) ?: @"" }, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSPointerArray *box = [NSPointerArray weakObjectsPointerArray];
+    [box addPointer:(__bridge void *)aweme];
+    objc_setAssociatedObject(l, kPostKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (objc_getAssociatedObject(l, kTapKey)) return;
+    UITapGestureRecognizer *g = [[UITapGestureRecognizer alloc] initWithTarget:CLDMetaTap.shared action:@selector(tap:)];
+    [l addGestureRecognizer:g];
+    objc_setAssociatedObject(l, kTapKey, @[g, @(l.userInteractionEnabled)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    l.userInteractionEnabled = YES;
+}
+static void CLDMetaTapOff(UILabel *l) {
+    NSArray *was = objc_getAssociatedObject(l, kTapKey);
+    if (!was) return;
+    [l removeGestureRecognizer:was[0]];
+    l.userInteractionEnabled = [was[1] boolValue];
+    objc_setAssociatedObject(l, kTapKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(l, kInfoKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(l, kPostKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void CLDEnforce(UILabel *l) {
@@ -125,7 +233,9 @@ static void CLDEnforce(UILabel *l) {
     if (l.alpha < 0.99) l.alpha = 1;
 }
 
+static void CLDMetaTapOff(UILabel *l);
 static void CLDRelease(UILabel *l) {
+    CLDMetaTapOff(l);
     if (!objc_getAssociatedObject(l, kWantKey)) return;
     objc_setAssociatedObject(l, kWantKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     NSDictionary *orig = objc_getAssociatedObject(l, kOrigKey);
@@ -216,6 +326,7 @@ static void CLDApplyMeta(id element) {
     if (!gLabels) gLabels = [NSHashTable weakObjectsHashTable];
     [gLabels addObject:target];
     CLDEnforce(target);
+    CLDMetaTapOn(target, aweme);
     static int logged;
     if (logged++ < 4) CLDLog(@"video meta: «%@» (%@)", text, target == tikTok ? @"TikTok's label" : @"our label");
 }
@@ -304,6 +415,7 @@ NSString *CLDLabelAskedText(UILabel *l) {
 BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;   // 2.1.1 version gate: a revoked version installs nothing
+    %init;
     [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(__unused NSNotification *n) {
         if (CLDMetaOn()) return;   // turned on: the next update of each video fills it in

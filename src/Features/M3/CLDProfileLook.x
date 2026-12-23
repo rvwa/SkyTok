@@ -19,14 +19,24 @@
 #import "CLDSettings.h"
 #import "CLDTheme.h"
 #import "CLDLogger.h"
+#import "CLDFontHook.h"
+UIColor *CLDRoleColor(NSString *role, BOOL dark);   // CLDAccentTint.x
+// 21.12 («Небо 02», 3.5 Д): «Акцент профиля» (ui.colors role profile) leads the profile's accent while set
+static UIColor *CLDProfileAccentNow(void) {
+    BOOL dark = UIScreen.mainScreen.traitCollection.userInterfaceStyle != UIUserInterfaceStyleLight;
+    return CLDRoleColor(@"profile", dark) ?: CLDTheme.shared.accentBright;
+}
 
 BOOL CLDModDisabled(void);
 
 static BOOL CLDLookOn(void) { return [CLDSettings.shared boolForKey:@"feature.m3Profile"]; }
-static NSInteger CLDAvatarSide(void) {
-    NSInteger s = [CLDSettings.shared integerForKey:@"profile.avatarSide"];
-    return s >= 0 && s <= 2 ? s : 0;
-}
+// 22.12 (owner's photo, Saved 335914: «тут для текста и капсул сделай отступ от края небольшой»): the reference's card keeps
+// 16 pt inside its sides for the bio and the chip row (ProfileMd3.card: 12 margin, 16 padding); TikTok put them 16 pt from
+// the screen, 4 pt inside our card (12 pt from the screen). This much more on each side, in TikTok's own layout.
+CGFloat CLDProfileSideExtra(void) { return CLDLookOn() ? 12 : 0; }
+// 20.12 (owner, Saved 332786: «убери переключение, с какой стороны аватарка будет»): the reference's header only — the
+// avatar on the left, beside the name; profile.avatarSide is no longer read.
+static NSInteger CLDAvatarSide(void) { return 1; }
 
 static UIView *CLDCompView(id comp) {
     SEL g = NSSelectorFromString(@"getView");
@@ -50,26 +60,131 @@ id CLDProfileHeaderComponent(UIView *header) {
     return p.comp;
 }
 
+// 2.1.104 (owner: «аватарка с другой стороны не действует, первые пол секунды только, а потом как обычно»): TikTok places
+// the two views with constraints, and the view holding them lays them out again on its own passes, which the mod did not
+// see. That view now puts the avatar back after each of its own layout passes.
+static void CLDApplySide(id comp);
+static const void *kSideHostKey = &kSideHostKey;
+@interface CLDSideHost : UIView @end
+@implementation CLDSideHost
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CLDHeaderParts *p = objc_getAssociatedObject(self, kSideHostKey);
+    if (p.comp) CLDApplySide(p.comp);
+}
+@end
+static void CLDWatchSideHost(UIView *host, id comp) {
+    if (!host || !comp) return;
+    CLDHeaderParts *p = objc_getAssociatedObject(host, kSideHostKey);
+    if (!p) { p = [CLDHeaderParts new]; objc_setAssociatedObject(host, kSideHostKey, p, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    p.comp = comp;
+    Class c = object_getClass(host);
+    if (c == UIView.class) { object_setClass(host, CLDSideHost.class); return; }
+    if ([c isSubclassOfClass:CLDSideHost.class]) return;
+    NSString *n = NSStringFromClass(c);
+    if ([n hasPrefix:@"UI"] || [n hasPrefix:@"_UI"] || [n hasPrefix:@"NSKVO"]) return;   // UIKit's own classes are left alone
+    static NSMutableSet<NSString *> *done;
+    if (!done) done = [NSMutableSet set];
+    if ([done containsObject:n]) return;
+    [done addObject:n];
+    SEL sel = @selector(layoutSubviews);
+    Method m = class_getInstanceMethod(c, sel);
+    if (!m) return;
+    IMP orig = method_getImplementation(m);
+    IMP mine = imp_implementationWithBlock(^(UIView *v) {
+        ((void (*)(id, SEL))orig)(v, sel);
+        CLDHeaderParts *hp = objc_getAssociatedObject(v, kSideHostKey);
+        if (hp.comp) CLDApplySide(hp.comp);
+    });
+    if (!class_addMethod(c, sel, mine, method_getTypeEncoding(m))) method_setImplementation(m, mine);
+    CLDLog(@"profile look: avatar side kept on %@", n);
+}
+
+// 2.1.121 (owner 10.12: «не работает штука, которая меняет положение аватарки по умолчанию на другую сторону»): the two views
+// were given new frames, and TikTok's constraints put them back on the next layout of a view the mod does not watch (a
+// UIKit stack or container is never swizzled). They are moved by a translation now, which layout leaves alone: TikTok
+// keeps placing them where it wants, the mod only adds the shift from there.
 static void CLDApplySide(id comp) {
     UIView *side = CLDSafeKV(comp, @"sideView"), *main = CLDSafeKV(comp, @"mainView");
-    if (![side isKindOfClass:UIView.class] || ![main isKindOfClass:UIView.class]) return;
-    if (!side.superview || side.superview != main.superview || side.hidden) return;
+    static int toldNone, toldOff, toldDone;
+    // 19.12, 2.1.164 (owner: «всё также не работает, что в новом виде профиля с другой стороны аватарка»; his 2.1.162 log:
+    // no side / main view, and the header's parts): on the iPhone TikTok 48 puts the avatar (TTKProfileAvatarContainerView,
+    // on the right) and the name with the counters (TTKProfileUserInfoView, on the left) side by side in one view of the
+    // info component. Those two are the side and the main view there.
+    if (![side isKindOfClass:UIView.class] || ![main isKindOfClass:UIView.class]) {
+        UIView *hv = CLDCompView(comp), *a = nil, *u = nil;
+        NSMutableArray<UIView *> *q = hv ? [NSMutableArray arrayWithObject:hv] : [NSMutableArray array];
+        for (int n = 0; q.count && n < 200 && !(a && u); n++) {
+            UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+            NSString *cn = NSStringFromClass(v.class);
+            if (!a && [cn isEqualToString:@"TTKProfileAvatarContainerView"]) { a = v; continue; }
+            if (!u && [cn isEqualToString:@"TTKProfileUserInfoView"]) { u = v; continue; }
+            [q addObjectsFromArray:v.subviews];
+        }
+        if (a && u && a.superview == u.superview) { side = a; main = u; }
+    }
+    if (![side isKindOfClass:UIView.class] || ![main isKindOfClass:UIView.class]) {
+        if (toldNone++ < 2) CLDLog(@"profile look: avatar side — no side / main view");
+        // 18.12: TikTok 48 makes side / main only for the iPad header; on the iPhone one the mod needs to know its parts
+        static BOOL dumped;
+        UIView *hv = CLDCompView(comp);
+        if (!dumped && hv.window && CLDLookOn() && CLDAvatarSide() != 0) {
+            dumped = YES;
+            NSMutableString *d = [NSMutableString string];
+            for (NSString *k in @[@"avatarComponent", @"infoComponent", @"bioComponent", @"ctaComponent"]) {
+                UIView *cv = CLDCompView(CLDSafeKV(comp, k));
+                CGRect r = cv ? [cv convertRect:cv.bounds toView:hv] : CGRectZero;
+                [d appendFormat:@" %@ %@ %@;", k, cv ? NSStringFromClass(cv.class) : @"-", NSStringFromCGRect(r)];
+            }
+            CLDLog(@"profile look: header parts%@", d);
+            NSMutableArray *q = [NSMutableArray arrayWithObject:@[hv, @0]];
+            int lines = 0;
+            while (q.count && lines < 60) {
+                NSArray *it = q.firstObject; [q removeObjectAtIndex:0];
+                UIView *v = it[0]; int depth = [it[1] intValue];
+                CGRect r = [v convertRect:v.bounds toView:hv];
+                if (v != hv) { CLDLog(@"profile look: header %d %@ %@%@", depth, NSStringFromClass(v.class), NSStringFromCGRect(r), v.hidden ? @" hidden" : @""); lines++; }
+                if (depth < 4) for (UIView *c in v.subviews) if (c.bounds.size.height >= 8) [q addObject:@[c, @(depth + 1)]];
+            }
+        }
+        return;
+    }
+    // 2.1.130 (owner, Saved 320567: «всё также не работает, что аватарка с другой стороны»): the two views had to be
+    // siblings, and the log said nothing after its first two lines (one counter for every case). They are compared in
+    // the header's coordinates now, whoever holds them, and each one's own host keeps the shift on its layout passes.
+    if (!side.window || !main.window || side.hidden || main.hidden || [side isDescendantOfView:main] || [main isDescendantOfView:side]) {
+        if (toldOff++ < 3) CLDLog(@"profile look: avatar side — not both on screen (side %@ in %@, main %@ in %@)", NSStringFromClass(side.class),
+                                  NSStringFromClass(side.superview.class), NSStringFromClass(main.class), NSStringFromClass(main.superview.class));
+        return;
+    }
     NSInteger want = CLDLookOn() ? CLDAvatarSide() : 0;
-    if (want == 0) return;   // as TikTok laid it out (a mirrored header is laid out again by TikTok on its next update)
-    CGRect s = side.frame, m = main.frame;
-    if (s.size.width < 20 || m.size.width < 40) return;
-    BOOL sideLeft = CGRectGetMinX(s) < CGRectGetMinX(m);
-    if ((want == 1) == sideLeft) return;   // already there
-    CGFloat L = MIN(CGRectGetMinX(s), CGRectGetMinX(m)), R = MAX(CGRectGetMaxX(s), CGRectGetMaxX(m));
-    CGFloat gap = sideLeft ? CGRectGetMinX(m) - CGRectGetMaxX(s) : CGRectGetMinX(s) - CGRectGetMaxX(m);
-    gap = MAX(0, gap);
-    if (want == 1) { s.origin.x = L; m.origin.x = L + s.size.width + gap; }
-    else           { m.origin.x = L; s.origin.x = R - s.size.width; }
-    if (CGRectGetMaxX(m) > R + 0.5) m.origin.x = R - m.size.width;
-    side.frame = s;
-    main.frame = m;
-    static int logged;
-    if (logged++ < 2) CLDLog(@"profile look: avatar moved to the %@", want == 1 ? @"left" : @"right");
+    if (want != 0) { CLDWatchSideHost(side.superview, comp); if (main.superview != side.superview) CLDWatchSideHost(main.superview, comp); }
+    UIView *ref = CLDCompView(comp) ?: side.window;
+    // where TikTok has them, without the mod's shift, in the header's coordinates.
+    // 19.12, 2.1.168 (owner's photo 331985 «пропало всё вообще»: no avatar, name or counters; his 2.1.167 log: «side x 290 →
+    // shift -274», then «x 564 → -656», «x 946 → -1420»): a view's centre never includes its transform, and the shift was
+    // taken off it once more at every pass — each pass doubled it and the two views ran off the screen. The centre is
+    // TikTok's own place as it is.
+    CGRect s0 = CGRectMake(side.center.x - side.bounds.size.width / 2, side.center.y - side.bounds.size.height / 2, side.bounds.size.width, side.bounds.size.height);
+    CGRect m0 = CGRectMake(main.center.x - main.bounds.size.width / 2, main.center.y - main.bounds.size.height / 2, main.bounds.size.width, main.bounds.size.height);
+    CGRect s = [side.superview convertRect:s0 toView:ref], m = [main.superview convertRect:m0 toView:ref];
+    CGFloat sdx = 0, mdx = 0;
+    if (want != 0 && s.size.width >= 20 && m.size.width >= 40) {
+        BOOL sideLeft = CGRectGetMidX(s) < CGRectGetMidX(m);
+        if ((want == 1) != sideLeft) {
+            CGFloat L = MIN(CGRectGetMinX(s), CGRectGetMinX(m)), R = MAX(CGRectGetMaxX(s), CGRectGetMaxX(m));
+            CGFloat gap = MAX(0, sideLeft ? CGRectGetMinX(m) - CGRectGetMaxX(s) : CGRectGetMinX(s) - CGRectGetMaxX(m));
+            CGFloat sx, mx;
+            if (want == 1) { sx = L; mx = L + s.size.width + gap; }
+            else           { mx = L; sx = R - s.size.width; }
+            if (mx + m.size.width > R + 0.5) mx = R - m.size.width;
+            sdx = sx - s.origin.x; mdx = mx - m.origin.x;
+        }
+    }
+    if (fabs(side.transform.tx - sdx) > 0.5 || side.transform.ty != 0 || side.transform.a != 1) side.transform = CGAffineTransformMakeTranslation(sdx, 0);
+    if (fabs(main.transform.tx - mdx) > 0.5 || main.transform.ty != 0 || main.transform.a != 1) main.transform = CGAffineTransformMakeTranslation(mdx, 0);
+    if (toldDone++ < 3) CLDLog(@"profile look: avatar side %ld — side %@ x %.0f w %.0f, main %@ x %.0f w %.0f → shift %.0f / %.0f", (long)want,
+                               NSStringFromClass(side.class), s.origin.x, s.size.width, NSStringFromClass(main.class), m.origin.x, m.size.width, sdx, mdx);
 }
 
 #pragma mark - bio plate and capsule buttons
@@ -99,6 +214,32 @@ static UIView *CLDFillView(UIView *b) {
     return nil;
 }
 
+// 18.12: a button's words and pictures in one colour (nil gives each its own back)
+static const void *kInkKey = &kInkKey;
+static void CLDInkButton(UIView *b, UIColor *ink) {
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:b.subviews];
+    for (int n = 0; q.count && n < 40; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        [q addObjectsFromArray:v.subviews];
+        BOOL lab = [v isKindOfClass:UILabel.class], img = [v isKindOfClass:UIImageView.class];
+        if (!lab && !img) continue;
+        id was = objc_getAssociatedObject(v, kInkKey);
+        if (!ink) {
+            if (!was) continue;
+            if (lab) ((UILabel *)v).textColor = was == NSNull.null ? nil : was; else v.tintColor = was == NSNull.null ? nil : was;
+            objc_setAssociatedObject(v, kInkKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            continue;
+        }
+        if (!was) objc_setAssociatedObject(v, kInkKey, (lab ? ((UILabel *)v).textColor : v.tintColor) ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (lab) { if (![((UILabel *)v).textColor isEqual:ink]) ((UILabel *)v).textColor = ink; }
+        else {
+            UIImageView *iv = (UIImageView *)v;
+            if (iv.bounds.size.width > 28 || iv.bounds.size.height > 28) continue;   // an icon, never a picture
+            if (iv.image && iv.image.renderingMode != UIImageRenderingModeAlwaysTemplate) iv.image = [iv.image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            if (![iv.tintColor isEqual:ink]) iv.tintColor = ink;
+        }
+    }
+}
 static void CLDStyleButtons(UIView *container) {
     if (!container.window) return;
     NSMutableArray<UIView *> *buttons = [NSMutableArray array];
@@ -116,13 +257,14 @@ static void CLDStyleButtons(UIView *container) {
         return xa < xb ? NSOrderedAscending : xa > xb ? NSOrderedDescending : NSOrderedSame;
     }];
     BOOL on = CLDLookOn();
-    UIColor *acc = CLDTheme.shared.accentBright;
+    UIColor *acc = CLDProfileAccentNow();
     BOOL first = YES;
     for (UIView *b in buttons) {
         UIView *fill = CLDFillView(b) ?: b;
         NSDictionary *saved = objc_getAssociatedObject(b, kBtnBgKey);
         if (!on) {
             if (saved) {
+                CLDInkButton(b, nil);
                 fill.backgroundColor = saved[@"c"] == NSNull.null ? nil : saved[@"c"];
                 b.layer.cornerRadius = [saved[@"r"] doubleValue];
                 objc_setAssociatedObject(b, kBtnBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -131,7 +273,8 @@ static void CLDStyleButtons(UIView *container) {
         }
         CGFloat h = b.bounds.size.height;
         UIColor *cur = fill.backgroundColor;
-        UIColor *mine = first ? [acc colorWithAlphaComponent:0.34] : [acc colorWithAlphaComponent:0.16];
+        // 18.12 (photo 01): the first button filled with the accent, its words and icon in white; the second a light tone
+        UIColor *mine = first ? acc : [acc colorWithAlphaComponent:0.16];
         if (!saved) {
             // Only TikTok's grey buttons are recoloured; a coloured one («Подписаться» in red) keeps its colour.
             BOOL neutral = CLDNeutral(cur, NULL) || !cur;
@@ -143,6 +286,7 @@ static void CLDStyleButtons(UIView *container) {
             objc_setAssociatedObject(b, kBtnBgKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if ([saved[@"n"] boolValue] && ![cur isEqual:mine]) fill.backgroundColor = mine;
+        if ([saved[@"n"] boolValue]) CLDInkButton(b, first ? UIColor.whiteColor : nil);
         b.layer.cornerCurve = kCACornerCurveContinuous;
         b.layer.cornerRadius = h / 2;
         if (fill != b) { fill.layer.cornerCurve = kCACornerCurveContinuous; fill.layer.cornerRadius = h / 2; }
@@ -154,6 +298,9 @@ static void CLDStyleButtons(UIView *container) {
 // covered the counters). One card holds the bio and TikTok's chip row under it: from the bio's first line (after the
 // «Изменить» · «Поделиться» row on your own profile) to the chips' foot, 12 pt from the screen's edges, 14 pt of padding,
 // 24 pt corners, and never above the header's top block.
+static const CGFloat kCardSide = 12, kCardUnder = 10, kCardTop = 14, kCardGap = 6, kCardFoot = 14;   // the reference ProfileMd3.card
+BOOL CLDCellBlank(UIView *cell);   // CLDRecPlaque.x (23.12): a cell of TikTok's row with nothing in it
+const void *CLDFootUpKey(void);   // CLDRecPlaque.x (2.1.121): how far TikTok's chip row goes up, over the date and music room
 static void CLDBioPlate(id comp, UIView *header) {
     UIView *plate = objc_getAssociatedObject(header, kBioPlateKey);
     UIView *bio = CLDCompView(CLDSafeKV(comp, @"bioComponent"));
@@ -161,45 +308,86 @@ static void CLDBioPlate(id comp, UIView *header) {
     // 2.1.48 (owner's photo 3: «поднять вверх чуток панель с описанием»): measured where TikTok put it, then raised so the
     // card starts 8 pt under the buttons (at most 12 pt higher than TikTok's place)
     static const void *kLiftKey = &kLiftKey;
+    // 19.12 (owner: «дёргается вкладка в профиле, где описание, и при заходе туда»): the lift was taken off at every pass and
+    // put back only when this pass could measure the bio; a pass while the bio was still loading (no lines yet) left it 12 pt
+    // lower, the next one raised it again. A pass that cannot measure now keeps the lift it had.
+    CGAffineTransform keptBio = [bio isKindOfClass:UIView.class] ? bio.transform : CGAffineTransformIdentity;
+    CGAffineTransform keptAdv = [adv isKindOfClass:UIView.class] ? adv.transform : CGAffineTransformIdentity;
     for (UIView *part in @[bio ?: (UIView *)NSNull.null, adv ?: (UIView *)NSNull.null])
         if ([part isKindOfClass:UIView.class] && objc_getAssociatedObject(part, kLiftKey)) part.transform = CGAffineTransformIdentity;
+    void (^keepLift)(void) = ^{
+        if ([bio isKindOfClass:UIView.class] && objc_getAssociatedObject(bio, kLiftKey)) bio.transform = keptBio;
+        if ([adv isKindOfClass:UIView.class] && objc_getAssociatedObject(adv, kLiftKey)) adv.transform = keptAdv;
+    };
+    if (CLDLookOn() && !header.window) { keepLift(); return; }
     if (!CLDLookOn() || !header.window) {
         plate.hidden = YES;
         if ([adv isKindOfClass:UIView.class] && [adv.layer.mask.name isEqualToString:@"cld.chipsMask"]) adv.layer.mask = nil;
         return;
     }
+    // 2.1.121: your own profile's chip row is a block under the bio one: it comes up over the room the bio keeps at its foot
+    // for the date line and the music (they go under it — CLDRecPlaque.x)
+    CGFloat footUp = [adv isKindOfClass:UIView.class] ? [objc_getAssociatedObject(adv, CLDFootUpKey()) doubleValue] : 0;
     // What the bio really shows: its visible content, not our buttons, not empty room.
-    CGRect u = CGRectNull;
+    CGRect u = CGRectNull, words = CGRectNull, chips = CGRectNull;   // the two together, the bio's own part, the chip row
+    UIView *joined = nil;
     for (UIView *part in @[bio ?: (UIView *)NSNull.null, adv ?: (UIView *)NSNull.null]) {
         if (![part isKindOfClass:UIView.class] || part.hidden || part.alpha < 0.05 || ![part isDescendantOfView:header]) continue;
         NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:part.subviews];
         for (int n = 0; q.count && n < 300; n++) {
             UIView *v = q.firstObject; [q removeObjectAtIndex:0];
             if (v.hidden || v.alpha < 0.05 || [NSStringFromClass(v.class) isEqualToString:@"CLDOwnButton"]) continue;
+            if (part == adv && CLDCellBlank(v)) continue;
+            if ([NSStringFromClass(v.class) isEqualToString:@"CLDJoinedLine"]) { joined = v; continue; }   // 2.1.107: not in the card
+            if ([v.accessibilityIdentifier isEqualToString:@"cld.musicRow"]) continue;   // 2.1.110: the music row is under it
             BOOL leaf = [v isKindOfClass:UILabel.class] || [v isKindOfClass:UICollectionViewCell.class] || [v isKindOfClass:UIControl.class]
                      || [NSStringFromClass(v.class) hasPrefix:@"TTT"];
-            if (leaf && v.bounds.size.width > 4 && v.bounds.size.height > 4) { u = CGRectUnion(u, [v convertRect:v.bounds toView:header]); continue; }
+            if (leaf && v.bounds.size.width > 4 && v.bounds.size.height > 4) {
+                CGRect r = [v convertRect:v.bounds toView:header];
+                if (part == adv) r.origin.y -= footUp;   // where it is about to be
+                u = CGRectUnion(u, r);
+                if (part == adv) chips = CGRectUnion(chips, r); else words = CGRectUnion(words, r);
+                continue;
+            }
             [q addObjectsFromArray:v.subviews];
         }
     }
-    if (CGRectIsNull(u) || u.size.height < 12) { plate.hidden = YES; return; }
+    if (CGRectIsNull(u) || u.size.height < 12) { keepLift(); plate.hidden = YES; return; }
     UIView *cta = CLDCompView(CLDSafeKV(comp, @"ctaComponent"));
     UIView *box = CLDSafeKV(CLDSafeKV(comp, @"ctaComponent"), @"containerView");
     if ([box isKindOfClass:UIView.class]) cta = box;
     if (cta && !cta.hidden && [cta isDescendantOfView:header]) {
         CGRect cr = [cta convertRect:cta.bounds toView:header];
-        CGFloat lift = MIN(12, (CGRectGetMinY(u) - 14) - (CGRectGetMaxY(cr) + 8));
-        if (cr.size.height > 10 && CGRectGetMaxY(cr) < CGRectGetMinY(u) && lift > 0.5) {
+        // 23.12 (owner: «отступы в новом виде профиля у описания и капсул как в эталоне должны быть»): the reference's card by
+        // its own numbers (ProfileMd3.card) — 10 under the buttons, 14 above the first line, the chip row 6 under the last
+        // one, 14 under the row (12 and 16 at the sides: CLDProfileSideExtra). TikTok's places are kept, each part is only
+        // moved from there: the bio by one shift, the chip row by its own (they went by one, so the gap between them stayed
+        // TikTok's).
+        if (cr.size.height > 10 && CGRectGetMaxY(cr) < CGRectGetMinY(u)) {
+            CGFloat first = CGRectGetMaxY(cr) + kCardUnder + kCardTop;
+            CGRect lead = CGRectIsNull(words) ? chips : words;
+            CGFloat lift = MAX(-14, MIN(28, CGRectGetMinY(lead) - first)), rowLift = lift;
+            if (!CGRectIsNull(words) && !CGRectIsNull(chips) && CGRectGetMinY(chips) > CGRectGetMinY(words) + 4)
+                rowLift = MAX(lift - 12, MIN(lift + 24, CGRectGetMinY(chips) - (CGRectGetMaxY(words) - lift + kCardGap)));
             for (UIView *part in @[bio ?: (UIView *)NSNull.null, adv ?: (UIView *)NSNull.null]) {
                 if (![part isKindOfClass:UIView.class] || ![part isDescendantOfView:header]) continue;
-                part.transform = CGAffineTransformMakeTranslation(0, -lift);
+                part.transform = CGAffineTransformMakeTranslation(0, part == adv ? -rowLift - footUp : -lift);
                 objc_setAssociatedObject(part, kLiftKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
-            u.origin.y -= lift;
+            u = CGRectNull;
+            if (!CGRectIsNull(words)) u = CGRectUnion(u, CGRectOffset(words, 0, -lift));
+            if (!CGRectIsNull(chips)) u = CGRectUnion(u, CGRectOffset(chips, 0, -rowLift));
         }
+    } else {
+        keepLift();   // the buttons are not laid out yet: the bio stays where the last pass put it
+        if ([bio isKindOfClass:UIView.class] && objc_getAssociatedObject(bio, kLiftKey)) u.origin.y += keptBio.ty;   // the card goes with it
+    }
+    if (footUp > 0 && [adv isKindOfClass:UIView.class] && [adv isDescendantOfView:header] && CGAffineTransformIsIdentity(adv.transform)) {
+        adv.transform = CGAffineTransformMakeTranslation(0, -footUp);
+        objc_setAssociatedObject(adv, kLiftKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     CGFloat W = header.bounds.size.width;
-    CGRect f = CGRectMake(12, CGRectGetMinY(u) - 14, W - 24, u.size.height + 28);
+    CGRect f = CGRectMake(kCardSide, CGRectGetMinY(u) - kCardTop, W - kCardSide * 2, u.size.height + kCardTop + kCardFoot);
     // never over the block above it (name, counters, avatar — the header's first child)
     UIView *top = header.subviews.firstObject;
     for (UIView *s in header.subviews) if (!s.hidden && s != plate && s.bounds.size.height > 40) { top = s; break; }
@@ -210,6 +398,7 @@ static void CLDBioPlate(id comp, UIView *header) {
     // 2.1.14 (owner's photo: the card ran over the row of profile tabs): it ends inside the header, above TikTok's tabs.
     CGFloat lowest = header.bounds.size.height - 4;
     if (CGRectGetMaxY(f) > lowest && lowest - f.origin.y > 24) f.size.height = lowest - f.origin.y;
+    (void)joined;   // the line is placed by CLDRecPlaque.x, under this card
     if (!plate) {
         plate = [UIView new];
         plate.userInteractionEnabled = NO;
@@ -226,11 +415,14 @@ static void CLDBioPlate(id comp, UIView *header) {
     plate.frame = f;
     plate.layer.cornerRadius = 24;
     // A Material 3 surface: a little lighter than the page (darker in the light theme), a breath of the accent.
-    UIColor *acc = CLDTheme.shared.accentBright;
+    UIColor *acc = CLDProfileAccentNow();
     CGFloat r = 0, g = 0, b = 0, a = 1;
     [acc getRed:&r green:&g blue:&b alpha:&a];
-    plate.backgroundColor = dark ? [UIColor colorWithRed:0.12 + r * 0.06 green:0.12 + g * 0.06 blue:0.14 + b * 0.06 alpha:0.9]
-                                 : [UIColor colorWithRed:0.93 + r * 0.03 green:0.93 + g * 0.03 blue:0.95 + b * 0.03 alpha:1];
+    // 2.1.117 (owner 09.12: «сделай цвет плашки описания в профиле более под акцент, а не белым»): a tonal container of the
+    // accent (Material 3: the surface mixed with the primary colour) — 18 % of it over the dark page, 16 % over the light
+    // one (was 6 % and 3 %: the light card was all but white)
+    CGFloat k = dark ? 0.18 : 0.16, base = dark ? 0.11 : 0.97;
+    plate.backgroundColor = [UIColor colorWithRed:base + (r - base) * k green:base + (g - base) * k blue:base + (b - base) * k alpha:dark ? 0.92 : 1];
     plate.hidden = NO;
     // 2.1.62 (owner's photo: a black box behind «+ Добавить колледж»): a container of TikTok's in the card painted with the
     // page's own colour (opaque black / white) showed as a box on the card. Such page-coloured containers inside the card
@@ -244,14 +436,25 @@ static void CLDBioPlate(id comp, UIView *header) {
             UIView *v = q.firstObject; [q removeObjectAtIndex:0];
             if (v.hidden || [NSStringFromClass(v.class) hasPrefix:@"CLD"]) continue;
             [q addObjectsFromArray:v.subviews];
-            UIColor *bg = v.backgroundColor;
-            CGFloat w = 0, al = 0;
-            if (!v.subviews.count || !bg || ![bg getWhite:&w alpha:&al] || al < 0.95) continue;
-            if (!((dark && w < 0.06) || (!dark && w > 0.97))) continue;
+            UIColor *bg = v.backgroundColor ?: (v.layer.backgroundColor ? [UIColor colorWithCGColor:v.layer.backgroundColor] : nil);
+            CGFloat w = 0, al = 0, cr = 0, cg = 0, cb = 0;
+            if (!bg) continue;
+            // 2.1.130 (owner's photo 320538: a dark band behind «↓ Приложение» in the card): TikTok's page colour is an RGB
+            // one (#161823-like), which getWhite: did not read, and the band is a single view; RGB colours are read too, by
+            // luminance, and a wide leaf band (most of the card's width, a line high) counts as well.
+            if ([bg getWhite:&w alpha:&al]) {}
+            else if ([bg getRed:&cr green:&cg blue:&cb alpha:&al]) w = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+            else continue;
+            if (al < 0.95) continue;
+            if (!((dark && w < 0.13) || (!dark && w > 0.95))) continue;
             CGRect r = [v convertRect:v.bounds toView:header];
             if (!CGRectContainsRect(CGRectInset(f, -2, -2), r)) continue;
+            if (!v.subviews.count && !(r.size.width > f.size.width * 0.7 && r.size.height < 60)) continue;
             v.backgroundColor = UIColor.clearColor;
+            v.layer.backgroundColor = nil;
             objc_setAssociatedObject(v, kClearedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            static int told;
+            if (told++ < 6) CLDLog(@"profile look: dark plate cleared in the card — %@ %.0fx%.0f", NSStringFromClass(v.class), r.size.width, r.size.height);
         }
     }
     // 2.1.58 (owner's photo 2: «капсулы с тг, рекомендовано и т. д. при листании не должны выходить за капсулу»): the row of
@@ -412,12 +615,101 @@ static void CLDGridGuardSoon(UIViewController *vc) {
 %end
 %end
 
+// 2.1.136 (owner, Saved 320567: «всё также не работает, что аватарка с другой стороны»; his log: «avatar side — no side /
+// main view» while «ab force: … profileLeftAlign → on»): TikTok 48 decides the header once per profile page, in its page
+// context (-cacheLeftAlignExp keeps isProfileLeftAlign / …Opt), from a reader the forced experiments do not reach; the
+// header then stays centred and has no side and main view to swap. The context now answers «left-aligned» while the new
+// look has a side chosen — TikTok builds its own header with the avatar beside the name, and the side code above moves it.
+// TikTok's bio block pins each of its parts leftRightPadding in from both sides (-addComponentView:…, Masonry) and wraps
+// the bio's text at the screen less 32 (-p_getContentMaxWidth, which its height and «ещё» fold come from); the chip row
+// takes its sides from its list's section inset. All three move in by the same amount, so the text wraps inside the card
+// and the row ends where the text does.
+%group BioSides
+%hook TTKProfileBIOComponent
+- (double)leftRightPadding { return %orig + CLDProfileSideExtra(); }
+%end
+%hook TTKProfileBIOSignatureComponent
+- (double)p_getContentMaxWidth {
+    double w = %orig;
+    CGFloat e = CLDProfileSideExtra();
+    return w > 2 * e + 80 ? w - 2 * e : w;
+}
+%end
+%hook TTKProfileAdvancedComponent
+- (UIEdgeInsets)collectionView:(UICollectionView *)cv layout:(UICollectionViewLayout *)layout insetForSectionAtIndex:(NSInteger)section {
+    UIEdgeInsets in = %orig;
+    CGFloat e = CLDProfileSideExtra();
+    in.left += e; in.right += e;
+    return in;
+}
+%end
+%end
+
+// 23.12 (owner's photo, Saved 336680: the tops of the bio's first line cut off): TikTok holds the bio's lines at 17 pt (21 in
+// its other layout) whatever the font; the app-wide font at the owner's size needs more, and what stood over the line fell
+// outside the label. The line gets the font's own height. The same attributes measure the text, so the header grows with it.
+%group BioLines
+%hook TTKProfileBIOSignatureComponent
+- (id)p_getFontAttributes {
+    NSDictionary *d = %orig;
+    if (![d isKindOfClass:NSDictionary.class]) return d;
+    NSParagraphStyle *p = d[NSParagraphStyleAttributeName];
+    UIFont *f = d[NSFontAttributeName];
+    if (![p isKindOfClass:NSParagraphStyle.class] || ![f isKindOfClass:UIFont.class] || p.maximumLineHeight <= 0) return d;
+    CGFloat need = ceil(CLDFontAdjusted(f).lineHeight);
+    if (need <= p.maximumLineHeight + 0.5) return d;
+    NSMutableParagraphStyle *mine = [p mutableCopy];
+    mine.maximumLineHeight = need;
+    mine.minimumLineHeight = MAX(p.minimumLineHeight, need - 0.0001);
+    NSMutableDictionary *m = [d mutableCopy];
+    m[NSParagraphStyleAttributeName] = mine;
+    return m;
+}
+%end
+%end
+
+%group LeftAlign
+%hook TTKProfilePageContext
+- (BOOL)isProfileLeftAlign {
+    if (CLDLookOn() && CLDAvatarSide() != 0) { static int n; if (n++ < 2) CLDLog(@"profile look: page context left-aligned (was %d)", %orig); return YES; }
+    return %orig;
+}
+- (BOOL)isProfileLeftAlignOpt {
+    if (CLDLookOn() && CLDAvatarSide() != 0) return YES;
+    return %orig;
+}
+%end
+%end
+
 %ctor {
     if (CLDModDisabled()) return;
+    {
+        Class pc = NSClassFromString(@"TTKProfilePageContext");
+        BOOL ok = pc != Nil;
+        for (NSString *sel in @[@"isProfileLeftAlign", @"isProfileLeftAlignOpt"]) {
+            Method m = pc ? class_getInstanceMethod(pc, NSSelectorFromString(sel)) : NULL;
+            const char *t = m ? method_getTypeEncoding(m) : NULL;
+            if (!t || (t[0] != 'B' && t[0] != 'c')) ok = NO;
+        }
+        if (ok) %init(LeftAlign);
+        else CLDLog(@"profile look: no page context to left-align in this TikTok");
+    }
     if (NSClassFromString(@"TTKProfileHeaderViewComponent") && NSClassFromString(@"TTKProfileHeaderView") && NSClassFromString(@"TTKProfileCTAComponent")) {
         BOOL ok = class_getInstanceMethod(NSClassFromString(@"TTKProfileHeaderViewComponent"), @selector(updateUI))
                && class_getInstanceMethod(NSClassFromString(@"TTKProfileCTAComponent"), NSSelectorFromString(@"p_relayoutItems"));
         if (ok) %init(Look);
     }
     if (NSClassFromString(@"TTKProfileHomeViewController") && NSClassFromString(@"TTKProfileOtherViewController")) %init(Grid);
+    {
+        // each method as this TikTok has it: a double, a double, four doubles
+        Method lr = class_getInstanceMethod(NSClassFromString(@"TTKProfileBIOComponent"), NSSelectorFromString(@"leftRightPadding"));
+        Method mw = class_getInstanceMethod(NSClassFromString(@"TTKProfileBIOSignatureComponent"), NSSelectorFromString(@"p_getContentMaxWidth"));
+        Method si = class_getInstanceMethod(NSClassFromString(@"TTKProfileAdvancedComponent"), @selector(collectionView:layout:insetForSectionAtIndex:));
+        const char *a = lr ? method_getTypeEncoding(lr) : NULL, *b = mw ? method_getTypeEncoding(mw) : NULL, *c = si ? method_getTypeEncoding(si) : NULL;
+        Method fa = class_getInstanceMethod(NSClassFromString(@"TTKProfileBIOSignatureComponent"), NSSelectorFromString(@"p_getFontAttributes"));
+        const char *ft = fa ? method_getTypeEncoding(fa) : NULL;
+        if (ft && ft[0] == '@') %init(BioLines);
+        if (a && b && c && a[0] == 'd' && b[0] == 'd' && strncmp(c, "{UIEdgeInsets=dddd}", 19) == 0) %init(BioSides);
+        else CLDLog(@"profile look: bio side padding not found in this TikTok (%s / %s / %s)", a ?: "-", b ?: "-", c ?: "-");
+    }
 }

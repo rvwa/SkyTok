@@ -3,8 +3,8 @@
 # Writes trimmed interface signatures for the Stage-A target classes into docs/.
 set -euo pipefail
 H="$HOME/work/index/MusicallyCore.objc.h"
-OUT=$HOME/Claudetok/docs
-EX=$HOME/Claudetok/tools/analysis/extract-class.sh
+OUT=$HOME/SkyTok/docs
+EX=$HOME/SkyTok/tools/analysis/extract-class.sh
 
 # settings machinery (full)
 bash "$EX" AWESettingBaseViewController AWESettingBaseViewModel AWESettingsBaseViewModel AWESettingSectionModel > "$OUT/_sig-settings.txt" 2>/dev/null || true

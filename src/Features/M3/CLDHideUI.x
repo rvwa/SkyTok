@@ -2,7 +2,7 @@
 // «Скрытие интерфейса» (0.93, owner: «скрыть tako, скрывать разделы в верхнем таббаре, не ломая интерфейс;
 // в настройках — минималистичное превью с анимацией, как будет выглядеть»).
 //
-//  hide.tako        TikTok's Tako (AI assistant) button on the feed: kept hidden while on.
+//  hide.tako        TikTok's Tako (AI assistant): TikTok's own «show Tako?» questions are answered no while on.
 //  hide.topTabs     titles (lowercased) of the top feed tabs to hide, plus "live" / "search" for the corner icons.
 //  hide.topTabs.known  every title TikTok has shown (for the list in the menu).
 //
@@ -23,11 +23,37 @@ static NSString * const kKnownTabs = @"hide.topTabs.known";
 
 static BOOL CLDHideTakoOn(void) { return [CLDSettings.shared boolForKey:kHideTako]; }
 
+// 19.12, 2.1.168 (owner, Saved 332048: «я в ленте вверху убирал «подписки, магазин», и при смене языка они появляются»):
+// a hidden tab was remembered by its title in the language of the day, and a tab TikTok gives no key matched by that
+// title only. The same tab's titles in the languages of the mod and TikTok's English one now count as one tab.
+NSString *CLDTopTabCanon(NSString *title) {
+    NSString *t = [title.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    if (!t.length) return @"";
+    static NSDictionary<NSString *, NSArray<NSString *> *> *same;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        same = @{
+            @"following": @[@"подписки", @"following", @"підписки", @"падпіскі", @"abonnements", @"siguiendo"],
+            @"shop": @[@"магазин", @"shop", @"крамниця", @"крама", @"tienda", @"boutique"],
+            @"friends": @[@"друзья", @"friends", @"друзі", @"сябры", @"amigos", @"amis"],
+            @"explore": @[@"интересное", @"explore", @"огляд", @"агляд", @"обзор", @"explorar"],
+            @"community": @[@"сообщество", @"community", @"спільнота", @"супольнасць", @"комьюнити"],
+            @"nearby": @[@"рядом", @"nearby", @"поруч", @"побач", @"поблизости"],
+            @"stem": @[@"stem", @"наука"],
+            @"live": @[@"live", @"эфиры", @"прямые эфиры", @"наживо", @"трансляции"],
+        };
+    });
+    for (NSString *k in same) for (NSString *w in same[k]) if ([t isEqualToString:w]) return k;
+    return t;
+}
 static NSSet<NSString *> *CLDHiddenTabs(void) {
     id a = [CLDSettings.shared objectForKey:kHideTabs];
-    return [a isKindOfClass:NSArray.class] ? [NSSet setWithArray:a] : [NSSet set];
+    NSMutableSet *out = [NSMutableSet set];
+    for (id t in [a isKindOfClass:NSArray.class] ? a : @[]) if ([t isKindOfClass:NSString.class]) [out addObject:CLDTopTabCanon(t)];
+    return out;
 }
 
+NSString *CLDTopTabCanon(NSString *title);
 static BOOL CLDIsHomeTab(NSString *t) {
     t = t.lowercaseString;
     return [t hasPrefix:@"рекоменд"] || [t isEqualToString:@"for you"] || [t hasPrefix:@"для вас"] || [t hasPrefix:@"рэкамендацыі"] || [t hasPrefix:@"рекомендац"];
@@ -56,7 +82,14 @@ static void CLDRememberTab(NSString *title) {
 NSArray<NSString *> *CLDTopTabsKnown(void) {
     NSArray *known = [CLDSettings.shared objectForKey:kKnownTabs];
     NSMutableArray *out = [NSMutableArray array];
-    for (NSString *t in [known isKindOfClass:NSArray.class] ? known : @[]) [out addObject:t];
+    // one line per tab: the title it was last seen with (the current language)
+    NSMutableDictionary<NSString *, NSNumber *> *at = [NSMutableDictionary dictionary];
+    for (NSString *t in [known isKindOfClass:NSArray.class] ? known : @[]) {
+        NSNumber *i = at[CLDTopTabCanon(t)];
+        if (i) { out[i.unsignedIntegerValue] = t; continue; }
+        at[CLDTopTabCanon(t)] = @(out.count);
+        [out addObject:t];
+    }
     if (![out containsObject:@"live"]) [out insertObject:@"live" atIndex:0];
     if (![out containsObject:@"search"]) [out addObject:@"search"];
     return out;
@@ -113,8 +146,8 @@ static NSSet<NSString *> *CLDHiddenKeys(void) {
     NSDictionary *map = [CLDSettings.shared objectForKey:kTabKeys];
     if (![map isKindOfClass:NSDictionary.class]) return nil;
     NSMutableSet *keys = [NSMutableSet set];
-    for (NSString *t in titles) {
-        if (CLDIsHomeTab(t)) continue;
+    for (NSString *t in map) {   // every title the tab has had, in any language
+        if (CLDIsHomeTab(t) || ![titles containsObject:CLDTopTabCanon(t)]) continue;
         id k = map[t];
         if ([k isKindOfClass:NSString.class] && [k length]) [keys addObject:k];
     }
@@ -154,7 +187,7 @@ static NSString *CLDItemName(UIView *item) {
 static BOOL CLDItemIsHidden(UIView *item, NSSet *hidden) {
     if (!hidden.count) return NO;
     NSString *t = CLDItemName(item).lowercaseString;
-    return t.length && !CLDIsHomeTab(t) && [hidden containsObject:t];
+    return t.length && !CLDIsHomeTab(t) && [hidden containsObject:CLDTopTabCanon(t)];
 }
 
 // 0.98: title → key comes straight from every item (TikTokFeedTabItemControl.tabKey); 0.97 matched item i with
@@ -260,24 +293,55 @@ static const void *kCollapsedKey = &kCollapsedKey;
 %end
 
 // 2.1.48 (owner: «если в верхнем таббаре убрал вкладки, то вкладки, которые остались, должны быть посередине»): with tabs
-// hidden, the row of the ones left (and TikTok's indicator with them: the whole holder of the items moves) is centred in
-// the bar. Measured each layout without the shift, so it never adds up; nothing hidden: no shift.
+// hidden, the row of the ones left (and TikTok's indicator with them: the whole holder of the items moves) is centred.
+// Measured each layout without the shift, so it never adds up; nothing hidden: no shift.
+// 23.12 (support chat: «почему отступ такой», only «Рекомендации» left and it stood at the right): the middle was the middle
+// of TikTok's bar, not of the screen, and a bar as narrow as its only tab was left where TikTok puts it, beside the search.
+// Now it is the screen's middle; a narrow bar is moved whole, so its touches go with it.
 static const void *kCenterShiftKey = &kCenterShiftKey;
+static CGFloat CLDShiftOf(UIView *v) { return objc_getAssociatedObject(v, kCenterShiftKey) ? v.transform.tx : 0; }
+static void CLDShift(UIView *v, CGFloat dx) {
+    BOOL ours = objc_getAssociatedObject(v, kCenterShiftKey) != nil;
+    if (!ours && (dx == 0 || !CGAffineTransformIsIdentity(v.transform))) return;   // TikTok's own transform: left alone
+    if (ours && fabs(v.transform.tx - dx) < 0.5 && dx != 0) return;
+    v.transform = dx != 0 ? CGAffineTransformMakeTranslation(dx, 0) : CGAffineTransformIdentity;
+    objc_setAssociatedObject(v, kCenterShiftKey, dx != 0 ? @(dx) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 static void CLDCenterTabs(UIView *bar, NSArray<UIView *> *items, BOOL anyHidden) {
     UIView *holder = items.firstObject.superview;
     for (UIView *it in items) if (it.superview != holder) { holder = nil; break; }
     if (!holder || holder == bar || ![holder isDescendantOfView:bar]) return;
-    BOOL ours = objc_getAssociatedObject(holder, kCenterShiftKey) != nil;
-    if (ours) holder.transform = CGAffineTransformIdentity;
-    if (!anyHidden) { if (ours) objc_setAssociatedObject(holder, kCenterShiftKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
-    if (!ours && !CGAffineTransformIsIdentity(holder.transform)) return;   // TikTok's own transform: left alone
+    if (!anyHidden) { CLDShift(holder, 0); CLDShift(bar, 0); return; }
+    if (!bar.window) return;
     CGRect u = CGRectNull;
     for (UIView *it in items) if (it.alpha > 0.01 && !it.hidden && it.bounds.size.width > 1) u = CGRectUnion(u, [it convertRect:it.bounds toView:bar]);
     if (CGRectIsNull(u)) return;
-    CGFloat dx = round(CGRectGetMidX(bar.bounds) - CGRectGetMidX(u));
-    if (u.size.width > bar.bounds.size.width - 8 || fabs(dx) < 1) return;
-    holder.transform = CGAffineTransformMakeTranslation(dx, 0);
-    objc_setAssociatedObject(holder, kCenterShiftKey, @(dx), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    u.origin.x -= CLDShiftOf(holder);   // as TikTok put them
+    CGFloat W = bar.window.bounds.size.width, room = bar.bounds.size.width;
+    CGFloat dx = round(W / 2 - ([bar convertPoint:CGPointMake(CGRectGetMidX(u), 0) toView:nil].x - CLDShiftOf(bar)));
+    if (fabs(dx) < 1) dx = 0;
+    if (u.size.width <= room - 8) {   // there is room inside the bar: the titles move in it, never past its ends
+        CLDShift(bar, 0);
+        CLDShift(holder, MAX(4 - CGRectGetMinX(u), MIN(room - 4 - CGRectGetMaxX(u), dx)));
+    } else {
+        CLDShift(holder, 0);
+        CLDShift(bar, room < W - 120 && u.size.width <= room + 8 ? dx : 0);   // else a row that scrolls: TikTok's place
+    }
+    static int told;
+    if (told < 6 && dx != 0) { told++; CLDLog(@"[hideui] %@ tabs, titles %.0f wide in a bar of %.0f: off the middle by %.0f", @(items.count), u.size.width, room, dx); }
+}
+// TikTok may move the bar after it has laid it out (the LIVE corner comes or goes): looked at once more when that is done.
+static void CLDCenterTabsSoon(UIView *bar) {
+    static const void *kSoonKey = &kSoonKey;
+    if (objc_getAssociatedObject(bar, kSoonKey)) return;
+    objc_setAssociatedObject(bar, kSoonKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *wb = bar;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIView *b = wb;
+        if (!b) return;
+        objc_setAssociatedObject(b, kSoonKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        @try { CLDCenterTabs(b, CLDTabItems(b), CLDHiddenTabs().count > 0); } @catch (__unused NSException *e) {}
+    });
 }
 
 %hook TikTokFeedTabControl
@@ -312,6 +376,7 @@ static void CLDCenterTabs(UIView *bar, NSArray<UIView *> *items, BOOL anyHidden)
         CLDLearnTabKeys(items);
         if (hidden.count) CLDLogBar(items, hidden);
         CLDCenterTabs((UIView *)self, items, hidden.count > 0);
+        if (hidden.count) CLDCenterTabsSoon((UIView *)self);
     } @catch (__unused NSException *e) {}
 }
 - (void)selectedItemAtIndex:(NSInteger)index transitionType:(NSInteger)type completion:(id)completion {
@@ -403,7 +468,101 @@ static BOOL CLDIsTakoClass(Class cls) {
     return tako;
 }
 
+// 23.12 (owner: «скрытие тако не работает»): hiding the finished views was not enough. TikTok 48.2 decides before it makes
+// them, and draws Tako through views with no «Tako» in their names, so those stayed, and so did the room kept for the button.
+// Every part of TikTok (feed, top tabs, search, inbox, comments, sharing, shop) asks its own plugin «is Tako shown here?»,
+// the plugins ask TikTokTakoEntryInnerService, that one TikTokTakoService. With the switch on they all say no, and TikTok
+// lays itself out as for an account without Tako. A method that is missing or answers with another type is left alone.
+typedef struct { const char *cls; BOOL meta; const char *sel; } CLDTakoGate;
+#define CLD_TAKO_GENERAL "shouldShowTakoEntranceForGeneralCondition"
+#define CLD_TAKO_FEED "shouldShowTakoEntranceWithAwemeModel:referString:playlistPreviousPage:"
+#define CLD_TAKO_FEED_DONE "shouldShowTakoEntranceWithAwemeModel:referString:playlistPreviousPage:completion:"
+#define CLD_TAKO_COMMENT "shouldShowCommentTakoEntranceWithAwemeModel:referString:playlistPreviousPage:"
+#define CLD_TAKO_TABS "shouldShowFYPTabOrSearchInflowTakoEntrance"
+#define CLD_TAKO_INBOX "shouldShowTakoInboxEntrance"
+#define CLD_TAKO_SEARCH "shouldShowTakoSmartSearchEntranceWith:"
+#define CLD_TAKO_BUBBLE "shouldShowTakoPromptBubble"
+#define CLD_TAKO_SHARE "shareTakoEntranceShouldShowWithContext:"
+static const CLDTakoGate kTakoGates[] = {
+    // Tako's own service
+    {"TikTokTakoService", YES, CLD_TAKO_GENERAL}, {"TikTokTakoService", YES, CLD_TAKO_FEED}, {"TikTokTakoService", YES, CLD_TAKO_FEED_DONE},
+    {"TikTokTakoService", YES, CLD_TAKO_COMMENT}, {"TikTokTakoService", YES, CLD_TAKO_TABS}, {"TikTokTakoService", YES, CLD_TAKO_INBOX},
+    {"TikTokTakoService", YES, CLD_TAKO_SEARCH}, {"TikTokTakoService", YES, CLD_TAKO_BUBBLE},
+    {"TikTokTakoEntryInnerService", NO, CLD_TAKO_GENERAL}, {"TikTokTakoEntryInnerService", NO, CLD_TAKO_FEED}, {"TikTokTakoEntryInnerService", NO, CLD_TAKO_FEED_DONE},
+    {"TikTokTakoEntryInnerService", NO, CLD_TAKO_COMMENT}, {"TikTokTakoEntryInnerService", NO, CLD_TAKO_TABS}, {"TikTokTakoEntryInnerService", NO, CLD_TAKO_INBOX},
+    {"TikTokTakoEntryInnerService", NO, CLD_TAKO_SEARCH}, {"TikTokTakoEntryInnerService", NO, CLD_TAKO_BUBBLE},
+    {"TikTokTakoShareService", NO, CLD_TAKO_SHARE},
+    // the feed and its tabs
+    {"_TtC17TikTokFeedImplExt23FeedTakoEntryPluginImpl", NO, CLD_TAKO_TABS}, {"_TtC17TikTokFeedImplExt23FeedTakoEntryPluginImpl", NO, CLD_TAKO_FEED},
+    {"_TtC26TikTokTabDataCenterImplExt32TabDataCenterTakoEntryPluginImpl", NO, CLD_TAKO_TABS},
+    {"_TtC31TikTokFeedInteractionBizImplExt34FeedInteractionTakoEntryPluginImpl", NO, CLD_TAKO_FEED},
+    {"_TtC31TikTokFeedInteractionBizImplExt34FeedInteractionTakoEntryPluginImpl", NO, CLD_TAKO_FEED_DONE},
+    {"_TtC31TikTokFeedInteractionBizImplExt34FeedInteractionTakoEntryPluginImpl", NO, CLD_TAKO_BUBBLE},
+    {"TTKFeedFYPBottomRightTakoEntranceComponent", NO, CLD_TAKO_FEED}, {"TTKFeedRightTakoElement", NO, CLD_TAKO_FEED},
+    {"FeedTabCornerTakoItem", NO, "canShowWithPosition:"},
+    {"TTKFeedBottomBarTakoManager", NO, "shouldShowWithData:"}, {"TTKFeedBottomBarTakoManager", NO, "shouldShowTakoBottomBarWith:"},
+    {"TTKFeedBannerTakoAppearHandler", NO, "canDisplayBanner"},
+    {"AWEAwemeModel", NO, "shouldShowTakoTag"},
+    {"AWEPlayInteractionProgressManager", NO, "shouldShowTakoKeyPointDisplayMark"},
+    {"AWEPlayInteractionProgressManager", NO, "shouldShowTakoKeyPointDisplayMarkWithCurrentModel"},
+    {"TTKABTest", YES, "enableFeedShowTakoPromptBubble"}, {"TTKABTest", YES, "enableInflowAskTakoCard"},
+    // search
+    {"_TtC19TikTokSearchImplExt27SearchToTakoEntryPluginImpl", NO, CLD_TAKO_GENERAL}, {"_TtC19TikTokSearchImplExt27SearchToTakoEntryPluginImpl", NO, CLD_TAKO_INBOX},
+    {"_TtC19TikTokSearchImplExt27SearchToTakoEntryPluginImpl", NO, CLD_TAKO_SEARCH}, {"_TtC19TikTokSearchImplExt27SearchToTakoEntryPluginImpl", NO, CLD_TAKO_BUBBLE},
+    {"AWESearchViewController", NO, "shouldShowTakoButton"}, {"AWESearchSugManager", NO, "enableTakoSug"}, {"TTKSearchTabBar", NO, "canShowTakoEntrance"},
+    {"TTKSearchVisualGeneralViewController", NO, "shouldShowTakoInputView"}, {"TTKSearchVisualTakoModel", NO, "canShowTakoCard"},
+    {"TTKVisualSearchTagContainerView", NO, "shouldShowTakoBubbleFirstAtDefaultScene"},
+    // the inbox
+    {"_TtC19TikTokNoticeImplExt25NoticeTakoEntryPluginImpl", NO, CLD_TAKO_GENERAL}, {"_TtC19TikTokNoticeImplExt25NoticeTakoEntryPluginImpl", NO, CLD_TAKO_INBOX},
+    {"AWENoticeModuleService", NO, CLD_TAKO_INBOX}, {"TikTokNoticeTemplateCellManager", NO, CLD_TAKO_GENERAL},
+    // comments
+    {"_TtC20TikTokCommentImplExt25CommentTakoGatePluginImpl", NO, CLD_TAKO_COMMENT}, {"_TtC20TikTokCommentImplExt25CommentTakoGatePluginImpl", NO, CLD_TAKO_GENERAL},
+    {"_TtC24TikTokSocialImplSwiftExt25SocialTakoEntryPluginImpl", NO, "shouldShowTakoInCommentWithAweme:"},
+    {"TTKCommentTakoGateHelper", YES, "shouldShowTakoInCommentWithAweme:"}, {"AWECommentListHeaderView", NO, "shouldShowTakoSuggestText"},
+    {"TTKABTest", YES, "enableCommentTakoPrompt"}, {"TTKABTest", YES, "enableTakoQuickMention"},
+    // sharing, the long press, the shop
+    {"_TtC17TikTokShareBizExt29SharePanelTakoEntryPluginImpl", NO, "shouldShowSharePanelTakoEntry"},
+    {"_TtC30TikTokCIShareCollectionImplExt36CIShareCollectionTakoSharePluginImpl", NO, CLD_TAKO_SHARE},
+    {"_TtC26TikTokFeedLongPressImplExt32FeedLongPressTakoEntryPluginImpl", NO, CLD_TAKO_SHARE},
+    {"_TtC29TikTokECommerceDependencyImpl28ECommerceTakoEntryPluginImpl", NO, CLD_TAKO_GENERAL},
+    {"TTKECSaaSOnlyModuleService", NO, CLD_TAKO_GENERAL}, {"TikTokECPdpDataController", YES, "canShowTakoEntry"},
+};
+// The arguments go through as they came (raw registers: a method may have none, one or three of them).
+static BOOL CLDCloseTakoGate(CLDTakoGate g) {
+    Class c = objc_getClass(g.cls);
+    if (c && g.meta) c = object_getClass(c);
+    SEL sel = sel_registerName(g.sel);
+    Method m = c ? class_getInstanceMethod(c, sel) : NULL;
+    const char *types = m ? method_getTypeEncoding(m) : NULL;
+    if (!types) return NO;
+    IMP orig = method_getImplementation(m), mine = NULL;
+    if (types[0] == 'B' || types[0] == 'q') {
+        mine = imp_implementationWithBlock(^unsigned long(void *me, void *a, void *b, void *d) {
+            if (CLDHideTakoOn()) return 0;
+            return ((unsigned long (*)(void *, SEL, void *, void *, void *))orig)(me, sel, a, b, d);
+        });
+    } else if (types[0] == 'v' && strcmp(g.sel, CLD_TAKO_FEED_DONE) == 0 && strstr(types, "@?")) {
+        mine = imp_implementationWithBlock(^void(void *me, void *a, void *b, void *d, void *done) {
+            if (CLDHideTakoOn()) { if (done) ((__bridge void (^)(BOOL))done)(NO); return; }
+            ((void (*)(void *, SEL, void *, void *, void *, void *))orig)(me, sel, a, b, d, done);
+        });
+    } else return NO;
+    if (!class_addMethod(c, sel, mine, types)) method_setImplementation(m, mine);
+    return YES;
+}
+static void CLDCloseTakoGates(void) {
+    NSUInteger n = sizeof(kTakoGates) / sizeof(kTakoGates[0]), closed = 0;
+    NSMutableArray<NSString *> *absent = [NSMutableArray array];
+    for (NSUInteger i = 0; i < n; i++) {
+        if (CLDCloseTakoGate(kTakoGates[i])) closed++;
+        else [absent addObject:[NSString stringWithFormat:@"%s %s", kTakoGates[i].cls, kTakoGates[i].sel]];
+    }
+    CLDLog(@"[hideui] Tako: %lu of %lu questions answered by the switch%@", (unsigned long)closed, (unsigned long)n,
+           absent.count ? [@", not found: " stringByAppendingString:[absent componentsJoinedByString:@"; "]] : @"");
+}
+
 // Tako's guide pop-ups and tips over the feed («спроси Tako») go with it.
+static const void *kTakoWishKey = &kTakoWishKey;   // on a Tako view the mod hid: whether TikTok itself wanted it hidden
 %group HideTakoTips
 %hook UIView
 - (void)didMoveToWindow {
@@ -417,13 +576,19 @@ static BOOL CLDIsTakoClass(Class cls) {
         c = objc_getClass("_TtC14TikTokTakoImpl21TakoShortcutGuideView");
     });
     if ((a && [self isKindOfClass:a]) || (b && [self isKindOfClass:b]) || (c && [self isKindOfClass:c]) || CLDIsTakoClass(object_getClass(self))) {
-        ((UIView *)self).hidden = YES;
-        ((UIView *)self).userInteractionEnabled = NO;
+        UIView *me = (UIView *)self;
+        BOOL was = me.hidden;
+        me.hidden = YES;
+        if (!objc_getAssociatedObject(me, kTakoWishKey)) objc_setAssociatedObject(me, kTakoWishKey, @(was), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        me.userInteractionEnabled = NO;
     }
 }
 // TikTok shows its entry points again on its own (setHidden:NO): a Tako view stays hidden while the switch is on.
 - (void)setHidden:(BOOL)h {
-    if (!h && CLDHideTakoOn() && CLDIsTakoClass(object_getClass(self))) h = YES;
+    if (!h && CLDHideTakoOn() && CLDIsTakoClass(object_getClass(self))) {
+        h = YES;
+        objc_setAssociatedObject(self, kTakoWishKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     %orig(h);
 }
 %end
@@ -433,8 +598,20 @@ static BOOL CLDIsTakoClass(Class cls) {
 // (AWEIMChatModel.isBotChat) named Tako. It is left out of the inbox lists TikTok draws (the page lists of
 // AWEIMInboxDataManager); getAllChatModels — what the streak reads — stays untouched. A cell that still shows it
 // (served from elsewhere) is emptied.
+// 23.12: TikTok knows Tako's account by its id (AWEIMTikBotService, the name inside TikTok is «TikBot»); its shown name may be
+// translated or empty until the account is loaded, and then the chat stayed. The name is only the fallback now.
 static BOOL CLDIsTakoChat(id chat) {
     if (!chat) return NO;
+    static Class bots;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ bots = objc_getClass("AWEIMTikBotService"); });
+    SEL byUser = NSSelectorFromString(@"isTikBotUserWithUid:"), peer = NSSelectorFromString(@"peerID");
+    if ([bots respondsToSelector:byUser] && [chat respondsToSelector:peer]) {
+        @try {
+            id uid = ((id (*)(id, SEL))objc_msgSend)(chat, peer);
+            if ([uid isKindOfClass:NSString.class] && ((BOOL (*)(id, SEL, id))objc_msgSend)(bots, byUser, uid)) return YES;
+        } @catch (__unused NSException *e) {}
+    }
     BOOL bot = NO;
     @try { bot = [[chat valueForKey:@"isBotChat"] boolValue]; } @catch (__unused NSException *e) {}
     NSString *name = nil;
@@ -499,7 +676,7 @@ UIView *CLDTopTabsPreview(void) {
     NSSet *hidden = CLDHiddenTabs();
     NSArray *known = CLDTopTabsKnown();
     NSInteger shown = 1;   // «Рекомендации» always
-    for (NSString *k in known) if (![k isEqualToString:@"live"] && ![k isEqualToString:@"search"] && ![hidden containsObject:k]) shown++;
+    for (NSString *k in known) if (![k isEqualToString:@"live"] && ![k isEqualToString:@"search"] && ![hidden containsObject:CLDTopTabCanon(k)]) shown++;
     shown = MAX(1, MIN(shown, 4));
     CGFloat w = 11, gap = 3, total = shown * w + (shown - 1) * gap, x0 = (62 - total) / 2;
     CALayer *pill = [CALayer layer];
@@ -573,7 +750,16 @@ static void CLDHideRefresh(UIView *v, int depth, BOOL tabsChanged) {
         [v setNeedsLayout];
     }
     if ([n isEqualToString:@"TTKFeedTabCornerItemView"]) [v setNeedsLayout];   // LIVE / search / Tako corners
-    if ([n isEqualToString:@"TTKFeedTakoEntranceButton"] && CLDHideTakoOn()) v.hidden = YES;
+    if (CLDIsTakoClass(v.class)) {
+        NSNumber *wish = objc_getAssociatedObject(v, kTakoWishKey);
+        if (CLDHideTakoOn()) {
+            if (!v.hidden) { objc_setAssociatedObject(v, kTakoWishKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC); v.hidden = YES; }
+        } else if (wish) {   // switched off: as TikTok had it
+            objc_setAssociatedObject(v, kTakoWishKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            v.hidden = wish.boolValue;
+            v.userInteractionEnabled = YES;
+        }
+    }
     if (depth > 0) for (UIView *s in v.subviews) CLDHideRefresh(s, depth - 1, tabsChanged);
 }
 
@@ -610,5 +796,6 @@ BOOL CLDModDisabled(void);
     Class tako = objc_getClass("TTKFeedTakoEntranceButton");
     if (tako) %init(HideTako);
     if (objc_getClass("AWEIMInboxDataManager") && objc_getClass("AWEIMInboxChatCollectionViewCell")) %init(HideTakoInbox);
+    CLDCloseTakoGates();
     %init(HideTakoTips);   // 2.1.1: every Tako view, not only the guides (they exist in every 47.x)
 }

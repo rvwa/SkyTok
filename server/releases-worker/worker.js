@@ -24,7 +24,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/^\/+/, "");
-    if (path.startsWith("beta/")) return beta(request, env, url, path.slice(5));   // beta.js: behind a token
+    if (path.startsWith("beta/")) return beta(request, env, url, path.slice(5), ctx?.trustedAccount);   // beta.js: behind a token
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("method not allowed", { status: 405 });
     }
@@ -36,11 +36,17 @@ export default {
       const xml = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
       const title = xml((url.searchParams.get("title") || "Skytok").slice(0, 64));
       const version = xml((url.searchParams.get("version") || "1.0").slice(0, 32));
+      // 2.1.63 (SkyStore 1.4.3, owner 05.12: «Локальный сервер не запустился (порт 47555): Address already in use»):
+      // SkyStore takes a free port from 47555–47574 and names it here.
+      const portN = Number(url.searchParams.get("port") || 47555);
+      const port = Number.isInteger(portN) && portN >= 47555 && portN <= 47574 ? portN : 47555;
+      // SkyStore 1.4.4: the file sits at a random path (?t=), so another app on the phone cannot fetch the signed IPA
+      const t = /^[0-9a-f]{32}$/.test(url.searchParams.get("t") || "") ? url.searchParams.get("t") : "skytok";
       const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>items</key><array><dict>
 <key>assets</key><array><dict><key>kind</key><string>software-package</string>
-<key>url</key><string>http://127.0.0.1:47555/skytok.ipa</string></dict></array>
+<key>url</key><string>http://127.0.0.1:${port}/${t}.ipa</string></dict></array>
 <key>metadata</key><dict><key>bundle-identifier</key><string>${bundle}</string>
 <key>bundle-version</key><string>${version}</string><key>kind</key><string>software</string>
 <key>title</key><string>${title}</string></dict>
@@ -62,7 +68,7 @@ export default {
     const tk = path.match(/^tiktok\/(TikTok-[A-Za-z0-9._-]+\.ipa)$/);
     if (tk) return serveChunked(request, env, ctx, tk[1]);
     const allowed = path === "releases.json" || path === "install/manifest.plist" ||
-      /^files\/[A-Za-z0-9._-]+\.(zip|ipa|ttf|otf)$/.test(path);   // ttf/otf: SkyTok's emoji fonts (0.61)
+      /^files\/[A-Za-z0-9._-]+\.(zip|ipa|deb|ttf|otf)$/.test(path);   // ttf/otf: SkyTok's emoji fonts (0.61)
     if (!allowed) return new Response("not found", { status: 404 });
 
     const body = await env.RELEASES.get(path, "arrayBuffer");

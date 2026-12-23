@@ -52,9 +52,31 @@ static void CLDCountUnder(UIView *ctl, long long n) {
     NSString *t = CLDShortCount(n);
     if (![l.text isEqualToString:t]) { l.text = t; [l sizeToFit]; }
     l.hidden = NO;
+    // 2.1.73 (owner: «число того, сколько раз поделились историей, должно быть над кнопкой «Поделиться», и счётчик лайков
+    // тоже над кнопкой, а не под»)
     CGRect b = ctl.frame;
-    CGPoint c = CGPointMake(round(CGRectGetMidX(b)), round(CGRectGetMaxY(b) + l.bounds.size.height / 2.0));
+    CGPoint c = CGPointMake(round(CGRectGetMidX(b)), round(CGRectGetMinY(b) - l.bounds.size.height / 2.0 - 1));
     if (!CGPointEqualToPoint(l.center, c)) l.center = c;
+}
+// The story's share button names itself in no way the mod can read; it is the button of the same size on the heart's
+// line, nearest to it (the right side first).
+static UIView *CLDShareNear(UIView *likeBtn) {
+    UIView *host = likeBtn.superview;
+    if (!host) return nil;
+    CGRect lb = likeBtn.frame;
+    UIView *best = nil;
+    CGFloat bestD = CGFLOAT_MAX;
+    for (UIView *v in host.subviews) {
+        if (v == likeBtn || v.hidden || v.alpha < 0.05 || [v isKindOfClass:UILabel.class]) continue;
+        if (![v isKindOfClass:UIControl.class] && !v.gestureRecognizers.count) continue;
+        CGRect f = v.frame;
+        if (fabs(CGRectGetMidY(f) - CGRectGetMidY(lb)) > 14) continue;
+        if (f.size.width > lb.size.width * 1.8 || f.size.height > lb.size.height * 1.8 || f.size.width < lb.size.width * 0.5) continue;
+        CGFloat d = CGRectGetMidX(f) - CGRectGetMidX(lb);
+        CGFloat score = d > 0 ? d : -d + 1000;   // right of the heart first
+        if (score < bestD) { bestD = score; best = v; }
+    }
+    return best;
 }
 static BOOL CLDLooksLikeShare(UIView *v) {
     NSString *a = [v.accessibilityLabel lowercaseString] ?: @"", *i = [v.accessibilityIdentifier lowercaseString] ?: @"";
@@ -72,6 +94,10 @@ static void CLDStoryCounts(UIView *likeBtn) {
         CLDCountUnder(v, shares);
         placed = YES;
         break;
+    }
+    if (!placed) {
+        UIView *share = CLDShareNear(likeBtn);
+        if (share) { CLDCountUnder(share, shares); placed = YES; }
     }
     // 2.1.58 (owner: «не отображается в истории, сколько раз поделились»): TikTok's share button there names itself in no
     // way the mod can read, so the number of shares stands left of the heart, with an arrow

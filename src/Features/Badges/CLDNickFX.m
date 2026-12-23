@@ -10,8 +10,8 @@
 // anything moving inside re-renders that bitmap, so it does not run all the time: one shared timer starts a single
 // 2.6 s pass every few seconds on the nicknames on screen; between passes nothing moves and the bitmap stays.
 //
-// Particles (nick.particles): a few tiny copies of the badge glyphs (a custom badge: its picture) float up from the
-// badge row and fade. One emitter per badge row, about one particle a second, all of it in the render server.
+// Particles (nick.particles): a gradient nickname gives off a few tiny dots in its colours. The badges' own particles are
+// gone since 23.12 (owner: «убери частицы от бейджей»).
 //
 // Both are off in Low Power Mode and with Reduce Motion.
 #import <UIKit/UIKit.h>
@@ -265,8 +265,6 @@ void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops) {
 
 #pragma mark - particles
 
-static const void *kEmitterKey = &kEmitterKey;
-static const void *kEmitterSigKey = &kEmitterSigKey;
 
 static UIImage *CLDDot(UIImage *glyph, uint32_t hex) {
     CGFloat S = 18;
@@ -302,65 +300,8 @@ static CAEmitterCell *CLDCell(UIImage *img) {
     return c;
 }
 
-void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs) {
-    if (![row isKindOfClass:UIView.class]) return;
-    CAEmitterLayer *em = objc_getAssociatedObject(row, kEmitterKey);
-    BOOL want = defs.count && CLDFXKey(@"nick.particles") && CLDFXAllowed();
-    if (!want) {
-        if (em) { [em removeFromSuperlayer]; objc_setAssociatedObject(row, kEmitterKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-        objc_setAssociatedObject(row, kEmitterSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-    NSMutableArray *ids = [NSMutableArray array];
-    for (CLDBadgeDef *d in defs) [ids addObject:[NSString stringWithFormat:@"%@:%x:%@", d.bid, d.c1, d.imageURL ?: @""]];
-    NSString *sig = [ids componentsJoinedByString:@","];
-    if (!em) {
-        em = [CAEmitterLayer layer];
-        em.name = @"cld.particles";
-        em.emitterShape = kCAEmitterLayerRectangle;
-        em.emitterMode = kCAEmitterLayerSurface;
-        em.renderMode = kCAEmitterLayerUnordered;
-        [row.layer insertSublayer:em atIndex:0];
-        objc_setAssociatedObject(row, kEmitterKey, em, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    CGRect b = row.bounds;
-    em.frame = b;
-    em.emitterPosition = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
-    em.emitterSize = CGSizeMake(MAX(4, b.size.width), MAX(4, b.size.height * 0.6));
-    [CATransaction commit];
-    if ([sig isEqualToString:objc_getAssociatedObject(row, kEmitterSigKey)]) return;
-    objc_setAssociatedObject(row, kEmitterSigKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    NSMutableArray<CAEmitterCell *> *cells = [NSMutableArray array];
-    NSUInteger n = MIN(defs.count, (NSUInteger)3);
-    for (NSUInteger i = 0; i < n; i++) {
-        CLDBadgeDef *d = defs[i];
-        [cells addObject:CLDCell(CLDDot(CLDBadgeSymbol(d, 18), d.c1))];
-    }
-    for (CAEmitterCell *c in cells) c.birthRate = 0.9 / MAX(1, cells.count);   // about one a second per row in all
-    em.emitterCells = cells;
-    // A custom badge: its own picture instead of the symbol, once it is loaded.
-    __weak CAEmitterLayer *wem = em;
-    __weak UIView *wrow = row;
-    for (NSUInteger i = 0; i < n; i++) {
-        CLDBadgeDef *d = defs[i];
-        if (!d.imageURL.length) continue;
-        CLDBadgeImage(d.imageURL, ^(UIImage *img) {
-            CAEmitterLayer *e = wem;
-            if (!img || !e || ![sig isEqualToString:objc_getAssociatedObject(wrow, kEmitterSigKey)] || i >= e.emitterCells.count) return;
-            UIImage *pic = CLDDot([img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal], d.c1);
-            NSMutableArray<CAEmitterCell *> *cs = [e.emitterCells mutableCopy];
-            CAEmitterCell *c = CLDCell(pic);
-            c.birthRate = cs[i].birthRate;
-            cs[i] = c;
-            e.emitterCells = cs;
-        });
-    }
-}
-
 // 2.1.25 (owner: «частицы из градиентных ников тоже»): a gradient nickname gives off a few tiny dots in its own colours,
-// rising from its letters and fading — the badges' particles, quieter (about one every 1.5 s per nickname), only while
+// rising from its letters and fading (about one every 1.5 s per nickname), only while
 // «Частицы» is on and the phone is not saving power.
 static const void *kNickEmitterKey = &kNickEmitterKey;
 static const void *kNickEmitterSigKey = &kNickEmitterSigKey;

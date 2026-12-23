@@ -10,6 +10,7 @@
 //    more in the background. Forgotten — the code word set with it resets the lock (or reinstalling the mod).
 //    Stored as salted SHA-256 hashes only.
 //  • «Чаты под паролем» (privacy.lockedChats, @handles): opening such a chat asks the same password first.
+#import "../../UI/Components/CLDGlyph.h"
 #import <UIKit/UIKit.h>
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <Security/Security.h>
@@ -298,8 +299,7 @@ static BOOL CLDLockBioOn(void) {
     glow.colors = @[ (id)[t.accentBright colorWithAlphaComponent:0.28].CGColor, (id)UIColor.clearColor.CGColor ];
     glow.frame = UIScreen.mainScreen.bounds;
     [vc.view.layer addSublayer:glow];
-    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"lock.fill"
-        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:26 weight:UIImageSymbolWeightSemibold]]];
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage cld_symbol:@"lock.fill" size:26 weight:UIImageSymbolWeightSemibold]];
     icon.tintColor = UIColor.whiteColor;
     self.title = [UILabel new];
     self.title.font = [UIFont systemFontOfSize:20 weight:UIFontWeightSemibold];
@@ -340,7 +340,7 @@ static BOOL CLDLockBioOn(void) {
             else if (c == 1) k = [self keyFor:@"0" letters:@""];
             else if (c == 2) {
                 UIButton *del = [UIButton buttonWithType:UIButtonTypeSystem];
-                [del setImage:[UIImage systemImageNamed:@"delete.left" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightMedium]] forState:UIControlStateNormal];
+                [del setImage:[UIImage cld_symbol:@"delete.left" size:22 weight:UIImageSymbolWeightMedium] forState:UIControlStateNormal];
                 del.tintColor = UIColor.whiteColor;
                 del.accessibilityLabel = CLDL(@"Стереть");
                 [del addTarget:self action:@selector(deleteTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -369,8 +369,7 @@ static BOOL CLDLockBioOn(void) {
     self.bio = [UIButton buttonWithType:UIButtonTypeSystem];
     LAContext *bc = CLDBioContext();
     [bc canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:nil];
-    [self.bio setImage:[UIImage systemImageNamed:bc.biometryType == LABiometryTypeTouchID ? @"touchid" : @"faceid"
-                                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:30 weight:UIImageSymbolWeightRegular]] forState:UIControlStateNormal];
+    [self.bio setImage:[UIImage cld_symbol:bc.biometryType == LABiometryTypeTouchID ? @"touchid" : @"faceid" size:30 weight:UIImageSymbolWeightRegular] forState:UIControlStateNormal];
     self.bio.tintColor = UIColor.whiteColor;
     self.bio.accessibilityLabel = CLDLockBioName();
     [self.bio addTarget:self action:@selector(bioTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -616,8 +615,10 @@ BOOL CLDChatIsLocked(NSString *handle) { return handle.length && [CLDLockedHandl
 #pragma mark - chats under the password
 
 static NSString *CLDPeerHandleOfChatVC(UIViewController *vc) {
-    NSArray *paths = @[@"viewModel.chat.peerUser", @"chatModel.peerUser", @"conversation.peerUser", @"viewModel.conversationModel.peerUser",
-                       @"chat.peerUser", @"viewModel.peerUser"];
+    // 18.12 (owner, Saved 329092: «пароли на чат не работают»): TikTok 48's AWEIMMessageListViewController keeps the chat
+    // as messageConversation (AWEIMMessageConversation.peerUser); none of the older paths reached it, so no chat was asked.
+    NSArray *paths = @[@"messageConversation.peerUser", @"viewModel.chat.peerUser", @"chatModel.peerUser", @"conversation.peerUser",
+                       @"viewModel.conversationModel.peerUser", @"chat.peerUser", @"viewModel.peerUser"];
     for (NSString *p in paths) {
         id u = nil;
         @try { u = [vc valueForKeyPath:p]; } @catch (__unused NSException *e) { u = nil; }
@@ -631,24 +632,52 @@ static NSString *CLDPeerHandleOfChatVC(UIViewController *vc) {
     return nil;
 }
 
+// 15.12 (owner: «поищи дыры в безопасности везде»; prompt 324679: «до разблокировки чата ни кадра переписки»): the cover went on
+// in viewDidAppear, after the push — the messages were on screen for the whole slide (about a third of a second) before the
+// password. It goes on in viewWillAppear now, before the first frame, above everything the chat adds later.
+static const void *kLockCoverKey = &kLockCoverKey;
+static NSString *CLDChatNeedsLock(UIViewController *vc) {
+    id list = [CLDSettings.shared objectForKey:@"privacy.lockedChats"];
+    if (![list isKindOfClass:NSArray.class] || ![list count] || !CLDLockIsSet()) return nil;
+    NSString *h = CLDPeerHandleOfChatVC(vc);
+    if (!h) { static int told; if (told++ < 2) CLDLog(@"lock: chat screen %@ — the peer not found, nothing asked", NSStringFromClass(vc.class)); }
+    if (!h || ![list containsObject:h]) return nil;
+    if (objc_getAssociatedObject(vc, @selector(viewDidAppear:))) return nil;   // already opened with the password
+    if ([gChatsOpened containsObject:h]) return nil;                            // opened with it since TikTok was away
+    return h;
+}
+static UIView *CLDChatCover(UIViewController *vc) {
+    UIView *cover = objc_getAssociatedObject(vc, kLockCoverKey);
+    if (cover.superview == vc.view) return cover;
+    cover = [[UIView alloc] initWithFrame:vc.view.bounds];
+    cover.backgroundColor = UIColor.blackColor;
+    cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    cover.layer.zPosition = 10000;   // over whatever the chat puts in later
+    [vc.view addSubview:cover];
+    objc_setAssociatedObject(vc, kLockCoverKey, cover, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return cover;
+}
+
 %group PrivacyChats
 %hook AWEIMMessageListViewController
+- (void)viewWillAppear:(BOOL)animated {
+    @try { if (CLDChatNeedsLock((UIViewController *)self)) CLDChatCover((UIViewController *)self); } @catch (__unused NSException *e) {}
+    %orig;
+}
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     @try {
-        id list = [CLDSettings.shared objectForKey:@"privacy.lockedChats"];
-        if (![list isKindOfClass:NSArray.class] || ![list count] || !CLDLockIsSet()) return;
-        NSString *h = CLDPeerHandleOfChatVC((UIViewController *)self);
-        if (!h || ![list containsObject:h]) return;
-        if (objc_getAssociatedObject(self, @selector(viewDidAppear:))) return;   // already opened with the password
-        if ([gChatsOpened containsObject:h]) return;                             // opened with it since TikTok was away
+        NSString *h = CLDChatNeedsLock((UIViewController *)self);
+        if (!h) {   // nothing to ask (opened already): a cover from viewWillAppear goes
+            [objc_getAssociatedObject(self, kLockCoverKey) removeFromSuperview];
+            objc_setAssociatedObject(self, kLockCoverKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
         __weak UIViewController *ws = (UIViewController *)self;
-        UIView *cover = [[UIView alloc] initWithFrame:ws.view.bounds];
-        cover.backgroundColor = UIColor.blackColor;
-        cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [ws.view addSubview:cover];
+        UIView *cover = CLDChatCover(ws);
         CLDShowLock(YES, ^{
             [cover removeFromSuperview];
+            if (ws) objc_setAssociatedObject(ws, kLockCoverKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(ws, @selector(viewDidAppear:), @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (!gChatsOpened) gChatsOpened = [NSMutableSet set];
             [gChatsOpened addObject:h];

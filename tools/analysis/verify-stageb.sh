@@ -2,7 +2,7 @@
 # SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
-IPA="${1:-$HOME/Claudetok/build/out/Claudetok.ipa}"
+IPA="${1:-$HOME/SkyTok/build/out/Claudetok.ipa}"
 T="$(mktemp -d)"
 unzip -q "$IPA" 'Payload/*/Frameworks/SkyTok.dylib' -d "$T"
 D="$(find "$T" -name SkyTok.dylib | head -1)"

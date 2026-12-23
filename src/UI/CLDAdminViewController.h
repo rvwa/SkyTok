@@ -8,6 +8,7 @@
 // page per person with a switch for every badge. Server, token, publishing and export live in one
 // section at the top. Opened from the «Админ-панель» tile (owner, or a holder of the developer badge).
 #import <UIKit/UIKit.h>
+#import "Components/CLDM3Table.h"
 
-@interface CLDAdminViewController : UITableViewController
+@interface CLDAdminViewController : CLDM3List
 @end

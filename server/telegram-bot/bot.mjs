@@ -30,6 +30,7 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import dns from "node:dns";
 import zlib from "node:zlib";
+import { toBeta, CREATOR_FEED } from "../releases-worker/creator.js";
 
 // The VPS's IPv6 route to api.telegram.org / tiktok.com drops now and then («fetch failed» in the log): IPv4 first.
 dns.setDefaultResultOrder("ipv4first");
@@ -64,7 +65,8 @@ const CATALOG = [
 // 2.1.7 (owner): «Медийка» — for people who make adverts and videos about SkyTok; any admin gives it.
 // Only the owner gives these (the mod accepts them only as the owner's grants); an admin with a token gives the rest.
 const OWNER_ONLY = new Set(["developer", "friend", "sweet", "zhyrny"]);
-const TITLES = Object.fromEntries([["owner", "Owner"], ...CATALOG]);
+// 20.12: «SkyID» is given by linking a TikTok to SkyID (skyid.mjs), never by hand, so it is named here, not offered
+const TITLES = Object.fromEntries([["owner", "Owner"], ["skyid", "SkyID"], ...CATALOG]);
 // For the announcement: «получил значок <genitive>».
 const GENITIVE = {
   developer: "разработчика", supporter: "саппортера", old: "олда", bughunter: "баг-хантера", tester: "тестера",
@@ -73,10 +75,14 @@ const GENITIVE = {
   promocoder: "промокодера", promocoder_secret: "секретного промокодера", dolbaeb: "«dolbaeb»", artist: "«Рисовальщик»",
   burgerking: "«Бургер Кинг»", nickgrad: "права на свой градиент ника",
 };
-const EMOJI = { developer: "💻", supporter: "💖", old: "⏳", bughunter: "🐞", tester: "🧪", manager: "🛡", helper: "⚙️", idea: "💡", friend: "🤝", sweet: "🍬", zhyrny: "🍔", media: "🎬", promocoder: "🎟", promocoder_secret: "🗝", dolbaeb: "💩", artist: "🎨", burgerking: "🍔" };
+const EMOJI = { skyid: "🆔", developer: "💻", supporter: "💖", old: "⏳", bughunter: "🐞", tester: "🧪", manager: "🛡", helper: "⚙️", idea: "💡", friend: "🤝", sweet: "🍬", zhyrny: "🍔", media: "🎬", promocoder: "🎟", promocoder_secret: "🗝", dolbaeb: "💩", artist: "🎨", burgerking: "🍔" };
 const OWNER_LABEL = "небесного";   // «… от небесного» — the owner; other admins set theirs with «подпись …»
 const isCustom = (bid) => /^c\d+$/.test(bid);
-const FRAMES = [["catears", "Кошачьи ушки"], ["catears2", "Ушки · тёмные"], ["tilkayo", "Тилькайо-коната"], ["lace", "Кружево"]];   // 2.1.61: «кружево»
+// 2.1.71 (owner 07.12: «обе вариации ушей — 1 кнопка»): the panel shows one cat-ears button that gives / takes both
+// looks (catears + catears2); FRAMES still names each frame for the messages.
+const FRAME_SET = { catears: ["catears", "catears2"], catears2: ["catears", "catears2"] };
+const FRAME_BUTTONS = [["catears", "Кошачьи ушки (2 вида)"], ["tilkayo", "Тилькайо-коната"], ["lace", "Кружево"], ["patpat", "Pat-Pat"]];
+const FRAMES = [["catears", "Кошачьи ушки"], ["catears2", "Ушки · тёмные"], ["tilkayo", "Тилькайо-коната"], ["lace", "Кружево"], ["patpat", "Pat-Pat"]];   // 2.1.61: «кружево»
 
 fs.mkdirSync(DATA, { recursive: true, mode: 0o700 });
 
@@ -442,7 +448,7 @@ function panelKeyboard(token, e) {
   // Саппортера»; «добавь «не рекомендовано»»): no frame button any more; recommended / not recommended side by side.
   // 2.1.49 (owner 02.12, photos 13/14): frames the owner gives, kept in badges.json "frames" (the mod reads them there).
   const fr = new Set(e.frames);
-  const frameButtons = FRAMES.map(([id, title]) => ({ text: `${fr.has(id) ? "✅" : "▫️"} 🖼 ${title}`, callback_data: `fm:${token}:${id}` }));
+  const frameButtons = FRAME_BUTTONS.map(([id, title]) => ({ text: `${(FRAME_SET[id] || [id]).some((x) => fr.has(x)) ? "✅" : "▫️"} 🖼 ${title}`, callback_data: `fm:${token}:${id}` }));
   for (let i = 0; i < frameButtons.length; i += 2) rows.push(frameButtons.slice(i, i + 2));
   const bad = e._rec && e._rec.kind === "bad";
   rows.push([{ text: `${e._rec && !bad ? "✅" : "▫️"} 👍 Рекомендовано`, callback_data: `rc:${token}` },
@@ -696,6 +702,21 @@ async function handleLogin(msg, text) {
     { reply_markup: { inline_keyboard: [[{ text: "✅ Выдать", callback_data: `ap:${id}` }, { text: "❌ Отказать", callback_data: `dn:${id}` }]] } });
   return send(msg.chat.id, "Токен верный. Запрос отправлен владельцу — когда он ответит, бот напишет.");
 }
+// 21.12 (owner: «одобрение устройств админки через Telegram»): the phones allowed into the mod's admin (server
+// admin-device.mjs). The code for a new one comes as server news; here they are listed and a lost one is struck off.
+async function adminDevicesView() {
+  let list = [];
+  try {
+    const r = await fetch(`${BADGES_BASE}/mod/admin/devices.json`, { headers: { authorization: `Bearer ${WT}` } });
+    if (!r.ok) throw new Error(String(r.status));
+    list = (await r.json()).devices || [];
+  } catch (err) { return { text: `Не получилось загрузить устройства: ${esc(err.message)}.` }; }
+  const when = (t) => (t ? new Date(t * 1000 + 3 * 3600_000).toISOString().slice(0, 16).replace("T", " ") : "—");
+  if (!list.length) return { text: "🔐 Устройств админки нет. Новое просит код при первом входе в админку мода." };
+  const lines = ["🔐 <b>Устройства админки</b>", ""];
+  for (const d of list) lines.push(`${d.approved ? "✅" : "⏳"} ${esc(d.name)} <code>${d.id.slice(0, 6)}</code> · последний раз ${when(d.last)} (МСК)`);
+  return { text: lines.join("\n"), markup: { inline_keyboard: list.map((d) => [{ text: `Отключить «${d.name}»`.slice(0, 60), callback_data: `ad:${d.id}` }]) } };
+}
 function adminsListMarkup() {
   const rows = [];
   for (const [id, a] of Object.entries(admins)) {
@@ -739,12 +760,15 @@ const HELP_ADMIN = () => "Админ-панель открыта.\n" +
   "• <code>подпись текст</code> — как тебя назвать в объявлениях («… от небесного»).\n" +
   "/logout — выйти.";
 const HELP_OWNER = () => HELP_ADMIN() + "\n\nВладельцу:" +
+  "\n• <code>донаты</code>: сводка донатов ЮMoney (сегодня, 7 и 30 дней, всё время) и сумма к выводу; <code>выведено 1500</code> отметить вывод, <code>звёзды 100 [@ник]</code> отметить донат звёздами" +
   "\n• <code>/unlink @юзернейм</code>: отвязать его Telegram от аккаунта SkyStore" +
+  "\n• <code>шрифт @ник lilita</code> (через запятую или «все»): шрифт ника без значка саппорта; <code>шрифт @ник -</code> снять" +
   "\n• <code>баг-хантер 1 @ник</code> или <code>баг-хантер 2 @ник</code>: выдать Bug Hunter (1 → 2 только повышает)" +
+  "\n• <code>промокод</code> без слов: форма кнопками (награды, активации, срок, шаблоны)." +
   "\n• <code>промокод значки [кол-во|∞] [7д|12ч] [обычный|секретный|без] [заметка]</code>: новый код XXXX-XXXX-XXXX. " +
-  "Значки через запятую (<code>supporter,nickgrad</code>, «-»: без значков, тогда укажи «обычный» или «секретный»). По умолчанию: 1 активация, без срока, без значка промокодера." +
+  "Значки через запятую (<code>supporter,nickgrad</code>, шрифты: <code>font:all</code> или <code>font:lilita</code>, «-»: без значков, тогда укажи «обычный» или «секретный»). По умолчанию: 1 активация, без срока, без значка промокодера." +
   "\n  Пример: <code>промокод supporter 10 7д секретный розыгрыш в тгк</code>" +
-  "\n• <code>фейк скример [кол-во] [7д]</code> или <code>фейк текст …</code> (можно фото с этой подписью): код, который ничего не выдаёт" +
+  "\n• <code>фейк скример [кол-во] [7д]</code> или <code>фейк текст …</code> (можно фото с этой подписью) или видео с подписью <code>фейк видео [кол-во] [7д] [текст]</code>: код, который ничего не выдаёт. Видео ещё кнопкой «🎬 Фейк-видео» в форме «промокод»" + ECON_HELP +
   "\n• <code>промокоды</code>: список; <code>промокод XXXX-XXXX-XXXX</code>: статистика, кто активировал, отзыв." +
   "\nБот отвечает только владельцу.";
 
@@ -760,6 +784,26 @@ async function bugHunterByText(msg, lvl, query) {
   console.log(`bughunter ${now} -> ${uid} by tg ${msg.from.id} (text)`);
   return send(msg.chat.id, `🐞 @${esc(name || uid)}: Bug Hunter ${now}.`);
 }
+// 2.1.71 (owner 07.12: «выдавать шрифт ботом»): «шрифт @ник lilita» (or several ids with commas, «все»), «шрифт @ник -»
+// takes them all. Fonts go to the entry's "fonts" in badges.json, the same list promo codes fill (worker.js mayFont).
+const FONT_IDS = ["googlesans", "lilita", "minecraft", "sfexpanded", "lobster", "mono", "poster", "russo"];
+async function fontByText(msg, query, what) {
+  const { uid, profile, notFound, bad } = await resolve(query);
+  if (bad) return send(msg.chat.id, "Пришли ID аккаунта TikTok или @юзернейм.");
+  if (!uid) return send(msg.chat.id, `Не нашёл @${esc(notFound)} в TikTok.`);
+  const w = what.toLowerCase();
+  const take = w === "-" || w === "снять";
+  const ids = /^(все|all)$/.test(w) ? FONT_IDS : w.split(",").map((x) => x.trim()).filter(Boolean);
+  if (!take && (!ids.length || ids.some((x) => !FONT_IDS.includes(x))))
+    return send(msg.chat.id, `Шрифты: <code>${FONT_IDS.join(", ")}</code> или «все». Снять все: <code>шрифт @ник -</code>.`);
+  const e = await editEntry(uid, profile, (en) => {
+    en.fonts = take ? [] : [...new Set([...(Array.isArray(en.fonts) ? en.fonts : []), ...ids])];
+    if (!en.fonts.length) delete en.fonts;
+  });
+  const name = profile?.uniqueId || e.name;
+  console.log(`fonts ${take ? "-" : ids.join(",")} -> ${uid} by tg ${msg.from.id}`);
+  return send(msg.chat.id, take ? `🔤 @${esc(name || uid)}: шрифты ника сняты.` : `🔤 @${esc(name || uid)}: шрифты ника ${esc((e.fonts || []).join(", "))}.`);
+}
 async function badgesApi(method, pathname, body) {
   const r = await fetch(`${BADGES_BASE}${pathname}`, {
     method, headers: { "content-type": "application/json", authorization: `Bearer ${WT}`, "cache-control": "no-store" },
@@ -772,24 +816,65 @@ async function badgesApi(method, pathname, body) {
 const PROMO_KIND = { "обычный": "promocoder", "секретный": "promocoder_secret", "без": null };
 const dateRu = (t) => new Date(t * 1000).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 function promoBadgesText(p) {
-  if (p.fake) return p.fake.kind === "screamer" ? "фейк: скример" : `фейк: текст «${String(p.fake.text || "").slice(0, 60)}»`;
-  const list = [...p.badges, ...(p.promoBadge ? [p.promoBadge] : [])].map((b) => TITLES[b] || b);
+  if (p.fake) return p.fake.kind === "screamer" ? "фейк: скример"
+    : p.fake.kind === "video" ? `фейк: видео${p.fake.text ? ` «${String(p.fake.text).slice(0, 60)}»` : ""}`
+    : `фейк: текст «${String(p.fake.text || "").slice(0, 60)}»`;
+  const t = (b) => b.startsWith("frame:") ? "рамка " + b.slice(6) : TITLES[b] || b;
+  if (Array.isArray(p.plan) && p.plan.length)   // 2.1.63: by steps
+    return p.plan.map((st, i) => `${i + 1}) ${st.n || "∞"}× ${[...st.badges, ...(st.promoBadge ? [st.promoBadge] : [])].map(t).join(", ")}`).join("; ");
+  const list = [...p.badges, ...(p.promoBadge ? [p.promoBadge] : [])].map(t);
   return list.join(", ") || "нет";
 }
 // 2.1.61 (owner 05.12): fake codes from the bot. «фейк скример [кол-во|∞] [7д|12ч] [заметка]»,
 // «фейк текст <текст до 300 символов>», or a photo with that caption (the picture goes with the text).
+// 2.1.63 (owner 05.12: «на фейк-промо видео со звуком ставить»): a video the owner sent → the server's /promo/video.
+// The Bot API hands a bot files up to 20 MB.
+function videoFileOf(msg) {
+  if (msg.video) return msg.video;
+  if (msg.document && /^video\/(mp4|quicktime)$/.test(msg.document.mime_type || "")) return msg.document;
+  return null;
+}
+async function uploadPromoVideo(file) {
+  if (file.file_size && file.file_size > 20 * 1024 * 1024) throw new Error("видео больше 20 МБ: Telegram не отдаёт боту такие файлы, сожми его");
+  const f = await tg("getFile", { file_id: file.file_id });
+  const buf = Buffer.from(await (await fetch(`https://api.telegram.org/file/bot${TOKEN}/${f.file_path}`)).arrayBuffer());
+  const up = await fetch(`${BADGES_BASE}/promo/video`, { method: "POST", headers: { authorization: `Bearer ${WT}`, "content-type": "video/mp4" }, body: buf });
+  const j = await up.json().catch(() => ({}));
+  if (!up.ok) throw new Error(j.error === "not an mp4" ? "это не MP4/MOV" : j.error || `HTTP ${up.status}`);
+  return j.url;
+}
+async function fakeVideo(chat, from, file, text, { uses = 1, until = null, count = 1, notify = false, note = "" } = {}) {
+  let url;
+  try { url = await uploadPromoVideo(file); } catch (err) { return send(chat, `Видео не загрузилось: ${esc(err.message)}.`); }
+  const fake = { kind: "video", video: url, ...(text ? { text: text.slice(0, 300) } : {}) };
+  const r = await badgesApi("POST", "/promo", { badges: [], promoBadge: null, uses, until, count, notify, note, fake, by: from.username || "owner" });
+  console.log(`fake video promo ${r.codes.join(",")} created by tg ${from.id}`);
+  const head = r.codes.length > 1 ? `🎬 Коды (${r.codes.length}):\n` + r.codes.map((c) => `<code>${c}</code>`).join("\n") : `🎬 <code>${r.code}</code>`;
+  return send(chat, `${head}\nФейк: видео со звуком${text ? ` и текст «${esc(text.slice(0, 60))}»` : ""}\n` +
+    `Активаций: ${uses || "без лимита"} · срок: ${until ? "до " + dateRu(until) + " МСК" : "без срока"}${notify ? " · активации в ЛС" : ""}`);
+}
+
 async function fakePromo(msg, args, photo) {
-  const m = args.match(/^(скример|текст)\s*([\s\S]*)$/i);
-  if (!m) return send(msg.chat.id, "Напиши: <code>фейк скример [кол-во|∞] [7д]</code> или <code>фейк текст …</code> (можно фото с такой подписью).");
-  const kind = m[1].toLowerCase() === "скример" ? "screamer" : "text";
+  const m = args.match(/^(скример|текст|видео)\s*([\s\S]*)$/i);
+  if (!m) return send(msg.chat.id, "Напиши: <code>фейк скример [кол-во|∞] [7д]</code>, <code>фейк текст …</code> (можно фото с такой подписью) или пришли видео с подписью <code>фейк видео [кол-во|∞] [7д] [текст]</code>.");
+  const kind = { "скример": "screamer", "текст": "text", "видео": "video" }[m[1].toLowerCase()];
   let rest = m[2].trim(), uses = 1, until = null;
-  if (kind === "screamer") {
-    for (const w of rest.split(/\s+/).filter(Boolean)) {
+  if (kind === "screamer" || kind === "video") {
+    const words = rest.split(/\s+/).filter(Boolean);
+    let i = 0;
+    for (; i < words.length; i++) {
+      const w = words[i];
       if (/^\d+$/.test(w)) uses = Number(w);
       else if (w === "∞" || w === "безлимит") uses = 0;
       else if (/^\d+[дч]$/.test(w)) until = Math.floor(Date.now() / 1000) + Number(w.slice(0, -1)) * (w.endsWith("д") ? 86400 : 3600);
+      else break;
     }
-    rest = "";
+    rest = kind === "video" ? words.slice(i).join(" ") : "";
+  }
+  if (kind === "video") {
+    const file = videoFileOf(msg);
+    if (!file) return send(msg.chat.id, "Пришли само видео с подписью <code>фейк видео [кол-во|∞] [7д] [текст]</code> или нажми «🎬 Фейк-видео» в форме «промокод».");
+    return fakeVideo(msg.chat.id, msg.from, file, rest, { uses, until });
   }
   if (kind === "text" && !rest) return send(msg.chat.id, "Нужен текст после «фейк текст».");
   const fake = { kind, ...(kind === "text" ? { text: rest.slice(0, 300) } : {}) };
@@ -813,7 +898,7 @@ async function promoCommand(msg, args) {
   if (asCode) return promoInfo(msg.chat.id, words[0].toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^(.{4})(.{4})(.{4})$/, "$1-$2-$3"));
   if (!words.length) return send(msg.chat.id, "Напиши: <code>промокод значки [кол-во|∞] [7д|12ч] [обычный|секретный|без] [заметка]</code>");
   const badges = words[0] === "-" ? [] : words[0].split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
-  const unknown = badges.filter((b) => !TITLES[b] || b === "owner");
+  const unknown = badges.filter((b) => (!TITLES[b] && !(b.startsWith("font:") && PW_FONTS.some(([f]) => "font:" + f === b))) || b === "owner");
   if (unknown.length) return send(msg.chat.id, `Нет таких значков: ${esc(unknown.join(", "))}.\nЕсть: <code>${CATALOG.map(([b]) => b).join(", ")}</code>`);
   let uses = 1, until = null, kind = "без", i = 1;   // 2.1.54 (owner 03.12): no промокодер badge unless asked
   for (; i < words.length; i++) {
@@ -861,6 +946,220 @@ async function promoInfo(chat, code, editOf) {
   if (editOf) return tg("editMessageText", { ...editOf, text, parse_mode: "HTML", ...NO_PREVIEW, ...(markup ? { reply_markup: markup } : {}) }).catch(() => {});
   return send(chat, text, markup ? { reply_markup: markup } : {});
 }
+
+// ---------- 2.1.63 (owner 05.12: «создание промокодов в боте сделай кнопками»; «первая активация — саппорт, вторая уже
+// другой бейдж»; «каждая активация кода — мне в ЛС, если при создании я поставлю такой переключатель») ----------
+// «промокод» with nothing after it opens the form below; the text form «промокод значки …» still works.
+// A draft lives in memory per chat: the badges and frames picked, activations, codes, term, the промокодер badge, the
+// switch for messages on every activation, a note, and the steps already added (plan, promo.js).
+const PW_FRAMES = [["catears", "Кошачьи ушки (2 вида)"], ["tilkayo", "Тилькайо-коната"], ["lace", "Кружево"], ["patpat", "Pat-Pat"]];
+const PW_KIND = [[null, "без"], ["promocoder", "обычный"], ["promocoder_secret", "секретный"]];
+const pwDrafts = new Map();   // chat id -> draft
+// 2.1.64: stickers for profiles (server profile.mjs) — in the form too, as «cosmetic:<id>»
+let cosmeticsCache = { at: 0, list: [] };
+async function cosmeticsList() {
+  if (Date.now() - cosmeticsCache.at < 60_000) return cosmeticsCache.list;
+  const r = await fetch(`${BADGES_BASE}/cosmetics.json`);
+  const list = r.ok ? await r.json() : [];
+  cosmeticsCache = { at: Date.now(), list: Array.isArray(list) ? list : [] };
+  return cosmeticsCache.list;
+}
+// 2.1.67 (owner 07.12: «сделай более удобное создание промокодов»): one tab of rewards at a time instead of every button at
+// once, Sky tokens in the form, ready-made presets, «как прошлый» (the last form created, kept on disk) and the number of
+// activations typed in as a message.
+const pwNew = () => ({ pick: [], tokens: 0, tab: "b", screen: "main", more: false, uses: 1, count: 1, days: 0, kind: 0, notify: false, note: "", steps: [],
+  awaitNote: false, awaitVideo: false, awaitUses: false, msg: 0 });
+let pwLast = load("promo-last.json", null);
+// 2.1.68 (owner 07.12, night: «более удобное универсальное создание промокодов»): one main screen (what it gives, activations,
+// term, codes, create) and the rewards picked on a second screen by kind; fonts are a reward too; tokens are gone.
+// 22.12: the seven fonts of the mod 2.1.176 in its order; googlesans and sfexpanded are no longer offered by the mod
+const PW_FONTS = [["all", "Все шрифты"], ["mono", "Моно"], ["poster", "Плакатный"], ["lilita", "Лилита"], ["minecraft", "Майнкрафт"],
+  ["lobster", "Лобстер"], ["russo", "Руссо"], ["hand", "Рукописный"]];
+const PW_PRESETS = [["sup", "⭐ Supporter", { pick: ["supporter"] }], ["fonts", "🔤 Все шрифты", { pick: ["font:all"] }]];
+const pwTitle = (b) => b.startsWith("tokens:") ? `${b.slice(7)} токенов` : b === "font:all" ? "все шрифты ника" : b.startsWith("font:") ? "шрифт ника " + ((PW_FONTS.find(([id]) => id === b.slice(5)) || [0, b.slice(5)])[1]) : b.startsWith("frame:") ? ((PW_FRAMES.find(([id]) => id === b.slice(6)) || [0, b.slice(6)])[1])
+  : b.startsWith("cosmetic:") ? "стикер " + ((cosmeticsCache.list.find((c) => c.id === b.slice(9)) || {}).name || b.slice(9)) : (TITLES[b] || b);
+function pwText(d) {
+  const cur = [...d.pick, ...(d.tokens ? [`tokens:${d.tokens}`] : []), ...(PW_KIND[d.kind][0] ? [PW_KIND[d.kind][0]] : [])].map(pwTitle).join(", ") || "ничего";
+  const lines = ["🎟 <b>Новый промокод</b>", ""];
+  d.steps.forEach((st, i) => lines.push(`Ступень ${i + 1}: ${st.n ? `${st.n} актив.` : "все дальше"} → ${esc([...st.badges, ...(st.promoBadge ? [st.promoBadge] : [])].map(pwTitle).join(", "))}`));
+  lines.push(`${d.steps.length ? `Ступень ${d.steps.length + 1}: ` : "Выдаёт: "}${esc(cur)}`,
+    `Активаций${d.steps.length ? " на ступени" : " у кода"}: ${d.uses || "без лимита"}`,
+    `Кодов: ${d.count} · срок: ${d.days ? d.days + " дн." : "без срока"}`,
+    `Каждая активация мне в ЛС: ${d.notify ? "да" : "нет"}`);
+  if (d.note) lines.push(`Заметка: ${esc(d.note)}`);
+  if (d.awaitNote) lines.push("", "Пришли текст заметки следующим сообщением.");
+  if (d.awaitUses) lines.push("", "Пришли число активаций следующим сообщением (0 — без лимита).");
+  if (d.awaitVideo) lines.push("", "🎬 Пришли видео со звуком (MP4 или MOV, до 20 МБ). Подпись к нему станет текстом под видео. Код ничего не выдаёт: число активаций, кодов, срок и «активации в ЛС» берутся из этой формы.");
+  return lines.join("\n");
+}
+function pwKeyboard(d) {
+  const rows = [];
+  const mark = (on, t) => (on ? "✅ " : "") + t;
+  if (d.screen === "pick") {
+    const tabs = [["b", "Значки"], ["f", "Рамки"], ["t", "Шрифты"], ["s", "Стикеры"]];
+    const kindOf = (x) => (x.startsWith("frame:") ? "f" : x.startsWith("font:") ? "t" : x.startsWith("cosmetic:") ? "s" : "b");
+    rows.push(tabs.map(([t, name]) => {
+      const n = d.pick.filter((x) => kindOf(x) === t).length;
+      return { text: `${d.tab === t ? "▸ " : ""}${name}${n ? ` (${n})` : ""}`, callback_data: `pw:tab:${t}` };
+    }));
+    const items = d.tab === "f" ? PW_FRAMES.map(([f, t]) => ["frame:" + f, t])
+      : d.tab === "t" ? PW_FONTS.map(([f, t]) => ["font:" + f, t])
+      : d.tab === "s" ? cosmeticsCache.list.map((c) => ["cosmetic:" + c.id, c.name]) : CATALOG.map(([b, t]) => [b, t]);
+    for (let i = 0; i < items.length; i += 3) rows.push(items.slice(i, i + 3).map(([b, t]) => ({ text: mark(d.pick.includes(b), t), callback_data: `pw:t:${b}` })));
+    if (!items.length) rows.push([{ text: "Стикеров пока нет", callback_data: "pw:tab:s" }]);
+    rows.push([{ text: "✅ Готово", callback_data: "pw:scr:main" }]);
+    return { inline_keyboard: rows };
+  }
+  rows.push([...PW_PRESETS.map(([id, t]) => ({ text: t, callback_data: `pw:p:${id}` })), ...(pwLast ? [{ text: "↩ Как прошлый", callback_data: "pw:p:last" }] : [])]);
+  rows.push([{ text: `🎁 Выбрать награды${d.pick.length ? ` (${d.pick.length})` : ""}`, callback_data: "pw:scr:pick" }]);
+  rows.push([...[1, 10, 100].map((n) => ({ text: mark(d.uses === n, `${n}`), callback_data: `pw:u:${n}` })),
+    { text: mark(d.uses === 0, "∞"), callback_data: "pw:u:inf" }, { text: `✏️ ${[0, 1, 10, 100].includes(d.uses) ? "своё" : d.uses}`, callback_data: "pw:u:0" }]);
+  rows.push([0, 1, 7, 30].map((n) => ({ text: mark(d.days === n, n ? `${n} дн.` : "без срока"), callback_data: `pw:d:${n}` })));
+  rows.push([1, 5, 10, 25].map((n) => ({ text: mark(d.count === n, `${n} код${n === 1 ? "" : n < 5 ? "а" : "ов"}`), callback_data: `pw:c:${n}` })));
+  rows.push([{ text: d.more ? "▴ Меньше настроек" : "⚙️ Ещё настройки", callback_data: "pw:more" }]);
+  if (d.more) {
+    rows.push([{ text: `Промокодер: ${PW_KIND[d.kind][1]}`, callback_data: "pw:k" }, { text: `${d.notify ? "🔔" : "🔕"} Активации в ЛС`, callback_data: "pw:n" }]);
+    rows.push([{ text: "📝 Заметка", callback_data: "pw:note" }, { text: "➕ Ступень", callback_data: "pw:s" }]);
+    rows.push([{ text: d.awaitVideo ? "🎬 Жду видео (нажми, чтобы отменить)" : "🎬 Фейк-видео", callback_data: "pw:v" }]);
+  }
+  rows.push([{ text: "✅ Создать", callback_data: "pw:ok" }, { text: "Отмена", callback_data: "pw:x" }]);
+  return { inline_keyboard: rows };
+}
+async function pwShow(chat, d) {
+  const body = { text: pwText(d), parse_mode: "HTML", ...NO_PREVIEW, reply_markup: pwKeyboard(d) };
+  if (d.msg) { await tg("editMessageText", { chat_id: chat, message_id: d.msg, ...body }).catch(() => {}); return; }
+  const m = await tg("sendMessage", { chat_id: chat, ...body });
+  d.msg = m.message_id;
+}
+async function promoWizard(msg) {
+  await cosmeticsList().catch(() => []);
+  const d = pwNew();
+  pwDrafts.set(String(msg.chat.id), d);
+  return pwShow(msg.chat.id, d);
+}
+// 2.1.64: «стикер <id> <название>» on a PNG/JPEG (as a file keeps the transparency) adds or replaces a sticker;
+// «стикер <id> удалить» removes it from the catalog (those who have it keep it in their inventory).
+async function addSticker(msg, id, name) {
+  if (!id || /^\d+$/.test(id)) return send(msg.chat.id, "Пришли картинку (лучше PNG файлом, с прозрачностью) с подписью <code>стикер id Название</code>, id — латиница и цифры.");
+  id = id.toLowerCase();
+  const api = async (path, body, raw) => {
+    const r = await fetch(`${BADGES_BASE}${path}`, { method: "POST", headers: { authorization: `Bearer ${WT}`, ...(raw ? {} : { "content-type": "application/json" }) }, body: raw || JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    return j;
+  };
+  try {
+    if (/^удалить$/i.test(String(name || "").trim())) {
+      await api("/cosmetics", { id, remove: true });
+      cosmeticsCache.at = 0;
+      return send(msg.chat.id, `Стикер <code>${esc(id)}</code> убран из каталога.`);
+    }
+    const file = imageFileOf(msg);
+    if (!file) return send(msg.chat.id, "Нужна сама картинка с этой подписью (PNG файлом сохранит прозрачность).");
+    await api("/cosmetics", { id, name: (name || id).trim() });
+    const f = await tg("getFile", { file_id: file.file_id });
+    const buf = Buffer.from(await (await fetch(`https://api.telegram.org/file/bot${TOKEN}/${f.file_path}`)).arrayBuffer());
+    const r = await api(`/cosmetics/${id}/img`, null, buf);
+    cosmeticsCache.at = 0;
+    console.log(`sticker ${id} set by tg ${msg.from.id}`);
+    return send(msg.chat.id, `✨ Стикер <code>${esc(id)}</code> «${esc(r.item.name)}» в каталоге. Выдать: форма «промокод», кнопка «✨ ${esc(r.item.name)}».`);
+  } catch (err) { return send(msg.chat.id, `Стикер не добавился: ${esc(err.message)}.`); }
+}
+
+// The video sent after «🎬 Фейк-видео»: a fake code with the form's activations, codes, term, switch and note.
+async function pwVideo(msg) {
+  const d = pwDrafts.get(String(msg.chat.id));
+  if (!d || !d.awaitVideo) return false;
+  const file = videoFileOf(msg);
+  if (!file) return false;
+  pwDrafts.delete(String(msg.chat.id));
+  tg("editMessageText", { chat_id: msg.chat.id, message_id: d.msg, text: "Создаю фейк-видео…" }).catch(() => {});
+  await fakeVideo(msg.chat.id, msg.from, file, String(msg.caption || "").trim(), {
+    uses: d.uses, count: d.count, notify: d.notify, note: d.note,
+    until: d.days ? Math.floor(Date.now() / 1000) + d.days * 86400 : null });
+  return true;
+}
+// The note typed after «Заметка», or the number of activations after a tap on «Активаций».
+async function pwNote(msg) {
+  const d = pwDrafts.get(String(msg.chat.id));
+  if (!d) return false;
+  if (d.awaitUses) {
+    const n = String(msg.text || "").trim().match(/^(\d{1,6}|∞)$/);
+    if (!n) return false;
+    d.awaitUses = false;
+    d.uses = n[1] === "∞" ? 0 : Number(n[1]);
+    tg("deleteMessage", { chat_id: msg.chat.id, message_id: msg.message_id }).catch(() => {});
+    await pwShow(msg.chat.id, d);
+    return true;
+  }
+  if (!d.awaitNote) return false;
+  d.awaitNote = false;
+  d.note = String(msg.text || "").trim().slice(0, 200);
+  tg("deleteMessage", { chat_id: msg.chat.id, message_id: msg.message_id }).catch(() => {});
+  await pwShow(msg.chat.id, d);
+  return true;
+}
+async function pwCallback(cb, a, b) {
+  const chat = String(cb.message.chat.id);
+  let d = pwDrafts.get(chat);
+  if (!d || d.msg !== cb.message.message_id) return answer(cb, "Эта форма устарела. Напиши «промокод» ещё раз.", true);
+  const stepNow = () => ({ n: d.uses, badges: [...d.pick, ...(d.tokens ? [`tokens:${d.tokens}`] : [])], promoBadge: PW_KIND[d.kind][0] });
+  if (a === "t") {
+    const known = CATALOG.some(([x]) => x === b) || PW_FRAMES.some(([f]) => "frame:" + f === b) || PW_FONTS.some(([f]) => "font:" + f === b) || cosmeticsCache.list.some((c) => "cosmetic:" + c.id === b);
+    if (!known) return answer(cb);
+    d.pick = d.pick.includes(b) ? d.pick.filter((x) => x !== b) : [...d.pick, b];
+    if (b === "font:all" && d.pick.includes(b)) d.pick = d.pick.filter((x) => !x.startsWith("font:") || x === b);   // «все» covers the rest
+    else if (b.startsWith("font:") && d.pick.includes(b)) d.pick = d.pick.filter((x) => x !== "font:all");
+  } else if (a === "tab") d.tab = ["b", "f", "t", "s"].includes(b) ? b : "b";
+  else if (a === "scr") d.screen = b === "pick" ? "pick" : "main";
+  else if (a === "more") d.more = !d.more;
+  else if (a === "tk") d.tokens = b === "clr" ? 0 : b === "0" ? d.tokens : Math.min(999999, (d.tokens || 0) + Number(b));
+  else if (a === "p") {
+    const pre = b === "last" ? pwLast : (PW_PRESETS.find(([id]) => id === b) || [])[2];
+    if (!pre) return answer(cb);
+    Object.assign(d, pwNew(), b === "last" ? pre : { ...pre, pick: [...(pre.pick || [])] }, { msg: d.msg, steps: b === "last" ? [...(pre.steps || [])] : [], tokens: 0 });
+  } else if (a === "u") {
+    if (b === "0") { d.awaitUses = !d.awaitUses; d.awaitNote = false; d.awaitVideo = false; }
+    else d.uses = b === "+" ? d.uses + 1 : b === "-" ? Math.max(0, d.uses - 1) : b === "inf" ? 0 : Number(b);
+  } else if (a === "c") d.count = [1, 5, 10, 25].includes(Number(b)) ? Number(b) : 1;
+  else if (a === "d") d.days = [0, 1, 7, 30].includes(Number(b)) ? Number(b) : 0;
+  else if (a === "k") d.kind = (d.kind + 1) % PW_KIND.length;
+  else if (a === "n") d.notify = !d.notify;
+  else if (a === "note") { d.awaitNote = true; d.awaitVideo = false; d.awaitUses = false; }
+  else if (a === "v") { d.awaitVideo = !d.awaitVideo; d.awaitNote = false; }
+  else if (a === "s") {
+    const st = stepNow();
+    if (!st.badges.length && !st.promoBadge) return answer(cb, "Сначала выбери, что даёт эта ступень.", true);
+    if (!st.n) return answer(cb, "У ступени перед следующей нужно число активаций, не ∞.", true);
+    d.steps.push(st);
+    d.pick = []; d.tokens = 0; d.kind = 0; d.uses = 1;
+  } else if (a === "x") {
+    pwDrafts.delete(chat);
+    await tg("editMessageText", { chat_id: chat, message_id: d.msg, text: "Создание промокода отменено." }).catch(() => {});
+    return answer(cb);
+  } else if (a === "ok") {
+    const st = stepNow();
+    const hasCur = st.badges.length || st.promoBadge;
+    if (!hasCur && !d.steps.length) return answer(cb, "Сначала «🎁 Выбрать награды»: значок, рамку, шрифт или стикер.", true);
+    const plan = d.steps.length ? [...d.steps, ...(hasCur ? [st] : [])] : null;
+    const body = { by: cb.from.username || "owner", note: d.note, count: d.count, notify: d.notify,
+      until: d.days ? Math.floor(Date.now() / 1000) + d.days * 86400 : null,
+      ...(plan ? { plan, badges: [], promoBadge: null } : { badges: st.badges, promoBadge: st.promoBadge, uses: d.uses }) };
+    let r;
+    try { r = await badgesApi("POST", "/promo", body); } catch (err) { return answer(cb, "Не создался: " + err.message.slice(0, 150), true); }
+    pwDrafts.delete(chat);
+    pwLast = { pick: d.pick, tokens: d.tokens, uses: d.uses, count: d.count, days: d.days, kind: d.kind, notify: d.notify, note: d.note, steps: d.steps };
+    save("promo-last.json", pwLast);
+    console.log(`promo ${r.codes.join(",")} created by tg ${cb.from.id} (form)`);
+    const head = r.codes.length > 1 ? `🎟 Коды (${r.codes.length}):\n` + r.codes.map((c) => `<code>${c}</code>`).join("\n") : `🎟 <code>${r.code}</code>`;
+    await tg("editMessageText", { chat_id: chat, message_id: d.msg, parse_mode: "HTML", ...NO_PREVIEW,
+      text: `${head}\n\n${pwText({ ...d, awaitNote: false, awaitUses: false }).split("\n").slice(2).join("\n")}` }).catch(() => {});
+    return answer(cb, "Создано");
+  }
+  await pwShow(chat, d);
+  return answer(cb);
+}
+
 
 // ---------- Sky Patcher accounts (2.1.21, owner 24.11: «привязать телеграм: тебя перекинет в бота, он предложит
 // «привязать аккаунт?» … я могу в бота ввести юзернейм телеграм и выдать бета-тест, только если привязан тг»). The account
@@ -948,6 +1247,252 @@ async function unlinkTg(msg, raw) {
   return send(msg.chat.id, `Telegram ${esc(name)} отвязан от @${esc(json.handle)}.`);
 }
 
+// 2.1.63 (owner 05.12: «я бота в skytok дискус пригласил, пусть он там, если баги видит, пересылает на сервер»): in any
+// group the bot is in (not the supporters' chat), a message that speaks of a bug — or answers one — is kept in
+// /var/lib/skytok/bugs-chat/<YYYY-MM-DD>.jsonl, a photo next to it (<date>/<chat>-<msg>.jpg). The bot needs to see group
+// messages: admin in the group, or privacy mode off in @BotFather.
+const BUG_WORDS = /баг|ошибк|вылет|краш|краш|падает|не работа|не грузит|не загруж|не открыва|не показыва|не видно|завис|лаг|глюч|слома|пропал|не могу|не получается|не приход|bug|crash|error|broken|freez/i;
+const BUGS_CHAT = path.join(process.env.SKYTOK_DATA || "/var/lib/skytok", "bugs-chat");
+async function groupBug(msg) {
+  if (supportChat && String(msg.chat.id) === supportChat.id) return;
+  const text = String(msg.text || msg.caption || "").trim();
+  const reply = msg.reply_to_message ? String(msg.reply_to_message.text || msg.reply_to_message.caption || "") : "";
+  if (!text && !msg.photo) return;
+  if (!BUG_WORDS.test(text) && !(reply && BUG_WORDS.test(reply))) return;
+  const day = new Date().toISOString().slice(0, 10);
+  fs.mkdirSync(path.join(BUGS_CHAT, day), { recursive: true, mode: 0o700 });
+  let photo = null;
+  if (msg.photo?.length) {
+    try {
+      const f = await tg("getFile", { file_id: msg.photo[msg.photo.length - 1].file_id });
+      const buf = Buffer.from(await (await fetch(`https://api.telegram.org/file/bot${TOKEN}/${f.file_path}`)).arrayBuffer());
+      if (buf.length < 8 * 1024 * 1024) { photo = path.join(BUGS_CHAT, day, `${String(msg.chat.id).replace("-", "")}-${msg.message_id}.jpg`); fs.writeFileSync(photo, buf, { mode: 0o600 }); }
+    } catch (err) { console.error("group bug photo:", err.message); }
+  }
+  const rec = { at: new Date(msg.date * 1000).toISOString(), chat: msg.chat.title || String(msg.chat.id), chat_id: msg.chat.id, msg: msg.message_id,
+    from: msg.from.username ? "@" + msg.from.username : [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" "), from_id: msg.from.id,
+    text: text.slice(0, 4000), ...(reply ? { reply_to: reply.slice(0, 500) } : {}), ...(photo ? { photo } : {}) };
+  fs.appendFileSync(path.join(BUGS_CHAT, day + ".jsonl"), JSON.stringify(rec) + "\n", { mode: 0o600 });
+}
+
+// ---------- 2.1.65 (owner 06.12): Sky tokens and gifts for the owner (server vps/economy.mjs, owner token) ----------
+async function econApi(method, pathname, body, raw) {
+  const r = await fetch(`${BADGES_BASE}${pathname}`, {
+    method, headers: { authorization: `Bearer ${WT}`, ...(raw ? {} : { "content-type": "application/json" }) },
+    ...(raw ? { body: raw } : body ? { body: JSON.stringify(body) } : {}),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+// 2.1.68 (owner 07.12, night: «систему подарков, скайтокенов удали полностью»): the commands are off, the help says nothing.
+const ECON_OFF = true;
+const ECON_HELP_FULL = "\n\nСкай-токены и подарки:" +
+  "\n• <code>токены @ник +100 [причина]</code> / <code>-50</code>: начислить или снять" +
+  "\n• <code>подарки</code>: обычные и коллекционные, проданные, рынок" +
+  "\n• <code>коллекционный id цена тираж цена_улучшения Название</code>: создать или поменять" +
+  "\n• PNG файлом с подписью <code>модель id_подарка id_модели шанс Название</code>: модель коллекционного" +
+  "\n• PNG файлом с подписью <code>картинка подарка id</code>: картинка обычного или коллекционного" +
+  "\n• <code>улучшение id вкл</code> / <code>выкл</code> / <code>25.12 18:00</code> (МСК): открыть улучшение" +
+  "\n• <code>обмен badge:old 150</code> / <code>frame:lace 350</code>: цена обмена (0 — нельзя)";
+const ECON_HELP = ECON_OFF ? "" : ECON_HELP_FULL;
+async function econCommand(msg, text) {
+  const chat = msg.chat.id;
+  try {
+    let m = text.match(/^токены\s+(@?\S+)\s+([+-]?\d{1,7})(?:\s+([\s\S]{1,60}))?$/i);
+    if (m) {
+      const { uid, profile, notFound, bad } = await resolve(m[1]);
+      if (bad || !uid) return send(chat, notFound ? `Не нашёл @${esc(notFound)} в TikTok.` : "Пришли @юзернейм или ID.");
+      const r = await econApi("POST", "/admin/tokens", { uid, delta: Number(m[2]), reason: m[3] || "владелец" });
+      return send(chat, `🪙 @${esc(profile?.uniqueId || uid)}: ${r.delta > 0 ? "+" : ""}${r.delta}, баланс ${r.balance}.`);
+    }
+    if (/^подарки$/i.test(text)) {
+      const d = await econApi("GET", "/admin/gifts.json");
+      const reg = Object.entries(d.regular).map(([id, g]) => `<code>${id}</code> ${esc(g.name)} · ${g.price}${g.hidden ? " (скрыт)" : ""}`);
+      const col = Object.entries(d.collectible).map(([id, g]) => `<code>${id}</code> ${esc(g.name)} · ${g.price} · продано ${g.sold || 0}/${g.supply} · улучшено ${g.upgradedCount || 0}` +
+        ` · модели ${(g.models || []).length} · улучшение ${g.upgrade ? (g.upgrade.enabled ? "открыто" : g.upgrade.openAt ? "с " + dateRu(Math.floor(g.upgrade.openAt / 1000)) : "закрыто") + ` за ${g.upgrade.price}` : "нет"}`);
+      return send(chat, `🎁 <b>Обычные</b>\n${reg.join("\n")}\n\n✨ <b>Коллекционные</b>\n${col.join("\n") || "пока нет"}\n\nНа рынке: ${d.market}` + ECON_HELP);
+    }
+    m = text.match(/^коллекционный\s+([a-z0-9_-]{1,32})\s+(\d{1,7})\s+(\d{1,7})\s+(\d{1,7})\s+([\s\S]{1,40})$/i);
+    if (m) {
+      const r = await econApi("POST", "/admin/gifts", { id: m[1].toLowerCase(), price: Number(m[2]), supply: Number(m[3]), name: m[5].trim(),
+        upgrade: { enabled: false, price: Number(m[4]) } });
+      return send(chat, `✨ <code>${esc(m[1].toLowerCase())}</code> «${esc(r.gift.name)}»: цена ${r.gift.price}, тираж ${r.gift.supply}, улучшение ${r.gift.upgrade.price} (закрыто).\n` +
+        `Дальше модели: PNG файлом с подписью <code>модель ${esc(m[1].toLowerCase())} id шанс Название</code>, потом <code>улучшение ${esc(m[1].toLowerCase())} вкл</code>.`);
+    }
+    m = text.match(/^улучшение\s+([a-z0-9_-]{1,32})\s+(вкл|выкл|(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?(?:\s+(\d{1,2}):(\d{2}))?)$/i);
+    if (m) {
+      let up;
+      if (/^вкл$/i.test(m[2])) up = { enabled: true };
+      else if (/^выкл$/i.test(m[2])) up = { enabled: false };
+      else {
+        const y = Number(m[5] || new Date().getFullYear());
+        const at = Date.UTC(y, Number(m[4]) - 1, Number(m[3]), Number(m[6] || 0) - 3, Number(m[7] || 0));   // МСК = UTC+3
+        if (!(at > Date.now())) return send(chat, "Дата должна быть в будущем.");
+        up = { enabled: false, openAt: at };
+      }
+      const r = await econApi("POST", "/admin/gifts", { id: m[1].toLowerCase(), upgrade: up });
+      const u = r.gift.upgrade;
+      return send(chat, `✨ <code>${esc(m[1].toLowerCase())}</code>: улучшение ${u.enabled ? "открыто" : u.openAt ? "откроется " + dateRu(Math.floor(u.openAt / 1000)) + " МСК" : "закрыто"} (цена ${u.price}).`);
+    }
+    m = text.match(/^обмен\s+((?:badge|frame):[a-z0-9_-]{1,40})\s+(\d{1,7})$/i);
+    if (m) {
+      await econApi("POST", "/admin/exchange", { prices: { [m[1].toLowerCase()]: Number(m[2]) } });
+      return send(chat, `🔁 ${esc(m[1].toLowerCase())}: ${Number(m[2]) ? Number(m[2]) + " токенов" : "обмен закрыт"}.`);
+    }
+  } catch (err) { return send(chat, `Не получилось: ${esc(err.message)}.`); }
+  return null;
+}
+// PNG with a caption: a collectible's model or a gift's picture.
+async function econPicture(msg, caption) {
+  let m = caption.match(/^модель\s+([a-z0-9_-]{1,32})\s+([a-z0-9_-]{1,32})\s+(\d{1,3}(?:[.,]\d{1,2})?)\s+([\s\S]{1,40})$/i);
+  const pic = caption.match(/^картинка\s+подарка\s+([a-z0-9_-]{1,32})$/i);
+  if (!m && !pic) return null;
+  const file = msg.document && /png$/i.test(msg.document.mime_type || msg.document.file_name || "") ? msg.document : null;
+  if (!file) return send(msg.chat.id, "Нужен PNG файлом (как документ), чтобы сохранилась прозрачность.");
+  try {
+    const f = await tg("getFile", { file_id: file.file_id });
+    const buf = Buffer.from(await (await fetch(`https://api.telegram.org/file/bot${TOKEN}/${f.file_path}`)).arrayBuffer());
+    if (m) {
+      const q = new URLSearchParams({ mid: m[2].toLowerCase(), chance: m[3].replace(",", "."), name: m[4].trim() });
+      const r = await econApi("POST", `/admin/gifts/${m[1].toLowerCase()}/model?${q}`, null, buf);
+      return send(msg.chat.id, `✨ Модель <code>${esc(r.model.id)}</code> «${esc(r.model.name)}» (шанс ${r.model.chance}) у <code>${esc(m[1].toLowerCase())}</code>.`);
+    }
+    await econApi("POST", `/admin/gifts/${pic[1].toLowerCase()}/img`, null, buf);
+    return send(msg.chat.id, `🖼 Картинка подарка <code>${esc(pic[1].toLowerCase())}</code> сохранена.`);
+  } catch (err) { return send(msg.chat.id, `Не получилось: ${esc(err.message)}.`); }
+}
+
+// ---------- 2.1.65 (owner 06.12: «при донате на CloudTips люди получают номер заказа и чек; при отправке чека, номера
+// заказа и юзернейма бот сам выдаёт саппорта, 1 заказ = 1 саппорт») ----------
+// Anyone writes the bot (or opens t.me/SkyTok_Robot?start=support) a message:
+//   Заказ: <номер заказа CloudTips>
+//   TikTok: @username
+// with the receipt as a photo / file in the same message, or a link to the receipt. The bot checks the format, that the
+// order was not used and the TikTok account, then the owner confirms with one button (a screenshot proves nothing by
+// itself: amount ≥ 200 ₽ and the recipient are for the owner to see). One order gives Supporter once.
+let supportOrders = load("support-orders.json", {});   // order -> {uid, handle, tg, at, state: "pending"|"done"|"no"}
+// 18.12 (owner, Saved 331124): donations moved from CloudTips to YooMoney. In SkyTok the badge comes by itself once the
+// owner turns on YooMoney's notifications (server/vps/donate.mjs); this receipt form stays as the manual way.
+const DONATE_URL = "https://yoomoney.ru/fundraise/1M8EDRAE15I.261218";
+const SUPPORT_HELP = `Значок Supporter даётся за донат от 200 ₽ через ЮMoney: ${DONATE_URL}\n\n` +
+  "Если значок не пришёл сам, пришли одним сообщением:\n\n" +
+  "<code>Номер операции: номер из чека ЮMoney\nTikTok: @твой_юзернейм</code>\n\n" +
+  "и приложи чек: скриншот или файл к этому же сообщению, либо ссылку на чек. Одна операция — один значок. " +
+  "Владелец проверит чек, значок придёт сам, бот напишет.";
+// 2.1.67 (owner 07.12: «пишут в директ канала… Номер заказа: / Юзернейм:»): the same form is taken in the channel's direct
+// messages (the bot is a channel admin with the right to manage them); the answers go back into that person's topic there.
+// A receipt is welcome but not required: the owner checks the order number in the CloudTips cabinet before the button.
+const SUPPORT_DIRECT_HELP = `Значок Supporter даётся за донат от 200 ₽ через ЮMoney: ${DONATE_URL}\n\nЕсли значок не пришёл сам, напиши сюда одним сообщением:\n\n` +
+  "<code>Номер операции: номер из чека ЮMoney\nЮзернейм: @твой_юзернейм_в_TikTok</code>\n\nЧек можно приложить к этому же сообщению. Одна операция — один значок.";
+function replyTo(msg) {
+  const topic = msg.direct_messages_topic?.topic_id;
+  return topic ? { chat: msg.chat.id, topic } : { chat: msg.chat.id };
+}
+const sendBack = (r, text, extra = {}) => send(r.chat, text, { ...(r.topic ? { direct_messages_topic_id: r.topic } : {}), ...extra });
+async function supportRequest(msg) {
+  const text = String(msg.text || msg.caption || "");
+  // 18.12: the mod (2.1.156, «Значок за поддержку» → «Пришли чек и ID») copies «SkyTok ID: <uid>\nTikTok: @<ник>\nЧек: …»;
+  // the uid is taken as written (a string, never a Number), «Чек:» may be empty when the receipt is a photo.
+  const sid = (text.match(/sky\s*tok\s*id[^\S\n]*[:#№]?[^\S\n]*(\d{1,30})(?!\d)/i) || [])[1];
+  const checkLine = ((text.match(/(?:^|\n)[^\S\n]*чек[^\S\n]*:[^\S\n]*([^\n]*)/i) || [])[1] || "").trim();
+  let order = (text.match(/(?:заказа?|операци[ия])[^\S\n]*[:#№]?[^\S\n]*([A-Za-z0-9-]{4,40})/i) || [])[1];
+  if (!order && sid) order = (checkLine.match(/^([A-Za-z0-9-]{4,40})(?:\s|$)/) || [])[1];
+  const handle = (text.match(/(?:tik\s*tok|юзернейм|username|ник)[^\S\n]*[:]?[^\S\n]*@?([A-Za-z0-9._]{2,24})/i) || [])[1];
+  if (sid) return supportById(msg, sid, handle, order, checkLine), true;
+  if (!order && !handle) return false;
+  const back = replyTo(msg), direct = !!back.topic;
+  const say = (t) => sendBack(back, t);
+  const chat = msg.chat.id;
+  const link = (text.match(/https?:\/\/\S+/) || [])[0];
+  const receipt = msg.photo?.length || msg.document || link;
+  if (!order || !handle || (!receipt && !direct)) return say("Не хватает " + [!order && "номера операции", !handle && "юзернейма TikTok", !receipt && !direct && "чека (скриншот, файл или ссылка)"].filter(Boolean).join(", ") + ".\n\n" + (direct ? SUPPORT_DIRECT_HELP : SUPPORT_HELP)), true;
+  const key = order.toUpperCase();
+  const prev = supportOrders[key];
+  if (prev && prev.state !== "no") return say(prev.state === "done" ? "Эта операция уже использована." : "Эта операция уже на проверке."), true;
+  const mine = Object.values(supportOrders).filter((o) => o.tg === String(msg.from.id) && Date.now() - o.at < 86400_000).length;
+  if (mine >= 5) return say("Слишком много заявок за сутки. Попробуй завтра."), true;
+  const { uid, profile, notFound } = await resolve(handle);
+  if (!uid) return say(`Не нашёл @${esc(notFound || handle)} в TikTok. Пришли точный юзернейм, как в профиле TikTok после @, вместе с номером операции ещё раз.`), true;
+  supportOrders[key] = { uid, handle: profile?.uniqueId || handle, tg: String(msg.from.id), tgName: msg.from.username || msg.from.first_name || "", at: Date.now(), state: "pending",
+    ...(direct ? { back } : {}) };
+  save("support-orders.json", supportOrders);
+  await tg("copyMessage", { chat_id: OWNER_ID, from_chat_id: chat, message_id: msg.message_id }).catch(() => {});
+  await send(OWNER_ID, `💖 Заявка на Supporter\nОперация: <code>${esc(key)}</code>\nTikTok: @${esc(supportOrders[key].handle)} (<code>${uid}</code>)\n` +
+    `От: ${msg.from.username ? "@" + esc(msg.from.username) : esc(msg.from.first_name || "")} (<code>${msg.from.id}</code>)${direct ? ", директ канала" : ""}\n` +
+    `Найди эту операцию в истории ЮMoney и проверь сумму от 200 ₽.${receipt ? "" : " Чека нет."}`,
+    { reply_markup: { inline_keyboard: [[{ text: "✅ Выдать Supporter", callback_data: `sp:${key}` }, { text: "✖ Отклонить", callback_data: `sx:${key}` }]] } });
+  return say(`Заявка принята: операция <code>${esc(key)}</code>, @${esc(supportOrders[key].handle)}. Как владелец проверит оплату, значок придёт сам.`), true;
+}
+// 18.12: the owner's donations summary (GET /donate/admin/stats on this machine, the owner's token).
+async function donateView() {
+  const s = await econApi("GET", "/donate/admin/stats");
+  const r = (k) => (k / 100).toLocaleString("ru-RU", { maximumFractionDigits: 2 });
+  const row = (name, x) => `<b>${name}</b>: ${x.payments} платеж(ей), ${r(x.paid_k)} ₽ от людей, зачислено ${r(x.credited_k)} ₽; ` +
+    `Supporter выдано ${x.supporters}; ждут сверки ${x.review}`;
+  // 19.12: YooMoney has no automatic withdrawal and no API for wallet → card (help pages 536232, 536332, 19.12): the
+  // owner withdraws by hand in the app («Переводы» → «На банковскую карту»), 3 % + 45 ₽, 100 ₽ … 75 000 ₽ a transfer.
+  const left = s.to_withdraw_k / 100;
+  const onCard = left >= 100 ? Math.floor((left - 45) / 1.03) : 0;
+  const text = "💖 <b>Донаты ЮMoney</b>\n\n" + [["Сегодня (МСК)", s.today], ["7 дней", s.week], ["30 дней", s.month], ["Всё время", s.all]]
+    .map(([n, x]) => row(n, x)).join("\n") +
+    `\n\n⭐ <b>Звёзды</b> (ручные отметки): сегодня ${s.today.stars}, 30 дней ${s.month.stars}, всё время ${s.all.stars}. ` +
+    "Отметить: <code>звёзды 100 @ник</code>." +
+    `\n\n<b>К выводу: ${r(s.to_withdraw_k)} ₽</b> (зачислено ${r(s.credited_k)} ₽, отмечено выведенным ${r(s.withdrawn_k)} ₽).` +
+    (onCard ? ` На карту придёт около ${onCard.toLocaleString("ru-RU")} ₽.` : "") +
+    "\nВывод только вручную: ЮMoney → «Переводы» → «На банковскую карту». Комиссия 3 % + 45 ₽, от 100 до 75 000 ₽ за перевод, " +
+    "100 000 ₽ в день. Автовывода и API вывода на карту у ЮMoney нет. После вывода отметь: <code>выведено 1500</code>." +
+    `\nАвтовыдача значка: ${s.config?.auto ? "включена" : "выключена (нужны кошелёк, секрет уведомлений и DONATE_AUTO=1 в /etc/skytok/env)"}.`;
+  return { text, markup: { inline_keyboard: [[{ text: "🔄 Обновить", callback_data: "dn" }, { text: "Кабинет ЮMoney", url: "https://yoomoney.ru/transfer" }]] } };
+}
+// A request by SkyTok ID (the mod's form): no TikTok lookup, the uid is the one the mod showed. Without an operation number
+// the key is the uid and the time; one open request per uid.
+async function supportById(msg, uid, handle, order, checkLine) {
+  const back = replyTo(msg), direct = !!back.topic;
+  const say = (t) => sendBack(back, t);
+  const link = (String(msg.text || msg.caption || "").match(/https?:\/\/\S+/) || [])[0];
+  const receipt = msg.photo?.length || msg.document || link || (checkLine && checkLine.length >= 4);
+  if (!receipt && !direct) return say("Не хватает чека: приложи скриншот или файл к этому же сообщению либо ссылку на чек.\n\n" + SUPPORT_HELP);
+  const open = Object.entries(supportOrders).find(([, o]) => o.uid === uid && o.state === "pending");
+  if (open) return say(`Заявка для SkyTok ID <code>${esc(uid)}</code> уже на проверке.`);
+  const key = order ? order.toUpperCase() : `ID${uid}-${Date.now().toString(36).toUpperCase()}`;
+  const prev = supportOrders[key];
+  if (prev && prev.state !== "no") return say(prev.state === "done" ? "Эта операция уже использована." : "Эта операция уже на проверке.");
+  const mine = Object.values(supportOrders).filter((o) => o.tg === String(msg.from.id) && Date.now() - o.at < 86400_000).length;
+  if (mine >= 5) return say("Слишком много заявок за сутки. Попробуй завтра.");
+  supportOrders[key] = { uid, handle: handle || uid, tg: String(msg.from.id), tgName: msg.from.username || msg.from.first_name || "", at: Date.now(), state: "pending",
+    byId: true, ...(direct ? { back } : {}) };
+  save("support-orders.json", supportOrders);
+  await tg("copyMessage", { chat_id: OWNER_ID, from_chat_id: msg.chat.id, message_id: msg.message_id }).catch(() => {});
+  await send(OWNER_ID, `💖 Заявка на Supporter (из SkyTok)\nSkyTok ID: <code>${esc(uid)}</code>${handle ? `, TikTok @${esc(handle)}` : ""}\n` +
+    `${order ? `Операция: <code>${esc(order)}</code>\n` : ""}От: ${msg.from.username ? "@" + esc(msg.from.username) : esc(msg.from.first_name || "")} (<code>${msg.from.id}</code>)${direct ? ", директ канала" : ""}\n` +
+    `Проверь перевод от 200 ₽ в истории ЮMoney.${checkLine ? `\nЧек: ${esc(checkLine.slice(0, 200))}` : ""}`,
+    { reply_markup: { inline_keyboard: [[{ text: "✅ Выдать Supporter", callback_data: `sp:${key}` }, { text: "✖ Отклонить", callback_data: `sx:${key}` }]] } });
+  return say(`Заявка принята: SkyTok ID <code>${esc(uid)}</code>. Как владелец проверит оплату, значок придёт сам.`);
+}
+async function supportDecision(cb, kind, key) {
+  const o = supportOrders[key];
+  if (!o) return answer(cb, "Заявки нет.");
+  if (o.state !== "pending") return answer(cb, o.state === "done" ? "Уже выдано." : "Уже отклонено.");
+  if (kind === "sp") {
+    await editEntry(o.uid, null, (en, doc) => {
+      if (!en.badges.includes("supporter")) { en.badges.push("supporter"); en.grants.supporter = grantRecord(doc); }
+    });
+    await noteGrant(o.uid, "supporter", cb.from);
+    econApi("POST", "/donate/admin/manual", { kind: "grant", uid: o.uid, note: key }).catch((err) => console.error("donate mark:", err.message));
+    o.state = "done";
+    sendBack(o.back || { chat: o.tg }, `Готово: ${o.byId && o.handle === o.uid ? `SkyTok ID <code>${esc(o.uid)}</code>` : "@" + esc(o.handle)} получил значок Supporter. Спасибо за поддержку! Значок появится в SkyTok в течение минуты.`).catch(() => {});
+  } else {
+    o.state = "no";
+    sendBack(o.back || { chat: o.tg }, `Заявку по операции <code>${esc(key)}</code> не подтвердили. Если это ошибка, пришли чек ещё раз или напиши владельцу.`).catch(() => {});
+  }
+  o.decided = Date.now();
+  save("support-orders.json", supportOrders);
+  await tg("editMessageText", { chat_id: cb.message.chat.id, message_id: cb.message.message_id, parse_mode: "HTML", ...NO_PREVIEW,
+    text: `${esc(cb.message.text || "")}\n\n${kind === "sp" ? "✅ Выдано" : "✖ Отклонено"}` }).catch(() => {});
+  return answer(cb, kind === "sp" ? "Supporter выдан" : "Отклонено");
+}
+
 async function onMessage(msg) {
   if (msg?.via_bot?.id === botId) { noteViaCard(msg); return; }   // a card sent «via @SkyTok_Robot» into a chat the bot is in
   if (!msg?.from || msg.from.is_bot) return;
@@ -969,11 +1514,30 @@ async function onMessage(msg) {
     save("support-chat.json", supportChat);
     return send(msg.chat.id, "Это чат поддержавших: бот будет принимать сюда людей с пропуском из SkyStore. Дай боту право приглашать участников.");
   }
-  if (!priv) return;
+  if (msg.chat.is_direct_messages) { if (!msg.sender_chat && !isAdmin(msg.from)) await supportRequest(msg); return; }   // the channel's direct messages: only the form
+  if (!priv) { await groupBug(msg).catch((err) => console.error("group bug:", err.message)); return; }
 
   const low = text.toLowerCase();
   const link = text.match(/^\/start\s+link_([a-z0-9]{16})$/);
   if (link) return startLink(msg, link[1]);
+  // 20.12 SkyID: sign-in or adding Telegram on skytok.site/id — the person who pressed Start is the Telegram identity;
+  // the browser that started the attempt gets the session (skyid.mjs tgConfirm / tgPoll).
+  const sid = text.match(/^\/start\s+sid_([a-z0-9]{16})$/);
+  if (sid) {
+    try {
+      const r = await fetch(`${BADGES_BASE}/skyid/bot/tg/${sid[1]}`, {
+        method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${WT}` },
+        body: JSON.stringify({ tg_id: String(msg.from.id), tg_username: msg.from.username || "",
+          tg_name: [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" ") }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) return send(msg.chat.id, j.purpose === "add" ? "Telegram подключён к SkyID. Вернитесь в браузер." : "Вход в SkyID подтверждён. Вернитесь в браузер.");
+      return send(msg.chat.id, r.status === 410 ? "Эта попытка входа устарела. Начните вход на сайте заново." : "Не получилось подтвердить вход. Попробуйте ещё раз.");
+    } catch (err) {
+      console.error("skyid tg:", err.message);
+      return send(msg.chat.id, "Сервер не ответил. Попробуйте ещё раз через минуту.");
+    }
+  }
   // 2.1.61 (owner 05.12): account verification through the bot — only the Telegram already linked to that TikTok account
   // (from a verified SkyStore session) can confirm it (verify.js approveTg).
   const scm = text.match(/^\/start\s+sc_([a-z0-9]{16})$/);
@@ -989,6 +1553,13 @@ async function onMessage(msg) {
     if (j.error === "other_tg") return send(msg.chat.id, "Этот Telegram не привязан к тому аккаунту TikTok. Подтверди через Telegram, который ты привязал в SkyStore, или через комментарий.");
     return send(msg.chat.id, "Ссылка устарела. Начни подтверждение в SkyTok ещё раз.");
   }
+  if (/^\/start\s+support$/i.test(text) || /^\/support$/i.test(text)) return send(msg.chat.id, SUPPORT_HELP);
+  if (!isOwner(msg.from) && await supportRequest(msg)) return;
+  // 2.1.71 (07.12, «как рамку получить, SkyTok Robot не работает»): a plain /start got no answer at all, which looked
+  // like a dead bot. It gets one short answer; anything else from others stays unanswered as before (2.1.48).
+  if (!isOwner(msg.from) && /^\/start$/i.test(text)) return send(msg.chat.id,
+    "Это бот SkyTok. Значки и рамки выдаёт владелец, ещё их дают промокоды: введи код в настройках SkyTok. " +
+    "Промокоды публикуются в канале @SkyTok_Mod. Значок Supporter за донат: /support");
   if (!isOwner(msg.from)) return;   // 2.1.48: silence for everyone but the owner (the link above stays open)
   if (low === "/start" || low.startsWith("/start ") || low === "/help") return send(msg.chat.id, HELP_OWNER());
   if (low === "/logout") {
@@ -998,7 +1569,7 @@ async function onMessage(msg) {
   }
   if (isOwner(msg.from)) {
     // 2.1.61: the owner's admin token for the mod's admin panel (the only one that grants supporter / developer now).
-    // Sent in this private chat only and deleted after 2 minutes.
+    // Sent in this private chat only and deleted after 2 minutes. (Audit 16.12 proposed removing it; kept: the owner uses it.)
     if (/^(токен админки|\/admintoken)$/i.test(text)) {
       if (!process.env.OWNER_WRITE_TOKEN) return send(msg.chat.id, "Токен владельца на сервере не задан.");
       const m = await send(msg.chat.id, `Токен для админки мода (вставь в «Токен сервера»), сообщение удалится через 2 минуты:\n<tg-spoiler><code>${esc(process.env.OWNER_WRITE_TOKEN)}</code></tg-spoiler>`);
@@ -1006,16 +1577,53 @@ async function onMessage(msg) {
       setTimeout(() => tg("deleteMessage", { chat_id: msg.chat.id, message_id: m.message_id }).catch(() => {}), 120_000);
       return;
     }
+    // 18.12 (owner, Saved 331124): «Донаты» — only the owner (isOwner = OWNER_ID) and (19.12) only in the private chat:
+    // in a group the commands are ignored, so the sums are never shown to other members.
+    const dmChat = msg.chat.type === "private";
+    if (dmChat && /^(донаты|\/donate|\/donations)$/i.test(text)) {
+      const v = await donateView().catch((err) => ({ text: `Не получилось: ${esc(err.message)}.` }));
+      return send(msg.chat.id, v.text, v.markup ? { reply_markup: v.markup } : {});
+    }
+    const wd = dmChat && text.match(/^выведено\s+(\d{1,9}(?:[.,]\d{1,2})?)(?:\s+([\s\S]{1,200}))?$/i);
+    if (wd) {
+      try { await econApi("POST", "/donate/admin/manual", { kind: "withdraw", amount: wd[1].replace(",", "."), note: wd[2] || "" }); }
+      catch (err) { return send(msg.chat.id, `Не получилось: ${esc(err.message)}.`); }
+      return send(msg.chat.id, `Отмечен вывод ${esc(wd[1])} ₽. Сводка: <code>донаты</code>`);
+    }
+    const stx = dmChat && text.match(/^звёзд[ыа]?\s+(\d{1,7})(?:\s+@?([A-Za-z0-9._]{2,24}))?$/i);
+    if (stx) {
+      let uid = "";
+      if (stx[2]) { const r = await resolve(stx[2]); uid = r.uid || ""; if (!uid) return send(msg.chat.id, `Не нашёл @${esc(stx[2])} в TikTok.`); }
+      try { await econApi("POST", "/donate/admin/manual", { kind: "stars", amount: Number(stx[1]), ...(uid ? { uid } : {}), note: stx[2] ? "@" + stx[2] : "" }); }
+      catch (err) { return send(msg.chat.id, `Не получилось: ${esc(err.message)}.`); }
+      return send(msg.chat.id, `Отмечено ⭐ ${esc(stx[1])}${stx[2] ? ` от @${esc(stx[2])}` : ""}. Значок, если нужен, выдай как обычно.`);
+    }
+    const fnt = text.match(/^(?:шрифт|font)\s+(\S+)\s+(\S+)$/i);
+    if (fnt) return fontByText(msg, fnt[1], fnt[2]);
     const bh = text.match(/^(?:баг-?хантер|bughunter|bug\s+hunter)\s+([12])\s+(\S+)$/i);
     if (bh) return bugHunterByText(msg, Number(bh[1]), bh[2]);
     if (/^(промокоды|\/promos)$/i.test(text)) return send(msg.chat.id, await promoListText());
+    if (await pwVideo(msg)) return;
+    if (await pwNote(msg)) return;
     const pc = text.match(/^(?:промокод|\/promo)(?:\s+([\s\S]+))?$/i);
+    if (pc && !(pc[1] || "").trim()) return promoWizard(msg);
     if (pc) return promoCommand(msg, (pc[1] || "").trim());
+    if (!ECON_OFF && msg.document && msg.caption && await econPicture(msg, String(msg.caption).trim())) return;
+    if (!ECON_OFF && /^(токены|подарки|коллекционный|улучшение|обмен)(\s|$)/i.test(text) && await econCommand(msg, text)) return;
+    const st = String(msg.caption || text || "").trim().match(/^стикер(?:\s+([a-z0-9_-]{1,32}))?(?:\s+([\s\S]{1,40}))?$/i);
+    if (st) return addSticker(msg, st[1], st[2]);
+    if (/^(стикеры|\/stickers)$/i.test(text)) {
+      cosmeticsCache.at = 0;
+      const list = await cosmeticsList();
+      return send(msg.chat.id, list.length ? "✨ <b>Стикеры</b>\n" + list.map((c) => `<code>${esc(c.id)}</code> · ${esc(c.name)}${c.img ? "" : " (без картинки)"}`).join("\n") +
+        "\n\nВыдаются промокодом (форма «промокод»). Убрать: <code>стикер id удалить</code>." : "Стикеров пока нет. Пришли PNG с подписью <code>стикер id Название</code>.");
+    }
     const fk = (text || String(msg.caption || "").trim()).match(/^фейк(?:\s+([\s\S]+))?$/i);
     if (fk) return fakePromo(msg, (fk[1] || "").trim(), imageFileOf(msg));
     const g = text.match(/^(?:выдать\s+админку|\/grant)\s+(@?\S+)/i);
     if (g) return grantAdminByUsername(msg, g[1]);
     if (/^(админы|\/admins)$/i.test(text)) return send(msg.chat.id, adminsListText(), { reply_markup: adminsListMarkup() });
+    if (/^(устройства|\/devices)$/i.test(text)) { const v = await adminDevicesView(); return send(msg.chat.id, v.text, { reply_markup: v.markup }); }
     const ul = text.match(/^(?:\/unlink|отвязать)(?:@\w+)?(?:\s+(\S+))?$/i);
     if (ul) return unlinkTg(msg, ul[1]);
   }
@@ -1086,6 +1694,45 @@ async function onCallback(cb) {
   }
 
   // 2.1.9: a device asks for an account's badge binding (POST /rebind/<uid> from the mod); any admin decides.
+  if (kind === "dn") {   // 18.12: the owner's donations summary, «Обновить» (19.12: private chat only)
+    if (!isOwner(cb.from) || cb.message?.chat?.type !== "private") return answer(cb);
+    const v = await donateView().catch((err) => ({ text: `Не получилось: ${esc(err.message)}.` }));
+    await tg("editMessageText", { chat_id: cb.message.chat.id, message_id: cb.message.message_id, parse_mode: "HTML", ...NO_PREVIEW,
+      text: v.text, ...(v.markup ? { reply_markup: v.markup } : {}) }).catch(() => {});
+    return answer(cb, "Обновлено");
+  }
+  if (kind === "sp" || kind === "sx") {   // 2.1.65: a Supporter request from a receipt (CloudTips, since 18.12 YooMoney)
+    if (!isOwner(cb.from)) return answer(cb);
+    return supportDecision(cb, kind, String(cb.data).split(":").slice(1).join(":"));
+  }
+  if (kind === "rr") {   // 2.1.64: «Отозвать награду» under an activation
+    if (!isOwner(cb.from)) return answer(cb);
+    if (!/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(a || "") || !/^\d{1,30}$/.test(b || "")) return answer(cb);
+    try {
+      const r = await badgesApi("POST", `/promo/${a}/takeback`, { uid: b });
+      console.log(`promo ${a} take back from ${b} by tg ${cb.from.id}: ${r.taken}`);
+      const note = r.already ? "Уже было отозвано." : r.taken ? `Отозвано: ${r.taken}.` : "Нечего отзывать: выданное уже снято или выдано заново кем-то ещё.";
+      await tg("editMessageText", { chat_id: cb.message.chat.id, message_id: cb.message.message_id, parse_mode: "HTML", ...NO_PREVIEW,
+        text: `${cb.message.text ? esc(cb.message.text) : ""}\n\n↩️ ${note}` }).catch(() => {});
+      return answer(cb, note);
+    } catch (err) { return answer(cb, "Ошибка: " + err.message.slice(0, 150), true); }
+  }
+  if (kind === "tb") {   // 22.12: the creator's beta → the testers' beta
+    if (!isOwner(cb.from)) return answer(cb);
+    const dir = path.join(process.env.SKYTOK_DATA || "/var/lib/skytok", "releases");
+    const get = async (k) => { try { return fs.readFileSync(path.join(dir, k), "utf8"); } catch { return null; } };
+    const put = async (k, v) => { const f = path.join(dir, k); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f + ".up", v); fs.renameSync(f + ".up", f); };
+    const r = await toBeta(get, put, String(cb.data).slice(3)).catch((err) => ({ status: 500, body: { error: err.message } }));
+    const note = r.status === 200 ? (r.body.already ? "Уже в бете саппортов." : "Перенесено в бету саппортов.") : r.status === 404 ? "Этой сборки нет в бете создателя." : `Не получилось: ${r.body.error}`;
+    await tg("editMessageText", { chat_id: cb.message.chat.id, message_id: cb.message.message_id, parse_mode: "HTML", ...NO_PREVIEW,
+      text: `${cb.message.text ? esc(cb.message.text) : ""}\n\n${r.status === 200 ? "✅" : "⚠️"} ${esc(note)}` }).catch(() => {});
+    return answer(cb, note);
+  }
+  if (kind === "pw") {
+    if (!isOwner(cb.from)) return answer(cb);
+    const rest = String(cb.data).split(":");
+    return pwCallback(cb, rest[1], rest.slice(2).join(":"));
+  }
   if (kind === "pr" || kind === "pt") {
     if (!isOwner(cb.from)) return answer(cb);
     if (!/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(a || "")) return answer(cb);
@@ -1114,6 +1761,16 @@ async function onCallback(cb) {
     return answer(cb, done ? (ok ? "Привязано" : "Отказано") : gone ? "Уже обработано" : "Ошибка");
   }
 
+  if (kind === "ad") {
+    if (!isOwner(cb.from)) return answer(cb, "Только для владельца.", true);
+    if (!/^[0-9a-f]{24}$/.test(a || "")) return answer(cb);
+    const r = await fetch(`${BADGES_BASE}/mod/admin/devices/${a}`, { method: "DELETE", headers: { authorization: `Bearer ${WT}` } }).catch(() => null);
+    console.log(`admin device ${a} forgotten by tg ${cb.from.id} → ${r?.status}`);
+    const v = await adminDevicesView();
+    await tg("editMessageText", { chat_id: cb.message.chat.id, message_id: cb.message.message_id, text: v.text, parse_mode: "HTML",
+      ...(v.markup ? { reply_markup: v.markup } : {}) }).catch(() => {});
+    return answer(cb, r?.status === 200 ? "Отключено" : r?.status === 404 ? "Уже отключено" : "Ошибка");
+  }
   // Owner-only: admin requests and the admins list.
   if (kind === "ap" || kind === "dn" || kind === "rv") {
     if (!isOwner(cb.from)) return answer(cb, "Только для владельца.", true);
@@ -1247,15 +1904,16 @@ async function onCallback(cb) {
     }
     if (kind === "fm" && FRAMES.some(([id]) => id === b)) {
       let on = false;
+      const ids = FRAME_SET[b] || [b];   // cat ears: both looks at once
       const profile = cache.get(uid)?.profile;
       const e = await editEntry(uid, profile, (en) => {
-        if (en.frames.includes(b)) en.frames = en.frames.filter((x) => x !== b);
-        else { en.frames.push(b); on = true; }
+        if (ids.some((x) => en.frames.includes(x))) en.frames = en.frames.filter((x) => !ids.includes(x));
+        else { en.frames.push(...ids); on = true; }
       });
       e.frames = e.frames || [];
-      await noteGrant(uid, "frame:" + b, on ? cb.from : null);
-      console.log(`${on ? "+" : "-"}frame ${b} -> ${uid} by tg ${me}`);
-      const title = FRAMES.find(([id]) => id === b)[1];
+      for (const x of ids) await noteGrant(uid, "frame:" + x, on ? cb.from : null);
+      console.log(`${on ? "+" : "-"}frame ${ids.join("+")} -> ${uid} by tg ${me}`);
+      const title = (FRAME_BUTTONS.find(([id]) => id === ids[0]) || FRAMES.find(([id]) => id === b))[1];
       const name = profile?.uniqueId || e.name;
       const whoTT = name ? `@${esc(name)}` : `<code>${esc(uid)}</code>`;
       await announce(s, on ? `${whoTT} получил рамку «${title}» SkyTok от ${esc(labelOf(s.summoner))} 🐱` : `${whoTT} больше не носит рамку «${title}»`);
@@ -1322,13 +1980,19 @@ async function pollPromo() {
     if (rs.length === seen) continue;
     promoSeen[code] = rs.length; changed = true;
     if (first) continue;
-    // 2.1.62 (owner 05.12: «уведомления о промокодах короче»): one line — who, the code's last 4, what it gave;
-    // several within 10 minutes merge into one message (news()).
+    // 2.1.64 (owner 06.12: «мне должно приходить каждое уведомление об активации промокода, награде, и кнопка
+    // „отозвать награду“»): every activation on its own, with what it gave and a button that takes that back.
+    const cat = await cosmeticsList().catch(() => []);
     for (const r of rs.slice(seen)) {
-      const title = (b) => b.startsWith("frame:") ? ((FRAMES.find(([id]) => id === b.slice(6)) || [0, b.slice(6)])[1]) : (TITLES[b] || b);
-      const gave = p.fake ? (p.fake.kind === "screamer" ? "фейк-скример" : "фейк-текст")
-        : r.gave?.length ? r.gave.map(title).join(", ") : "уже всё было";
-      news("promo", `🎟 ${r.name ? "@" + r.name : r.uid} — ${code.slice(-4)} → ${gave}`);
+      const title = (b) => b.startsWith("frame:") ? "рамка «" + ((FRAMES.find(([id]) => id === b.slice(6)) || [0, b.slice(6)])[1]) + "»"
+        : b.startsWith("cosmetic:") ? "стикер «" + ((cat.find((c) => c.id === b.slice(9)) || {}).name || b.slice(9)) + "»" : (TITLES[b] || b);
+      const gave = p.fake ? ({ screamer: "фейк-скример", text: "фейк-текст", video: "фейк-видео" }[p.fake.kind] || "фейк")
+        : r.gave?.length ? r.gave.map(title).join(", ") : "ничего нового (всё уже было)";
+      const who = r.name ? "@" + esc(r.name) : `<code>${r.uid}</code>`;
+      const markup = !p.fake && r.gave?.length ? { inline_keyboard: [[{ text: "Отозвать награду", callback_data: `rr:${code}:${r.uid}` }]] } : undefined;
+      send(OWNER_ID, `🎟 ${who} активировал <code>${code}</code>${r.step != null ? ` (ступень ${r.step + 1})` : ""}\n` +
+        `Получил: ${esc(gave)}\nАктиваций: ${p.used}/${p.uses || "∞"}${p.note ? ` · ${esc(p.note)}` : ""}`,
+        markup ? { reply_markup: markup } : {}).catch((err) => console.error("promo notify:", err.message));
     }
   }
   if (changed) save("promo-seen.json", promoSeen);
@@ -1339,13 +2003,24 @@ async function pollPromo() {
 // also watches by itself: the server answering, new releases (SkyTok public/beta, SkyStore, apps), badges and frames
 // given or taken outside the bot. The same kind of news within 10 minutes becomes one message.
 const NEWS_WINDOW = 10 * 60_000;
-const newsWindows = new Map();   // key -> {until, count, last}
+const newsWindows = new Map();   // key -> {until, count, last, lines}
+// 2.1.63 (owner 05.12: «иногда в бота не приходит уведомление об активации промо»): the merged message used to carry only
+// the last item and a count, so the ones in between were lost; it now lists every one (the newest 40).
 function news(key, text, photo) {
   const w = newsWindows.get(key);
-  if (w && Date.now() < w.until) { w.count++; w.last = text; return; }
-  newsWindows.set(key, { until: Date.now() + NEWS_WINDOW, count: 0, last: text });
+  if (w && Date.now() < w.until) { w.count++; w.last = text; (w.lines ||= []).push(text); return; }
+  newsWindows.set(key, { until: Date.now() + NEWS_WINDOW, count: 0, last: text, lines: [] });
   if (photo) { sendPhotoFile(OWNER_ID, photo, text).catch((err) => { console.error("news photo:", err.message); send(OWNER_ID, esc(text)).catch(() => {}); }); return; }
   send(OWNER_ID, esc(text)).catch((err) => console.error("news:", err.message));
+}
+async function sendDocFile(chat, file, caption) {
+  const form = new FormData();
+  form.append("chat_id", String(chat));
+  form.append("caption", String(caption).slice(0, 1000));
+  form.append("document", new Blob([fs.readFileSync(file)], { type: "application/gzip" }), path.basename(file));
+  const r = await fetch(`${API}/sendDocument`, { method: "POST", body: form });
+  const j = await r.json().catch(() => ({}));
+  if (!j.ok) throw new Error(j.description || `sendDocument ${r.status}`);
 }
 // 2.1.61: a bug report's screenshot (a file the server wrote), with the report as its caption.
 async function sendPhotoFile(chat, file, caption) {
@@ -1364,7 +2039,8 @@ setInterval(() => {
     if (now < w.until) continue;
     newsWindows.delete(k);
     if (w.count > 0) {
-      news(k, `${w.last} (за 10 минут: ещё ${w.count})`);   // opens the next window, so a long run keeps merging
+      const ls = w.lines || [w.last];
+      news(k, (ls.length > 40 ? `…и ещё ${ls.length - 40} раньше\n` : "") + ls.slice(-40).join("\n"));   // opens the next window, so a long run keeps merging
     }
   }
 }, 30_000).unref();
@@ -1391,6 +2067,10 @@ function pollEvents() {
       const e = JSON.parse(line);
       const photo = e && typeof e.photo === "string" && e.photo.startsWith(path.join(process.env.SKYTOK_DATA || "/var/lib/skytok", "bugs") + "/") ? e.photo : undefined;
       if (e && e.key && e.text) news(e.key, e.text, photo);
+      // 2.1.68: the mod's journal sent with a bug report, as a file right after it
+      const bugs = path.join(process.env.SKYTOK_DATA || "/var/lib/skytok", "bugs") + "/";
+      if (e && typeof e.log === "string" && e.log.startsWith(bugs) && e.log.endsWith(".log.gz") && !e.log.includes(".."))
+        sendDocFile(OWNER_ID, e.log, "Журнал к баг-репорту").catch((err) => console.error("bug log:", err.message));
     } catch {}
   }
 }
@@ -1451,6 +2131,8 @@ async function pollReleases() {
     if (pv) now.store = pv[1];
   }
   if (Array.isArray(beta) && beta[0]) now.beta = beta[0].tag_name;
+  const creator = await read(CREATOR_FEED);
+  if (Array.isArray(creator) && creator[0]) now.creator = creator[0].tag_name;
   const appsDir = path.join(process.env.SKYTOK_DATA || "/var/lib/skytok", "releases", "apps");
   for (const id of (() => { try { return fs.readdirSync(appsDir); } catch { return []; } })()) {
     for (const ch of ["", "beta/"]) {
@@ -1461,6 +2143,10 @@ async function pollReleases() {
   if (!seenReleases) { seenReleases = now; save("news-releases.json", now); return; }
   if (now.public && now.public !== seenReleases.public) news("rel:public", `Открытый релиз: ${pub[0].name || pub[0].tag_name}.`);
   if (now.beta && now.beta !== seenReleases.beta) news("rel:beta", `Новая бета SkyTok: ${beta[0].name || beta[0].tag_name}.`);
+  // 22.12 (owner, Saved 335698): a build in the creator's beta (only the owner sees it) — a button moves it to the testers
+  if (now.creator && now.creator !== seenReleases.creator)
+    send(OWNER_ID, `Новая сборка в бете создателя: <b>${esc(creator[0].name || creator[0].tag_name)}</b>. Видишь только ты. В бету саппортов — кнопкой.`,
+      { reply_markup: { inline_keyboard: [[{ text: "В бету саппортов", callback_data: `tb:${creator[0].tag_name}` }]] } }).catch((err) => console.error("creator news:", err.message));
   if (now.store && now.store !== seenReleases.store) news("rel:store", `SkyStore ${now.store} вышел для всех.`);
   for (const [k, v] of Object.entries(now)) {
     if (!k.startsWith("app:") || seenReleases[k] === v) continue;
@@ -1539,7 +2225,7 @@ async function main() {
   console.log(`@${botName} up; inline ${me.supports_inline_queries ? "on" : "OFF (enable in @BotFather: /setinline)"}; admins ${Object.keys(admins).length}`);
   setInterval(() => pollRebind().catch((err) => console.error("rebind:", err.message)), 60e3);
   pollRebind().catch((err) => console.error("rebind:", err.message));
-  setInterval(() => pollPromo().catch((err) => console.error("promo poll:", err.message)), 30e3);
+  setInterval(() => pollPromo().catch((err) => console.error("promo poll:", err.message)), 10e3);
   setInterval(() => { try { pollEvents(); } catch (err) { console.error("events:", err.message); } }, 15e3);
   setInterval(() => pollHealth().catch((err) => console.error("health:", err.message)), 60e3);
   setInterval(() => { try { pollReportsDigest(); } catch (err) { console.error("reports digest:", err.message); } }, 10 * 60e3);

@@ -3,53 +3,6 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-// 1.4.0 (owner 04.12): SkyStore's home is two sections — «Магазин» and «Бета» — switched by a floating toolbar
-// (Material 3 Expressive): the selected item grows into a filled pill with its label, the other stays an icon.
-
-struct FloatingToolbar: View {
-    @Binding var section: HomeSection
-    @EnvironmentObject var model: PatcherModel
-
-    var body: some View {
-        HStack(spacing: 6) {
-            item(.store, icon: "bag.fill", title: T("Магазин"))
-            item(.beta, icon: "flask.fill", title: T("Бета"), locked: model.betaRole == nil)
-        }
-        .padding(6)
-        .background(
-            RoundedRectangle(cornerRadius: Shape3.extraLarge, style: .continuous)
-                .fill(Palette.surface2)
-                .shadow(color: .black.opacity(0.35), radius: 18, y: 8)   // it floats over the list: one elevation step
-        )
-    }
-
-    private func item(_ s: HomeSection, icon: String, title: String, locked: Bool = false) -> some View {
-        let on = section == s
-        return Button {
-            guard !on else { return }
-            Haptics.selection()
-            withAnimation(Motion.spatial) { section = s }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: icon).font(.system(size: 18, weight: .semibold))
-                if on { Text(title).font(Font2.rounded(16, .bold)).fixedSize() }
-                if locked && !on { Image(systemName: "lock.fill").font(.system(size: 10, weight: .bold)).foregroundColor(Palette.muted) }
-            }
-            .foregroundColor(on ? Palette.onSky : Palette.text)
-            .padding(.horizontal, on ? 20 : 16)
-            .frame(minWidth: 56, minHeight: 52)
-            .background(
-                RoundedRectangle(cornerRadius: on ? 26 : 18, style: .continuous)
-                    .fill(on ? Palette.sky : Color.clear)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(locked ? T("%@, закрыта", title) : title)
-        .accessibilityAddTraits(on ? .isSelected : [])
-    }
-}
-
 /// M3 Expressive connected button group: segments that share one outline, the selected one filled and rounder.
 struct ConnectedButtons<ID: Hashable>: View {
     let items: [(id: ID, title: String)]
@@ -225,7 +178,7 @@ struct BetaLockedView: View {
         }
         .font(Font2.rounded(15, .medium)).foregroundColor(Palette.text)
         .fixedSize(horizontal: false, vertical: true)
-        .card(padding: 16, fill: Palette.accent.opacity(0.18))
+        .card(padding: 16, fill: Palette.container)
 
         if account.user == nil {
             Button { route = .account } label: { Label(T("Войти через SkyTok"), systemImage: "person.crop.circle.badge.checkmark") }
@@ -236,6 +189,7 @@ struct BetaLockedView: View {
             }
             .buttonStyle(PrimaryButtonStyle())
             .disabled(account.loggingIn)
+            LoginPinNote()
         } else {
             Button {
                 Haptics.tap()
@@ -456,7 +410,7 @@ struct AppMethodSheet: View {
     private var certBlocker: String? {
         guard let id = model.identity else { return T("Сертификат не добавлен.") }
         if id.isExpired { return T("Сертификат истёк.") }
-        if !id.provision.allows(bundleID: release.bundleId) { return T("Профиль не подходит к %@.", release.bundleId) }
+        // 1.4.14: any profile may try (a wildcard one of another prefix signs the app under it, AppStore.start)
         return nil
     }
 

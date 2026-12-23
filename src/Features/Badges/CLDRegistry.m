@@ -3,6 +3,7 @@
 #import "CLDRegistry.h"
 #import <os/lock.h>
 #import "CLDLoc.h"
+#import "CLDAdminDevice.h"
 #import "CLDTheme.h"
 NSDictionary *CLDSocialMe(NSString *uid);
 NSDictionary *CLDSocialRec(NSString *uid);
@@ -52,6 +53,11 @@ static NSString * const kDeleted   = @"_deleted";            // local tombstone:
 @implementation CLDBadgeDef @end
 @implementation CLDUserStyle @end
 
+BOOL CLDNickFontKnown(NSString *fid);   // CLDNickFont.m
+extern NSString *(^CLDSettingsAccountUID)(void);   // CLDSettings.m (2.1.79: streak settings per account)
+__attribute__((constructor)) static void CLDRegistryTellsSettings(void) {
+    CLDSettingsAccountUID = ^NSString *{ return [CLDRegistry.shared currentUID]; };
+}
 @implementation CLDRegistry {
     NSUserDefaults *_db;
     NSDictionary<NSString *, CLDBadgeDef *> *_catalog;
@@ -62,6 +68,7 @@ static NSString * const kDeleted   = @"_deleted";            // local tombstone:
     NSData *_lastFeed;                // last downloaded list: an unchanged one is not re-applied
     NSUInteger _localGen;             // bumped on every local edit (a publish clears only what it sent)
     dispatch_source_t _poll;
+    NSMutableDictionary<NSString *, NSString *> *_seenPictures;   // 19.12: uid → picture address of profiles opened this launch
 }
 
 + (instancetype)shared {
@@ -98,6 +105,15 @@ static NSString * const kDeleted   = @"_deleted";            // local tombstone:
             if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [ws refreshShared];
         });
         dispatch_resume(_poll);
+        // back in the app: what was granted meanwhile shows at once, not at the next tick
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *n) {
+            static CFTimeInterval last;
+            CFTimeInterval now = CACurrentMediaTime();
+            if (now - last < 8) return;
+            last = now;
+            [ws refreshShared];
+        }];
     }
     return self;
 }
@@ -109,7 +125,7 @@ static NSString * const kDeleted   = @"_deleted";            // local tombstone:
         d.bid = bid; d.title = title; d.desc = desc; d.symbol = sym; d.c1 = c1; d.c2 = c2;
         return d;
     };
-    NSString *bug = @"cld:net";   // 2.1.45 (owner): a butterfly net, drawn (CLDBadgeView.m)
+    NSString *bug = @"cld:net";   // 2.1.45 (owner): a butterfly net, drawn (CLDBadgeView.m); 2.1.74 redrawn, the 2.1.72 bug undone
     NSString *cake = [UIImage systemImageNamed:@"birthday.cake.fill"] ? @"birthday.cake.fill" : @"gift.fill";
     return @{
         // 2.1.48 (owner: «чуток переделай бейджи, а также описания, сделай более подходящими под бейдж»): shorter, about
@@ -236,10 +252,8 @@ static id CLDKVC(id o, NSString *k) {
     return me && [[self badgesForUID:me] containsObject:@"developer"];
 }
 
-- (BOOL)canGrant:(NSString *)bid {
-    if ([self isOwnerCurrent]) return YES;
-    return [self isDeveloperCurrent] && ![self isPrivileged:bid];
-}
+// 21.12 (owner: «убери доступ разработчику»): only the owner grants; the developer badge is a badge, not admin rights
+- (BOOL)canGrant:(NSString *)bid { (void)bid; return [self isOwnerCurrent]; }
 
 - (BOOL)canCreateCustom { return [self isOwnerCurrent]; }
 
@@ -364,7 +378,15 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
     NSDictionary *e = [self entryForUID:uid handle:nil];
     id fr = e[@"frames"];
     if ([fr isKindOfClass:NSArray.class])
-        for (id f in fr) if ([f isKindOfClass:NSString.class] && [@[@"rays", @"catears", @"catears2", @"tilkayo", @"lace"] containsObject:f] && ![out containsObject:f]) [out addObject:f];
+        for (id f in fr) if ([f isKindOfClass:NSString.class] && [@[@"rays", @"catears", @"catears2", @"tilkayo", @"lace", @"patpat"] containsObject:f] && ![out containsObject:f]) [out addObject:f];
+    return out;
+}
+// 2.1.79 (owner: «сделай, что шрифты ников за промо могут выдаваться»): fonts given by a promo code (badges.json "fonts")
+- (NSArray<NSString *> *)fontsForUID:(NSString *)uid {
+    if (!uid.length) return @[];
+    id fs = [self entryForUID:uid handle:nil][@"fonts"];
+    NSMutableArray *out = [NSMutableArray array];
+    if ([fs isKindOfClass:NSArray.class]) for (id f in fs) if ([f isKindOfClass:NSString.class] && [f length] < 24 && ![out containsObject:f]) [out addObject:f];
     return out;
 }
 NSDictionary *CLDSocialMe(NSString *uid);
@@ -388,6 +410,18 @@ NSDictionary *CLDSocialMe(NSString *uid);
             if ([fr isKindOfClass:NSArray.class] && [fr count]) return YES;
         }
     return NO;
+}
+- (NSString *)framesSignature {
+    NSMutableArray *parts = [NSMutableArray array];
+    for (NSDictionary *m in @[self.sharedMap ?: @{}, self.localMap ?: @{}]) {
+        for (id u in [m.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+            id e = m[u];
+            id fr = [e isKindOfClass:NSDictionary.class] ? e[@"frames"] : nil;
+            if ([fr isKindOfClass:NSArray.class] && [fr count]) [parts addObject:[NSString stringWithFormat:@"%@=%@", u, [fr componentsJoinedByString:@"+"]]];
+        }
+        [parts addObject:@"|"];
+    }
+    return [parts componentsJoinedByString:@","];
 }
 - (NSDictionary *)frameInfoForUID:(NSString *)uid {
     NSDictionary *e = [self entryForUID:uid handle:nil];
@@ -516,6 +550,7 @@ static void CLDGrantLog(NSString *uid, NSString *bid, BOOL on, NSString *token) 
     [r setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
     [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     r.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{ @"bid": bid, @"src": on ? @"panel" : NSNull.null } options:0 error:nil];
+    CLDAdminSign(r);
     [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(__unused NSData *d, NSURLResponse *resp, __unused NSError *e) {
         CLDLog(@"registry: grantlog %@ %@ → %ld", uid, bid, (long)([resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0));
     }] resume];
@@ -559,7 +594,7 @@ static void CLDGrantLog(NSString *uid, NSString *bid, BOOL on, NSString *token) 
     m[uid] = e;
     [self saveMap:m];
     CLDLog(@"registry: uid %@ %@ %@ by @%@", uid, on ? @"+" : @"-", bid, [self currentUsername]);
-    CLDGrantLog(uid, bid, on, [_db stringForKey:kToken]);
+    CLDGrantLog(uid, bid, on, CLDAdminTokenNow([_db stringForKey:kToken]));
     return YES;
 }
 
@@ -640,7 +675,7 @@ static NSData *CLDBadgePNG(UIImage *img) {
         dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(ok, msg); });
     };
     uid = [CLDRegistry normalizeUID:uid];
-    NSString *token = [_db stringForKey:kToken], *feed = [self serverURL];
+    NSString *token = CLDAdminTokenNow([_db stringForKey:kToken]), *feed = [self serverURL];
     if (!uid || ![self isCustomID:cid] || ![self canCreateCustom]) { finish(NO, CLDL(@"только владелец, только кастомный бейдж")); return; }
     if (!token.length || ![feed hasSuffix:@"/badges.json"]) { finish(NO, @"нужны «Сервер значков» и «Токен сервера»"); return; }
     NSData *png = image ? CLDBadgePNG(image) : nil;
@@ -654,6 +689,7 @@ static NSData *CLDBadgePNG(UIImage *img) {
     [r setValue:@"image/png" forHTTPHeaderField:@"Content-Type"];
     [r setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
     __weak typeof(self) ws = self;
+    CLDAdminSign(r);
     [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
         if (code != 200) { finish(NO, code == 401 ? CLDL(@"токен не подходит") : [NSString stringWithFormat:CLDL(@"сервер ответил %ld"), (long)code]); return; }
@@ -710,10 +746,14 @@ static NSData *CLDBadgePNG(UIImage *img) {
     // lists ask +shared for the server URL — a recursive dispatch_once killed TikTok at launch (0.45).
     dispatch_async(dispatch_get_main_queue(), ^{ CLDSocialRefresh(); });
     NSString *su = [self serverURL];
+    // 2.1.69 (owner: «сделай более быстрое получение рамок, бейджей и т. д.»): the feed sat in Cloudflare's cache for up to a
+    // minute on top of the 30 s poll. The address carries a 15-second stamp now: everyone shares one fresh copy per 15 s.
+    if (su.length) su = [su stringByAppendingFormat:@"%@t=%ld", [su containsString:@"?"] ? @"&" : @"?", (long)(NSDate.date.timeIntervalSince1970 / 15)];
     NSURL *url = su.length ? [NSURL URLWithString:su] : nil;
     if (!url) return;
     NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                      timeoutInterval:15];
+    CLDAdminSign(req);
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
         if (data && code == 200) {
@@ -749,8 +789,19 @@ static NSData *CLDBadgePNG(UIImage *img) {
     if (name) d[@"name"] = name;
     id nick = CLDKVC(user, @"nickname");
     if ([nick isKindOfClass:NSString.class]) d[@"nick"] = nick;
+    // 19.12 (owner, Saved 332512: «в админ меню вместо айди должен показываться аккаунт, ник… айди тоже, снизу»): its picture
+    for (NSString *k in @[@"avatarThumb", @"avatarMedium"]) {
+        id urls = CLDKVC(CLDKVC(user, k), @"originURLList") ?: CLDKVC(CLDKVC(user, k), @"URLList");
+        id u = [urls isKindOfClass:NSArray.class] ? [(NSArray *)urls firstObject] : nil;
+        if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"]) { d[@"avatar"] = u; break; }
+    }
+    if (d[@"avatar"]) {
+        if (!_seenPictures || _seenPictures.count > 300) _seenPictures = [NSMutableDictionary dictionary];
+        _seenPictures[uid] = d[@"avatar"];
+    }
     _lastViewed = d;
 }
+- (NSString *)avatarURLForUID:(NSString *)uid { return uid ? _seenPictures[uid] : nil; }
 
 #pragma mark - display names
 
@@ -819,6 +870,7 @@ static NSSet<NSString *> *gAmbiguous;   // main thread only
 // such as reposts show only the @handle, and 0.94 learned it only from a user model met somewhere else first).
 - (BOOL)addNamesFrom:(NSDictionary *)map {
     BOOL changed = NO;
+    NSDictionary *before = [_names copy];
     for (NSString *uid in map) {
         NSDictionary *e = CLDDict(map[uid]);
         NSString *k = CLDNameKey([e[@"nick"] isKindOfClass:NSString.class] ? e[@"nick"] : nil);
@@ -827,6 +879,9 @@ static NSSet<NSString *> *gAmbiguous;   // main thread only
         NSString *hk = h ? CLDNameKey([@"@" stringByAppendingString:h]) : nil;
         if (hk && ![_names[hk] isEqualToString:uid]) { _names[hk] = uid; changed = YES; }
     }
+    // 23.12: two accounts of one list with the same name each took it from the other, so every reading of the list counted
+    // as news and every name on screen was gone over again
+    changed = changed && ![before isEqualToDictionary:_names];
     if (changed) { [_db setObject:_names forKey:kNames]; CLDAnnounceNames(); }
     return changed;
 }
@@ -894,7 +949,8 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
 
 #pragma mark - auto-publish
 
-- (BOOL)hasPublishToken { return [_db stringForKey:kToken].length > 0; }
+- (BOOL)hasPublishToken { return CLDAdminTokenNow([_db stringForKey:kToken]).length > 0; }
+- (NSString *)adminTokenNow { return CLDAdminTokenNow([_db stringForKey:kToken]); }
 
 - (void)setPublishToken:(NSString *)token {
     NSString *t = [token stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -916,7 +972,7 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
 }
 
 - (void)publishNow {
-    NSString *token = [_db stringForKey:kToken];
+    NSString *token = CLDAdminTokenNow([_db stringForKey:kToken]);
     NSString *su = [self serverURL];
     NSURL *api = su.length ? [NSURL URLWithString:su] : nil;
     if (!token.length) return;
@@ -930,6 +986,7 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
     [r setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
     [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     __weak typeof(self) ws = self;
+    CLDAdminSign(r);
     [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
         id ej = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
@@ -991,8 +1048,9 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
     if ([raw isKindOfClass:NSArray.class] && [raw containsObject:@"nickgrad"]) return YES;
     if ([perms isKindOfClass:NSArray.class] && [perms containsObject:@"nickgrad"]) return YES;
     // 2.1.58 (owner: «кастомный [градиент] может только овнер и кастом-бейдж поставить, но оставь возможность отдельно выдавать»)
+    // 15.12 (owner: «саппорты тоже могут ставить кастомный градиент»): the supporter badge gives it too
     for (NSString *b in [self validIDsIn:e uid:uid])
-        if ([b isEqualToString:@"owner"] || [self isCustomID:b]) return YES;
+        if ([b isEqualToString:@"owner"] || [b isEqualToString:@"supporter"] || [self isCustomID:b]) return YES;
     return NO;
 }
 - (NSDictionary *)myOwnGradient {
@@ -1002,11 +1060,11 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
 - (void)setMyOwnGradient:(NSDictionary *)g {
     [CLDSettings.shared setObject:g forKey:@"nick.ownGrad"];   // a settings change repaints the nicknames
 }
-// {"c": ["#RRGGBB" ×2–3], "s": 0…20} → the stops, nil when it is not one
+// {"c": ["#RRGGBB" ×2–5], "s": 0…20} → the stops, nil when it is not one
 static NSArray<NSNumber *> *CLDOwnGradStops(id g, double *flow) {
     if (![g isKindOfClass:NSDictionary.class]) return nil;
     id c = g[@"c"];
-    if (![c isKindOfClass:NSArray.class] || [c count] < 2 || [c count] > 3) return nil;
+    if (![c isKindOfClass:NSArray.class] || [c count] < 2 || [c count] > 5) return nil;
     NSMutableArray *out = [NSMutableArray array];
     for (id h in c) {
         if (![h isKindOfClass:NSString.class] || [h length] != 7 || ![h hasPrefix:@"#"]) return nil;
@@ -1085,6 +1143,7 @@ static NSArray<NSNumber *> *CLDOwnGradStops(id g, double *flow) {
     BOOL mine = uid && [uid isEqualToString:[self currentUID]];
     CLDUserStyle *s = [CLDUserStyle new];
     s.uid = uid;
+    if (CLDNickFontKnown(me[@"font"])) s.nickFont = me[@"font"];   // 2.1.78: the server takes it from supporters only
     NSMutableArray *shown = [NSMutableArray array], *ids = [NSMutableArray array];
     BOOL strict = [order containsObject:@"_v"];   // 0.73: the owner of the badges chose exactly these
     for (CLDBadgeDef *d in all) {
@@ -1113,9 +1172,12 @@ static NSArray<NSNumber *> *CLDOwnGradStops(id g, double *flow) {
         else {
             NSString *pick = [self pickedGradient];
             double pickAt = [_db doubleForKey:kGradPickAt];
-            for (CLDBadgeDef *d in all)
-                if (gives(d) && [d.bid isEqualToString:pick] && pickAt >= d.grantedAt.timeIntervalSince1970 &&
-                    pickAt >= newest.grantedAt.timeIntervalSince1970) grad = d;
+            // 18.12 (owner, Saved 326749; the kit 4/9: «устрани самопроизвольную замену выбранного градиента своего бейджа»):
+            // the pick held only until a badge newer than it came (or the server wrote a grant's time again), and this phone
+            // went back to the newest badge while every other phone kept the published pick («gp»). The pick holds now,
+            // as everywhere else, while its badge is there.
+            (void)pickAt;
+            for (CLDBadgeDef *d in all) if (gives(d) && pick.length && [d.bid isEqualToString:pick]) { grad = d; break; }
         }
     } else {
         // 2.1.48 (owner: «с одного акка выбрал градиент саппорта, он показывает тот; с другого акка показывает не тот»): the

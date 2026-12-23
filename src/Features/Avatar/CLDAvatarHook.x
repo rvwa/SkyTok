@@ -22,13 +22,18 @@
 // VERIFY ON DEVICE: the URL fallback assumes TikTok's ".../<hash>~tplv-…" avatar
 // URLs; a story ring or border drawn on the image layer itself gets clipped
 // to the shape too.
+#import "CLDPicture.h"
+#import "CLDLeash.h"
 #import "CLDFront.h"
+#import "CLDRes.h"
 #import "CLDRate.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <Photos/Photos.h>
 #import "CLDSafeKV.h"
+#import "CLDAngelArt.h"
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 #import "CLDShapes.h"
@@ -43,7 +48,7 @@ NSDictionary *CLDSocialMe(NSString *uid);
 static BOOL      gEnabled = NO;
 static NSInteger gShape   = 0;              // 0 circle, 1 squircle, 2 cookie, 3 hexagon, 4 rounded
 static BOOL      gBorder  = YES;
-static BOOL      gBanners = NO;             // avatar.banners: profile banners get the shape too
+static BOOL      gBanners = NO;             // avatar.banners (removed 18.12): always off — a profile banner keeps its own shape
 static UIColor  *gBorderColor;
 static BOOL      gSpin    = NO;             // avatar.spin: the shape (mask, ring, border) turns
 static double    gSpinSecs = 8;             // avatar.spinSpeed: seconds per turn
@@ -76,6 +81,36 @@ static void CLDTouch(UIView *v) {
 static id CLDKV(id obj, NSString *key) {
     if (!obj) return nil;
     return CLDSafeKV(obj, key);
+}
+
+// 18.12 (owner, Saved 326716: «рамки какого-то хуя даже у группы есть»): a group without its own photo shows a member's, and the
+// member's frame came with it (in «Отправить» and the chat list). The row's model tells a group: several avatar addresses
+// (AWEIMCommonShareCellViewModel -getAvatarURLs) or a conversation whose type is a group (-chatTypeForET / -groupType).
+static BOOL CLDGroupConv(id c) {
+    if (!c) return NO;
+    id t = [c respondsToSelector:NSSelectorFromString(@"chatTypeForET")] ? CLDKV(c, @"chatTypeForET") : nil;
+    if ([t isKindOfClass:NSString.class] && [[(NSString *)t lowercaseString] containsString:@"group"]) return YES;
+    id g = [c respondsToSelector:NSSelectorFromString(@"groupType")] ? CLDKV(c, @"groupType") : nil;
+    return [g respondsToSelector:@selector(integerValue)] && [g integerValue] > 0 && [NSStringFromClass([c class]) containsString:@"Conversation"];
+}
+static BOOL CLDInGroupRow(UIView *v) {
+    for (int n = 0; v && n < 14; n++, v = v.superview) {
+        if (![v isKindOfClass:UICollectionViewCell.class] && ![v isKindOfClass:UITableViewCell.class]) continue;
+        for (NSString *k in @[@"viewModel", @"cellViewModel", @"model", @"cellModel", @"conversation", @"chat"]) {
+            if (![v respondsToSelector:NSSelectorFromString(k)]) continue;
+            id m = CLDKV(v, k);
+            if (!m) continue;
+            if ([m respondsToSelector:NSSelectorFromString(@"getAvatarURLs")]) {
+                id a = CLDKV(m, @"getAvatarURLs");
+                if ([a isKindOfClass:NSArray.class] && [(NSArray *)a count] > 1) return YES;
+            }
+            if (CLDGroupConv(m)) return YES;
+            for (NSString *ck in @[@"conversation", @"chat", @"shareModel"])
+                if ([m respondsToSelector:NSSelectorFromString(ck)] && CLDGroupConv(CLDKV(m, ck))) return YES;
+        }
+        return NO;   // the first cell up decides
+    }
+    return NO;
 }
 
 // The avatar picture: the host itself when it is an image view, else the LARGEST image
@@ -148,6 +183,7 @@ static void CLDSetBorder(UIView *v, BOOL on) {
     CLDSpin(line);
 }
 
+static void CLDReshapeFramesUnder(UIView *v);
 static void CLDSetMask(UIView *v, BOOL on) {
     CAShapeLayer *mask = objc_getAssociatedObject(v, kMaskKey);
     if (!on) {
@@ -168,6 +204,10 @@ static void CLDSetMask(UIView *v, BOOL on) {
         objc_setAssociatedObject(v, kMaskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v, kRadiusKey, @(v.layer.cornerRadius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CLDTouch(v);
+        // 19.12, 2.1.164 (owner: «рамки иногда не сразу принимают форму аватара»): a frame drawn round the picture before
+        // its shape came (the lace follows the outline) is drawn again for the shape now
+        __weak UIView *wv = v;
+        dispatch_async(dispatch_get_main_queue(), ^{ if (wv) CLDReshapeFramesUnder(wv); });
     }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -194,20 +234,66 @@ static const void *kClipKey = &kClipKey;   // the wrapper's masksToBounds before
 // (TikTok's placeholder behind the picture) that its round clip used to cut to a circle; with the clip off it showed as a
 // square. While the clip is off the fill is off too (given back with the clip).
 static const void *kClipFillKey = &kClipFillKey;
+// 2.1.98 (owner: «на светлой теме во входящих аватарки с белыми квадратами»): a wrapper with a square light fill of its own
+// (the page's white behind the picture) showed round a shaped avatar as a square; it is let go too, round or not.
+static BOOL CLDLightPlateFill(CGColorRef c) {
+    if (!c || CGColorGetAlpha(c) < 0.3) return NO;
+    UIColor *u = [UIColor colorWithCGColor:c];
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![u getRed:&r green:&g blue:&b alpha:&a]) { CGFloat w = 0; if (![u getWhite:&w alpha:&a]) return NO; r = g = b = w; }
+    CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b));
+    // 18.12 (owner, Saved 326716: black corners round the framed avatars in «Отправить»): a near-black neutral plate is
+    // let go as well — on the dark theme TikTok fills the square behind the picture with it
+    if (mx < 0.16 && mx - mn < 0.05) return YES;
+    return mx > 0.85 && (mx - mn) / MAX(mx, 0.01) < 0.15;
+}
+// 2.1.112 (owner: «сверху, где истории, вокруг аватарок белые квадраты»): in the story row the white is drawn by a view INSIDE
+// the wrapper whose round clip is let go (a square light plate as big as it), so it is let go too, and given back with the clip.
+static const void *kClipKidsKey = &kClipKidsKey;
+static void CLDUnfillKids(UIView *v) {
+    NSMutableArray<UIView *> *kids = objc_getAssociatedObject(v, kClipKidsKey);
+    CGFloat W = v.bounds.size.width;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:v.subviews];
+    for (int n = 0; q.count && n < 24; n++) {
+        UIView *k = q.firstObject; [q removeObjectAtIndex:0];
+        if ([k isKindOfClass:UIImageView.class] || objc_getAssociatedObject(k, kClipFillKey)) continue;
+        CGSize ks = k.bounds.size;
+        BOOL plate = ks.width >= W * 0.8 && fabs(ks.width - ks.height) <= 4 && k.layer.cornerRadius < ks.width * 0.3
+                  && CLDLightPlateFill(k.layer.backgroundColor);
+        if (plate) {
+            objc_setAssociatedObject(k, kClipFillKey, (__bridge id)k.layer.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            k.layer.backgroundColor = NULL;
+            if (!kids) { kids = [NSMutableArray array]; objc_setAssociatedObject(v, kClipKidsKey, kids, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+            [kids addObject:k];
+        }
+        if (ks.width >= W * 0.8) [q addObjectsFromArray:k.subviews];   // one level more inside a full-size child
+    }
+}
+static void CLDRefillKids(UIView *v) {
+    NSMutableArray<UIView *> *kids = objc_getAssociatedObject(v, kClipKidsKey);
+    for (UIView *k in kids) {
+        id fill = objc_getAssociatedObject(k, kClipFillKey);
+        if (fill) { k.layer.backgroundColor = (__bridge CGColorRef)fill; objc_setAssociatedObject(k, kClipFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    }
+    objc_setAssociatedObject(v, kClipKidsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 static void CLDSetUnclip(UIView *v, BOOL on) {
     NSNumber *was = objc_getAssociatedObject(v, kClipKey);
     if (on) {
         if (!was) objc_setAssociatedObject(v, kClipKey, @(v.layer.masksToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         v.layer.masksToBounds = NO;
         BOOL squareish = v.bounds.size.width >= 16 && fabs(v.bounds.size.width - v.bounds.size.height) <= 4;
-        if (squareish && v.layer.cornerRadius >= v.bounds.size.width * 0.3 && !objc_getAssociatedObject(v, kClipFillKey)) {
+        if (squareish && (v.layer.cornerRadius >= v.bounds.size.width * 0.3 || CLDLightPlateFill(v.layer.backgroundColor))
+            && !objc_getAssociatedObject(v, kClipFillKey)) {
             CGColorRef bg = v.layer.backgroundColor;
             if (bg && CGColorGetAlpha(bg) > 0.02) {
                 objc_setAssociatedObject(v, kClipFillKey, (__bridge id)bg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 v.layer.backgroundColor = NULL;
             }
         }
+        if (squareish && [objc_getAssociatedObject(v, kClipKey) boolValue]) CLDUnfillKids(v);   // it used to clip: what it hid inside comes out now
     } else if (was) {
+        CLDRefillKids(v);
         v.layer.masksToBounds = was.boolValue;
         objc_setAssociatedObject(v, kClipKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         id fill = objc_getAssociatedObject(v, kClipFillKey);
@@ -642,65 +728,29 @@ static CGRect CLDDecoRect(UIView *pic, UIView *host, NSInteger kind) {
     return CLDDecoRectFor([pic convertRect:pic.bounds toView:host], kind, kDecoScale);
 }
 
-// Would `host` itself or anything above it cut a rectangle (host coordinates)?
-static BOOL CLDCutsRect(UIView *host, CGRect f) {
-    for (UIView *a = host; a && ![a isKindOfClass:UIWindow.class]; a = a.superview) {
-        if (!CLDClips(a)) continue;
-        CGRect r = [host convertRect:f toView:a];
-        if (!CGRectContainsRect(CGRectInset(a.bounds, -1, -1), r)) return YES;
-    }
-    return NO;
+// 2.1.78 (owner: «рамки прыгают… возьми логику рамок с маргиТ полностью»): the frame hangs on the avatar's own block, as the
+// reference does with a view's overlay: it moves and recycles with the avatar, so it can never lag behind or jump. The
+// parents let it stick out, only as far up as it takes, and never past a list (its rows don't overlap). The block that
+// rounds the picture itself (a radius or a mask that clips) keeps its clip: the frame goes one level above it.
+// (Before: the topmost screen view, followed every frame by a display link — a beat behind on every move.)
+static BOOL CLDShapeClipper(UIView *v) {
+    return v.layer.mask != nil || ((v.clipsToBounds || v.layer.masksToBounds) && v.layer.cornerRadius > 1);
 }
-
-static UIViewController *CLDOwningVC(UIView *v) {
-    for (UIResponder *r = v.nextResponder; r; r = r.nextResponder)
-        if ([r isKindOfClass:UIViewController.class]) return (UIViewController *)r;
-    return nil;
-}
-
-// The pre-0.69 parent (first ancestor clearly bigger than the picture that does not clip, or its
-// list): only for an avatar no screen (view controller) owns.
-static UIView *CLDDecoHostNear(UIView *pic) {
-    CGFloat w = pic.bounds.size.width;
-    int i = 0;
-    for (UIView *up = pic.superview; up && i < 10; up = up.superview, i++) {
-        if ([up isKindOfClass:UIWindow.class]) return nil;
-        if ([up isKindOfClass:UIScrollView.class]) return up;
-        if (!CLDClips(up) && up.bounds.size.width >= w * 1.25 && up.bounds.size.height >= w * 0.9) return up;
-    }
-    return nil;
-}
-
-// 0.69 (owner: «у людей без баннера обрезается рамка», «интерфейс их не перекрывает — пусть они поверх
-// него будут»): the overlay lives in the ROOT VIEW of the screen that shows the avatar, on top of all
-// of it — no cell, list, header or note bubble clips or covers it any more. A child screen whose view
-// would still cut it hands it to its parent; never past a navigation / tab container (those hold the
-// bars). It follows the avatar while any list in between scrolls (setContentOffset hook below).
-// 0.70 (owner: «в профиле без баннера обрезание осталось»): not the FIRST screen view that doesn't
-// cut it — a child screen inside a list (the profile header) still sat under the screen's own top
-// bar and iOS's scroll-edge fade, which hid the top of the frame. Now the TOPMOST screen view below
-// the navigation / tab containers, so nothing of that screen is drawn over it.
-// 0.73 (owner's share-sheet photo: «рамки обрезаются»): every screen view up the chain is a
-// candidate; the TOPMOST one that does not cut the frame wins. When all of them cut it (a list in a
-// container added by hand, no screen of its own), the nearest ancestor above that does not.
 static UIView *CLDDecoHost(UIView *pic, NSInteger kind) {
-    NSMutableArray<UIView *> *cands = [NSMutableArray array];
-    UIViewController *vc = CLDOwningVC(pic);
-    for (int i = 0; vc && i < 8; i++, vc = vc.parentViewController) {
-        if ([vc isKindOfClass:UINavigationController.class] || [vc isKindOfClass:UITabBarController.class]) break;
-        UIView *h = vc.isViewLoaded ? vc.view : nil;
-        if (!h || h.window != pic.window || ![pic isDescendantOfView:h]) break;
-        if ([h isKindOfClass:UIScrollView.class]) continue;   // a list screen's own view scrolls: its parent
-        [cands addObject:h];
+    UIView *host = pic.superview;
+    CGFloat w = pic.bounds.size.width;
+    for (int i = 0; host && i < 3 && (CLDShapeClipper(host) || host.bounds.size.width < w * 0.9); i++) host = host.superview;
+    if (!host || [host isKindOfClass:UIWindow.class]) return nil;
+    for (UIView *a = host; a && ![a isKindOfClass:UIWindow.class]; a = a.superview) {
+        if ([a isKindOfClass:UIScrollView.class]) break;
+        CGRect r = CLDDecoRect(pic, a, kind);
+        if (CGRectContainsRect(CGRectInset(a.bounds, -0.5, -0.5), r)) break;   // it fits from here up
+        if (!(a.clipsToBounds || a.layer.masksToBounds)) continue;
+        if (a != host && CLDShapeClipper(a)) break;   // a rounded card keeps its corners
+        a.clipsToBounds = NO;
+        a.layer.masksToBounds = NO;
     }
-    for (UIView *h in cands.reverseObjectEnumerator)
-        if (!CLDCutsRect(h, CLDDecoRect(pic, h, kind))) return h;
-    UIView *base = cands.lastObject ?: CLDDecoHostNear(pic);
-    for (UIView *a = base.superview; a && ![a isKindOfClass:UIWindow.class]; a = a.superview) {
-        if ([a isKindOfClass:UIScrollView.class] || [NSStringFromClass(a.class) hasPrefix:@"UITransition"]) continue;
-        if (!CLDCutsRect(a, CLDDecoRect(pic, a, kind))) return a;
-    }
-    return base;
+    return host;
 }
 
 // 0.70 (owner: «рамки перекрывают «мысли» в профиле»): the thought / note bubble over an avatar
@@ -987,7 +1037,8 @@ static void CLDPlaceDecoKind(UIView *pic, NSInteger kind) {
     // and coming back into a window (UIImageView didMoveToWindow below) places it again.
     if (!on) objc_setAssociatedObject(pic, kWantDecoKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     else if (pic.window) objc_setAssociatedObject(pic, kWantDecoKey, @(kind), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (on && (!CLDFrameKindValid(kind) || w < 22 || w > 260 || fabs(w - h) > 3 || !pic.window)) on = NO;
+    // 19.12, 2.1.164 (owner: «при нажатии на аватар в профиле рамка не отображается»): up to 440 pt, the enlarged avatar too
+    if (on && (!CLDFrameKindValid(kind) || w < 22 || w > 440 || fabs(w - h) > 3 || !pic.window)) on = NO;
     UIView *host = on ? CLDDecoHost(pic, kind) : nil;
     if (!host) { if (d) CLDDropDeco(d); return; }
     if (!d) {
@@ -1069,19 +1120,28 @@ static NSString *CLDUIDString(id u) {
     if ([u respondsToSelector:@selector(stringValue)]) return [u stringValue];
     return nil;
 }
+// 2.1.124 (owner 10.12: «правила и принцип отображения рамок — как в эталоне, 1 в 1»): a picture is named by what lies
+// between the last «/» and the first «~» or «.» (the size and the format come after), at least 8 letters, the query left
+// out; TikTok's «no photo» picture names nobody. Before, only «~» was cut, so the same photo seen once as «….jpeg» and once
+// as «…~tplv-…» counted as two pictures and its frame was not found.
+static NSString *CLDPictureKey(NSString *address) {
+    if (![address isKindOfClass:NSString.class]) return nil;
+    NSRange q = [address rangeOfString:@"?"];
+    NSString *f = (q.location == NSNotFound ? address : [address substringToIndex:q.location]).lastPathComponent;
+    NSRange cut = [f rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"~."]];
+    if (cut.location != NSNotFound) f = [f substringToIndex:cut.location];
+    return f.length >= 8 && ![f isEqualToString:@"1594805258216454"] ? f : nil;
+}
 static NSString *CLDAvatarFile(UIImageView *iv) {
     if (![iv isKindOfClass:UIImageView.class]) return nil;
     NSURL *url = CLDImageURLOf(iv);   // 2.1.38
-    NSString *f = url ? url.path.lastPathComponent : nil;
-    NSRange q = [f rangeOfString:@"~"];   // «…~tplv-…»: the same picture at any size
-    if (q.location != NSNotFound) f = [f substringToIndex:q.location];
-    return f.length > 6 ? f : nil;
+    return url ? CLDPictureKey(url.absoluteString) : nil;
 }
 static NSInteger CLDFrameKindForUID(NSString *uid) {
     // 2.1.4: only a frame given through the bot / admin panel (badges.json «frame»).
     if (!uid.length) return 0;
     NSString *fid = [CLDRegistry.shared frameIDForUID:uid];
-    return [fid isEqualToString:@"rays"] ? kRaysKind : [fid isEqualToString:@"catears"] ? 201 : [fid isEqualToString:@"catears2"] ? 202 : [fid isEqualToString:@"tilkayo"] ? 203 : [fid isEqualToString:@"lace"] ? 204 : 0;
+    return [fid isEqualToString:@"rays"] ? kRaysKind : [fid isEqualToString:@"catears"] ? 201 : [fid isEqualToString:@"catears2"] ? 202 : [fid isEqualToString:@"tilkayo"] ? 203 : [fid isEqualToString:@"lace"] ? 204 : [fid isEqualToString:@"patpat"] ? 205 : 0;
 }
 __attribute__((unused)) static NSInteger CLDFrameKindForUIDOld(NSString *uid) {
     NSString *me = CLDRegistry.shared.currentUID;
@@ -1111,12 +1171,7 @@ __attribute__((unused)) static NSInteger CLDFrameKindForUIDOld(NSString *uid) {
 // logged-in account's own file was only learned once its avatar had been met somewhere WITH a uid, so the frame on
 // your avatar came and went. Now the files come straight from the logged-in account (every size TikTok has for it:
 // thumb / medium / larger, each URL of each list), refreshed every 10 s and kept across launches.
-static NSString *CLDFileOfURL(NSString *u) {
-    NSString *f = [NSURL URLWithString:u].path.lastPathComponent;
-    NSRange q = [f rangeOfString:@"~"];
-    if (q.location != NSNotFound) f = [f substringToIndex:q.location];
-    return f.length > 6 ? f : nil;
-}
+static NSString *CLDFileOfURL(NSString *u) { return CLDPictureKey(u); }   // 2.1.124
 static NSSet<NSString *> *CLDMyAvatarFiles(void) {
     static NSSet *files;
     static CFTimeInterval at;
@@ -1153,28 +1208,18 @@ static NSSet<NSString *> *CLDMyAvatarFiles(void) {
 //  • every user model SkyTok sees (CLDRegistry learnUser:, i.e. feed authors, comments, profiles, lists) teaches the
 //    files of all its avatar sizes at once;
 //  • when a newly learned user wears a frame, the visible avatars look again (no need to scroll away and back).
+// 2.1.124 (owner: «как в эталоне, 1 в 1»): which account a picture is, learned from the accounts' own models — only for
+// those who wear a frame and for yourself (you may put one on in a moment), kept in memory (up to 2000 pictures, then
+// begun again), the last account seen with a picture taking it. The list on disk of 0.105 (every account, kept across
+// launches) is gone: pairs from earlier launches and from accounts without a frame put frames on the wrong people.
 static NSMutableDictionary<NSString *, NSString *> *gFileUIDStore;
-static BOOL gFileUIDDirty;
-static NSString *CLDFileUIDPath(void) {
-    NSString *dir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-    return [dir stringByAppendingPathComponent:@"skytok-avatar-uids-3.plist"];   // 2.1.54: fresh again, without pairs taken from reused rows
-}
 static void CLDFileUIDLoad(void) {
     if (gFileUIDStore) return;
-    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:CLDFileUIDPath()];
-    gFileUIDStore = [d isKindOfClass:NSDictionary.class] ? [d mutableCopy] : [NSMutableDictionary dictionary];
-}
-static void CLDFileUIDSaveSoon(void) {
-    if (gFileUIDDirty) return;
-    gFileUIDDirty = YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        gFileUIDDirty = NO;
-        if (gFileUIDStore.count > 4000) {   // keep the newest half (insertion order is not kept: drop at random)
-            NSArray *keys = gFileUIDStore.allKeys;
-            for (NSUInteger i = 0; i < keys.count / 2; i++) [gFileUIDStore removeObjectForKey:keys[i]];
-        }
-        NSDictionary *copy = [gFileUIDStore copy];
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [copy writeToFile:CLDFileUIDPath() atomically:YES]; });
+    gFileUIDStore = [NSMutableDictionary dictionary];
+    NSString *dir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{   // the old list on disk
+        for (NSString *n in @[@"skytok-avatar-uids-3.plist", @"skytok-avatar-uids-2.plist", @"skytok-avatar-uids.plist"])
+            [NSFileManager.defaultManager removeItemAtPath:[dir stringByAppendingPathComponent:n] error:nil];
     });
 }
 // 2.1.48 (owner: «у рандом людей, у которых мода даже нет, есть рамка ангельское свечение»; «иногда даже у групп рамка
@@ -1182,22 +1227,27 @@ static void CLDFileUIDSaveSoon(void) {
 // One file seen on two different accounts was handed to whoever was learned last, so the last frame wearer with the
 // default picture lent the frame to everyone with it. Such a file is now marked shared ("*") and names nobody.
 static NSString * const kSharedFile = @"*";
+// 2.1.95 (owner: «проблема с рамками не исправлена»; #баг «рамки отображаются у людей, у которых даже мода нет»): when the
+// wearer (or you) had no photo of their own, TikTok's «no photo» picture still counted as theirs — through the list of YOUR
+// avatar files, which skipped this check — and everyone without a photo wore the frame. Such a picture names nobody, anywhere.
+static BOOL CLDNobodysFile(NSString *file) {
+    return !file.length || [file hasPrefix:@"1594805258216454"] || [file.lowercaseString containsString:@"default"];
+}
 static NSString *CLDFileUIDGet(NSString *file) {
     if (!file || !NSThread.isMainThread) return nil;
-    if ([file hasPrefix:@"1594805258216454"]) return nil;   // 2.1.65: TikTok's picture for «no photo» — shared by everybody
+    if (CLDNobodysFile(file)) return nil;   // 2.1.65: TikTok's picture for «no photo» — shared by everybody
     CLDFileUIDLoad();
     NSString *uid = gFileUIDStore[file];
     return [uid isEqualToString:kSharedFile] ? nil : uid;
 }
 // YES when this file was new.
 static BOOL CLDFileUIDSet(NSString *file, NSString *uid) {
-    if (!file || !uid.length || !NSThread.isMainThread) return NO;
+    if (!file || !uid.length || !NSThread.isMainThread || CLDNobodysFile(file)) return NO;
     CLDFileUIDLoad();
-    NSString *had = gFileUIDStore[file];
-    if ([had isEqualToString:uid] || [had isEqualToString:kSharedFile]) return NO;
-    gFileUIDStore[file] = had ? kSharedFile : uid;
-    CLDFileUIDSaveSoon();
-    return !had;
+    if ([gFileUIDStore[file] isEqualToString:uid]) return NO;
+    if (gFileUIDStore.count >= 2000) [gFileUIDStore removeAllObjects];
+    gFileUIDStore[file] = uid;
+    return YES;
 }
 static void CLDRelayout(UIView *v);
 static void CLDRelayoutAllSoon(void) {
@@ -1212,9 +1262,20 @@ static void CLDRelayoutAllSoon(void) {
         }
     });
 }
+// 16.12 (owner: «рамки всё так же часто пропадают»): users met before the frame list arrived (at launch, or before the wearer
+// got a frame) were never learned, and their pictures stayed frameless until TikTok happened to hand the model over again.
+// They are kept (weakly) and learned when the frame list changes (CLDSocialChanged below).
+static NSMapTable<NSString *, id> *gUnlearned;
 // CLDRegistry -learnUser: hands over every user model it sees.
 void CLDAvatarLearnUser(id user, NSString *uid) {
     if (!user || !uid.length || !NSThread.isMainThread) return;
+    if (CLDFrameKindForUID(uid) == 0 && ![uid isEqualToString:CLDRegistry.shared.currentUID ?: @""]) {   // 2.1.124
+        if (!gUnlearned) gUnlearned = [NSMapTable strongToWeakObjectsMapTable];
+        if (gUnlearned.count >= 800) [gUnlearned removeAllObjects];
+        [gUnlearned setObject:user forKey:uid];
+        return;
+    }
+    [gUnlearned removeObjectForKey:uid];
     BOOL learned = NO;
     @try {
         for (NSString *k in @[@"avatarThumb", @"avatarMedium", @"avatarLarger", @"avatar168x168", @"avatar300x300"]) {
@@ -1248,7 +1309,7 @@ static void CLDFrameAtLoad(UIImageView *iv, NSURL *url, NSArray *alts) {
         if (!f) continue;
         known = YES;
         uid = CLDFileUIDGet(f);
-        if (!uid && [CLDMyAvatarFiles() containsObject:f]) uid = CLDRegistry.shared.currentUID;
+        if (!uid && !CLDNobodysFile(f) && [CLDMyAvatarFiles() containsObject:f]) uid = CLDRegistry.shared.currentUID;
         if (uid) break;
     }
     if (!known) return;
@@ -1270,70 +1331,318 @@ static void CLDFrameAtLoad(UIImageView *iv, NSURL *url, NSArray *alts) {
 // exactly with them, and a story ring stays on top of it. A bright rim hugs the avatar's own shape; the rim, the rays
 // and the sparks turn with the shape when it spins (one clock for all, CLDShapes).
 static const void *kAngelKey = &kAngelKey;      // on the picture: its glow (CALayer)
-static const CGFloat kAngelSpan = 1.5;          // the glow's side, in avatar diameters (2.1.48, owner: «сделай его поменьше»: was 1.9)
-static NSHashTable<UIView *> *gAngelPics;       // pictures wearing the glow (weak)
+static const CGFloat kAngelSpan = 1.55;         // the glow's side, in avatar diameters (2.1.129: the reference's 1.55; 2.1.48: 1.5, before 1.9)
 static CADisplayLink *gAngelLink;
 
-// Haze, ~36 rays of uneven length and a few sparks around a clear middle; drawn once, 3× for any avatar size.
-static UIImage *CLDAngelImage(void) {
+// 2.1.129 (owner 10.12: «рамку «Ангельское свечение» полностью возьми у эталона»; «рамка сначала не появляется, на полсекунды
+// что-то не так»): the reference's picture. A warm halo hugging the avatar's edge with a bright thin line on it, 64 rays
+// fanning out — three families, long and short in turn, narrowing outwards — and 26 sparks, white where the light is
+// strongest and gold where it thins; still, the avatar 1/1.55 of the side. For a round avatar it is that very picture
+// (CLDAngelArt.h, tools/angel-glow.py); for a shaped one the same recipe is worked out here, along our shape, once, off the
+// main thread, and kept on disk. The old glow was drawn on the main thread the first time it was needed (36 rays with
+// shadows): that pass is what held the screen and showed the frame late. The round picture is decoded at launch, off it.
+static UIImage *CLDAngelDecoded(UIImage *img) {
+    if (!img.CGImage) return img;
+    size_t W = CGImageGetWidth(img.CGImage), H = CGImageGetHeight(img.CGImage);
+    CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+    CGContextRef cx = CGBitmapContextCreate(NULL, W, H, 8, W * 4, sp, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(sp);
+    if (!cx) return img;
+    CGContextDrawImage(cx, CGRectMake(0, 0, W, H), img.CGImage);
+    CGImageRef out = CGBitmapContextCreateImage(cx);
+    CGContextRelease(cx);
+    UIImage *done = out ? [UIImage imageWithCGImage:out scale:1 orientation:UIImageOrientationUp] : img;
+    if (out) CGImageRelease(out);
+    return done;
+}
+static UIImage *CLDAngelRound(void) {
     static UIImage *img;
-    if (img) return img;
-    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
-    fmt.opaque = NO;
-    fmt.scale = 3;
-    const CGFloat S = 300, R = S / (2 * kAngelSpan), c = S / 2;
-    img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(S, S) format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *rc) {
-        CGContextRef cx = rc.CGContext;
-        CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
-        CGFloat gl[] = { 0, 1 };
-        CGFloat haze[] = { 1.0, 0.90, 0.62, 0.70,   1.0, 0.80, 0.42, 0.0 };
-        CGGradientRef g = CGGradientCreateWithColorComponents(sp, haze, gl, 2);
-        CGContextDrawRadialGradient(cx, g, CGPointMake(c, c), R * 0.9, CGPointMake(c, c), R * 1.6, 0);
-        CGGradientRelease(g);
-        __block uint32_t seed = 0xA11E1C05;
-        CGFloat (^rnd)(void) = ^CGFloat { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / (CGFloat)(1 << 24); };
-        CGContextSaveGState(cx);
-        CGContextSetShadowWithColor(cx, CGSizeZero, 5, [UIColor colorWithRed:1 green:0.86 blue:0.5 alpha:0.9].CGColor);
-        const int n = 36;
-        for (int i = 0; i < n; i++) {
-            CGFloat a = (CGFloat)i / n * 2 * M_PI + rnd() * 0.07;
-            CGFloat len = R * (1.32 + rnd() * 0.5), w = 0.04 + rnd() * 0.035;
-            CGPoint p0 = CGPointMake(c + cos(a - w) * R * 0.96, c + sin(a - w) * R * 0.96);
-            CGPoint p1 = CGPointMake(c + cos(a + w) * R * 0.96, c + sin(a + w) * R * 0.96);
-            CGPoint tip = CGPointMake(c + cos(a) * len, c + sin(a) * len);
-            CGContextBeginPath(cx);
-            CGContextMoveToPoint(cx, p0.x, p0.y);
-            CGContextAddLineToPoint(cx, tip.x, tip.y);
-            CGContextAddLineToPoint(cx, p1.x, p1.y);
-            CGContextClosePath(cx);
-            CGContextSaveGState(cx);
-            CGContextClip(cx);
-            CGFloat rcol[] = { 1.0, 0.98, 0.9, 0.95,   1.0, 0.82, 0.4, 0.0 };
-            CGGradientRef rg = CGGradientCreateWithColorComponents(sp, rcol, gl, 2);
-            CGContextDrawLinearGradient(cx, rg, CGPointMake(c + cos(a) * R, c + sin(a) * R), tip, 0);
-            CGGradientRelease(rg);
-            CGContextRestoreGState(cx);
-        }
-        CGContextRestoreGState(cx);
-        for (int i = 0; i < 18; i++) {
-            CGFloat a = rnd() * 2 * M_PI, d = R * (1.3 + rnd() * 0.55), rr = 0.9 + rnd() * 1.5;
-            CGContextSetFillColorWithColor(cx, [UIColor colorWithRed:1 green:0.92 blue:0.65 alpha:0.55 + rnd() * 0.45].CGColor);
-            CGContextFillEllipseInRect(cx, CGRectMake(c + cos(a) * d - rr, c + sin(a) * d - rr, rr * 2, rr * 2));
-        }
-        CGColorSpaceRelease(sp);
-    }];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        UIImage *png = [UIImage imageWithData:[NSData dataWithBytesNoCopy:(void *)kCLDAngelPNG length:kCLDAngelPNGLen freeWhenDone:NO] scale:1];
+        img = CLDAngelDecoded(png);
+    });
     return img;
 }
-
-// The picture's own shape: our mask on it or on a same-size wrapper (a shaped avatar), a circle otherwise.
-static BOOL CLDPicShaped(UIView *pic) {
-    CGSize s = pic.bounds.size;
-    UIView *v = pic;
-    for (int i = 0; v && i < 4; i++, v = v.superview) {
-        if (fabs(v.bounds.size.width - s.width) > 1.5 || fabs(v.bounds.size.height - s.height) > 1.5) break;
-        if (objc_getAssociatedObject(v, kMaskKey)) return gShape != 0;
+// 23.12 (owner: «сделай отображение рамок более чётким и безошибочным»). A frame's file is several times bigger than the
+// avatar in a list, and the layer shrank it on the go: thin lines broke up and shimmered while scrolling. Each picture is
+// drawn once for the very pixels it takes (kept with the picture), its sides on whole pixels round the avatar. `cols`: a
+// strip of so many pictures side by side (the patting hand).
+static CGFloat CLDFrameSide(CGFloat D, CGFloat span) {   // whole pixels on each side of the avatar
+    CGFloat k = UIScreen.mainScreen.scale ?: 3;
+    return D + 2 * round(D * (span - 1) / 2 * k) / k;
+}
+static UIImage *CLDFrameShrunk(UIImage *img, int w, int h, int cols) {
+    size_t W = CGImageGetWidth(img.CGImage) / (size_t)cols, H = CGImageGetHeight(img.CGImage);
+    if (!W || !H) return nil;
+    CGFloat f = MIN(w / (CGFloat)W, h / (CGFloat)H), dw = W * f, dh = H * f;
+    CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+    CGContextRef cx = CGBitmapContextCreate(NULL, (size_t)(w * cols), (size_t)h, 8, 0, sp, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(sp);
+    if (!cx) return nil;
+    CGContextSetInterpolationQuality(cx, kCGInterpolationHigh);
+    for (int i = 0; i < cols; i++) {
+        CGImageRef one = cols == 1 ? CGImageRetain(img.CGImage) : CGImageCreateWithImageInRect(img.CGImage, CGRectMake(W * (size_t)i, 0, W, H));
+        if (one) CGContextDrawImage(cx, CGRectMake(i * w + (w - dw) / 2, (h - dh) / 2, dw, dh), one);
+        CGImageRelease(one);
     }
-    return NO;
+    CGImageRef out = CGBitmapContextCreateImage(cx);
+    CGContextRelease(cx);
+    UIImage *done = out ? [UIImage imageWithCGImage:out scale:UIScreen.mainScreen.scale ?: 3 orientation:UIImageOrientationUp] : nil;
+    if (out) CGImageRelease(out);
+    return done;
+}
+static void CLDFramePut(CALayer *l, UIImage *img, CGSize box, int cols) {
+    static const void *kFitsKey = &kFitsKey;   // on a picture: its sizes made so far
+    CGFloat k = UIScreen.mainScreen.scale ?: 3;
+    int w = (int)lround(box.width * k), h = (int)lround(box.height * k);
+    NSString *want = [NSString stringWithFormat:@"%p|%d|%d", img, w, h];
+    if ([[l valueForKey:@"cldFit"] isEqual:want]) return;
+    [l setValue:want forKey:@"cldFit"];
+    void (^show)(UIImage *) = ^(UIImage *i) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        l.contents = (__bridge id)i.CGImage;
+        l.contentsScale = i ? i.scale : 1;
+        [CATransaction commit];
+    };
+    if (!img.CGImage || w < 1 || h < 1) { show(nil); return; }
+    NSMutableDictionary<NSString *, UIImage *> *made = objc_getAssociatedObject(img, kFitsKey);
+    if (made[want]) { show(made[want]); return; }
+    l.minificationFilter = kCAFilterTrilinear;
+    show(img);
+    if (CGImageGetWidth(img.CGImage) <= (size_t)(w * cols) + 1) return;   // nothing to shrink
+    __weak CALayer *wl = l;
+    // once the size has settled: an avatar growing under the finger asks for a new one every frame
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (![[wl valueForKey:@"cldFit"] isEqual:want]) return;
+        void (^put)(UIImage *) = ^(UIImage *i) {
+            CALayer *me = wl;
+            if (!i || ![[me valueForKey:@"cldFit"] isEqual:want]) return;
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            me.contents = (__bridge id)i.CGImage;
+            me.contentsScale = i.scale;
+            [CATransaction commit];
+        };
+        UIImage *hit = ((NSDictionary *)objc_getAssociatedObject(img, kFitsKey))[want];
+        if (hit) { put(hit); return; }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            UIImage *fit = CLDFrameShrunk(img, w, h, cols);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!fit) return;
+                NSMutableDictionary *all = objc_getAssociatedObject(img, kFitsKey);
+                if (!all) { all = [NSMutableDictionary dictionary]; objc_setAssociatedObject(img, kFitsKey, all, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+                if (all.count >= 12) [all removeAllObjects];
+                all[want] = fit;
+                put(fit);
+            });
+        });
+    });
+}
+static float CLDAngelSm(float a, float b, float x) { float t = (x - a) / (b - a); t = t < 0 ? 0 : t > 1 ? 1 : t; return t * t * (3 - 2 * t); }
+// the recipe, along a shape: how far it reaches in each of 720 directions (from its path), the edge's distance taken along
+// the ray from the centre
+// 19.12, 2.1.168 (owner: «осталась чёрная копия формы аватара… это только у тех, у кого рамка есть», photo 331981): a turning
+// shape masks the avatar with its smaller turning outline (CLDShapes spinPathForShape: it fits the circle at every angle),
+// and the glow's hole was cut by the full outline — the page showed between the two as a dark copy of the shape. The hole
+// is cut by the very outline of the mask now: the key is the shape, plus 1000 while it turns.
+static NSInteger CLDAngelKey(void) { return gShape == 0 ? 0 : gShape + (gSpin && gEnabled ? 1000 : 0); }
+static UIImage *CLDAngelMakeAt(NSInteger key, const int N) {
+    const int bins = 720;
+    const float k = N / 1024.0f;   // the recipe's sizes in pixels are for a 1024 picture
+    float *reach = calloc(bins, sizeof(float));
+    NSInteger shape = key % 1000;
+    UIBezierPath *path = key >= 1000 ? [CLDShapes spinPathForShape:shape inRect:CGRectMake(-1, -1, 2, 2)]
+                                     : [CLDShapes avatarPathForShape:shape inRect:CGRectMake(-1, -1, 2, 2)];
+    __block CGPoint start = CGPointZero, last = CGPointZero;
+    void (^put)(CGPoint) = ^(CGPoint q) {
+        float r = hypotf((float)q.x, (float)q.y), a = atan2f((float)q.y, (float)q.x);
+        int i = (int)floorf((a + (float)M_PI) / (2 * (float)M_PI) * bins);
+        i = ((i % bins) + bins) % bins;
+        if (r > reach[i]) reach[i] = r;
+    };
+    void (^line)(CGPoint, CGPoint) = ^(CGPoint p0, CGPoint p1) {
+        for (int j = 1; j <= 24; j++) { CGFloat t = j / 24.0; put(CGPointMake(p0.x + (p1.x - p0.x) * t, p0.y + (p1.y - p0.y) * t)); }
+    };
+    CGPathApplyWithBlock(path.CGPath, ^(const CGPathElement *e) {
+        CGPoint *q = e->points;
+        switch (e->type) {
+            case kCGPathElementMoveToPoint: start = last = q[0]; put(q[0]); break;
+            case kCGPathElementAddLineToPoint: line(last, q[0]); last = q[0]; break;
+            case kCGPathElementAddQuadCurveToPoint:
+                for (int j = 1; j <= 24; j++) { CGFloat t = j / 24.0, u = 1 - t;
+                    put(CGPointMake(u * u * last.x + 2 * u * t * q[0].x + t * t * q[1].x, u * u * last.y + 2 * u * t * q[0].y + t * t * q[1].y)); }
+                last = q[1]; break;
+            case kCGPathElementAddCurveToPoint:
+                for (int j = 1; j <= 24; j++) { CGFloat t = j / 24.0, u = 1 - t;
+                    put(CGPointMake(u * u * u * last.x + 3 * u * u * t * q[0].x + 3 * u * t * t * q[1].x + t * t * t * q[2].x,
+                                    u * u * u * last.y + 3 * u * u * t * q[0].y + 3 * u * t * t * q[1].y + t * t * t * q[2].y)); }
+                last = q[2]; break;
+            case kCGPathElementCloseSubpath: line(last, start); last = start; break;
+        }
+    });
+    int have = 0;
+    for (int i = 0; i < bins; i++) if (reach[i] > 0) have++;
+    if (have < bins / 8) { free(reach); return nil; }
+    for (int i = 0; i < bins; i++) {   // a direction no point fell in: its neighbours'
+        if (reach[i] > 0) continue;
+        int l = 1, r = 1;
+        while (reach[((i - l) % bins + bins) % bins] <= 0 && l < bins) l++;
+        while (reach[(i + r) % bins] <= 0 && r < bins) r++;
+        float a = reach[((i - l) % bins + bins) % bins], b = reach[(i + r) % bins];
+        reach[i] = a + (b - a) * l / (float)(l + r);
+    }
+    const float c = N / 2.0f, radius = N / 1.55f / 2, room = c - radius;
+    size_t n = (size_t)N * N;
+    float *d = malloc(n * sizeof(float)), *th = malloc(n * sizeof(float)), *rays = calloc(n, sizeof(float)), *tmp = calloc(n, sizeof(float)),
+          *spark = calloc(n, sizeof(float));
+    for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) {
+        float X = x + 0.5f - c, Y = y + 0.5f - c, a = atan2f(Y, X);
+        int i = (int)floorf((a + (float)M_PI) / (2 * (float)M_PI) * bins);
+        i = ((i % bins) + bins) % bins;
+        th[y * N + x] = a;
+        d[y * N + x] = hypotf(X, Y) - radius * reach[i];
+    }
+    free(reach);
+    __block uint32_t seed = 7;
+    float (^U)(float, float) = ^float(float lo, float hi) { seed = seed * 1664525u + 1013904223u; return lo + (hi - lo) * ((seed >> 8) / 16777216.0f); };
+    const struct { int count; float width, reach, strength, turn; } fam[3] = {
+        { 16, 0.050f, 0.98f, 1.00f, 0 }, { 16, 0.030f, 0.62f, 0.75f, (float)M_PI / 16 }, { 32, 0.012f, 0.42f, 0.45f, (float)M_PI / 32 } };
+    for (int f = 0; f < 3; f++) for (int r = 0; r < fam[f].count; r++) {
+        float angle = fam[f].turn + r * 2 * (float)M_PI / fam[f].count + U(-0.03f, 0.03f);
+        float L = fam[f].reach * U(0.82f, 1.0f) * room;
+        for (size_t j = 0; j < n; j++) {
+            float dj = d[j];
+            if (dj <= 0 || dj >= L) continue;
+            float w = fam[f].width * (1 - 0.45f * fminf(dj / L, 1));
+            float gap = remainderf(th[j] - angle, 2 * (float)M_PI);
+            if (fabsf(gap) > 3.5f * w) continue;
+            float v = expf(-(gap / w) * (gap / w)) * fam[f].strength * CLDAngelSm(0, 0.08f * room, dj) * (1 - CLDAngelSm(0.25f * L, L, dj));
+            if (v > rays[j]) rays[j] = v;
+        }
+    }
+    // a slight blur (σ 1.6 of 1024), across and down
+    const float kw[3] = { 0.21f, 0.58f, 0.21f };
+    for (int y = 0; y < N; y++) for (int x = 1; x < N - 1; x++) tmp[y * N + x] = kw[0] * rays[y * N + x - 1] + kw[1] * rays[y * N + x] + kw[2] * rays[y * N + x + 1];
+    for (int y = 1; y < N - 1; y++) for (int x = 0; x < N; x++) rays[y * N + x] = kw[0] * tmp[(y - 1) * N + x] + kw[1] * tmp[y * N + x] + kw[2] * tmp[(y + 1) * N + x];
+    for (int s = 0; s < 26; s++) {
+        float a = U(0, 2 * (float)M_PI), dist = radius + U(0.15f, 0.8f) * room, size = U(2.5f, 5.5f) * k, amp = U(0.5f, 1.0f);
+        float sx = c + cosf(a) * dist, sy = c + sinf(a) * dist;
+        int x0 = MAX(0, (int)(sx - 4 * size)), x1 = MIN(N - 1, (int)(sx + 4 * size)), y0 = MAX(0, (int)(sy - 4 * size)), y1 = MIN(N - 1, (int)(sy + 4 * size));
+        for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
+            float dx = x + 0.5f - sx, dy = y + 0.5f - sy, v = expf(-(dx * dx + dy * dy) / (2 * size * size)) * amp;
+            if (v > spark[y * N + x]) spark[y * N + x] = v;
+        }
+    }
+    uint8_t *px = calloc(n * 4, 1);
+    for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) {
+        size_t j = (size_t)y * N + x;
+        float dj = d[j], R = hypotf(x + 0.5f - c, y + 0.5f - c);
+        float halo = expf(-fmaxf(dj, 0) / (0.16f * room)) * CLDAngelSm(-6 * k, 4 * k, dj);
+        float rim = expf(-(dj / (7 * k)) * (dj / (7 * k))) * 0.9f;
+        float light = fmaxf(halo * 1.05f + rays[j] * 0.8f + rim + spark[j], 0);
+        float alpha = fminf(fmaxf(1 - expf(-light * 1.6f), 0), 1) * CLDAngelSm(-3 * k, 1.5f * k, dj) * (1 - CLDAngelSm(0.92f * c, c, R));
+        float t = fminf(light / 1.4f, 1);
+        float cr = 250 * (1 - t) + 255 * t, cg = 178 * (1 - t) + 251 * t, cb = 54 * (1 - t) + 236 * t;
+        px[j * 4 + 0] = (uint8_t)lroundf(cr * alpha);
+        px[j * 4 + 1] = (uint8_t)lroundf(cg * alpha);
+        px[j * 4 + 2] = (uint8_t)lroundf(cb * alpha);
+        px[j * 4 + 3] = (uint8_t)lroundf(255 * alpha);
+    }
+    free(d); free(th); free(rays); free(tmp); free(spark);
+    CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+    CGContextRef cx = CGBitmapContextCreate(px, N, N, 8, N * 4, sp, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(sp);
+    CGImageRef out = cx ? CGBitmapContextCreateImage(cx) : NULL;
+    if (cx) CGContextRelease(cx);
+    free(px);
+    if (!out) return nil;
+    UIImage *img = [UIImage imageWithCGImage:out scale:1 orientation:UIImageOrientationUp];
+    CGImageRelease(out);
+    return img;
+}
+static UIImage *CLDAngelMake(NSInteger key) { return CLDAngelMakeAt(key, 448); }
+static UIImage *gAngelShaped;
+static NSInteger gAngelShapedFor = -1, gAngelMakingFor = -1;
+static NSHashTable<UIView *> *gAngelPics;
+static void CLDAngelFollow(UIView *pic);
+static NSURL *CLDAngelFile(NSInteger shape) {
+    NSURL *dir = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    return [dir URLByAppendingPathComponent:[NSString stringWithFormat:@"skytok-angel-v2-%ld.png", (long)shape]];
+}
+// the shaped picture, made (or read from disk) off the main thread; the glows already shown take it when it comes
+static void CLDAngelMakeShaped(NSInteger shape) {
+    if (shape == 0 || gAngelShapedFor == shape || gAngelMakingFor == shape) return;
+    gAngelMakingFor = shape;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        CFTimeInterval t0 = CACurrentMediaTime();
+        NSURL *f = CLDAngelFile(shape);
+        UIImage *img = nil;
+        NSData *saved = [NSData dataWithContentsOfURL:f];
+        if (saved) img = CLDAngelDecoded([UIImage imageWithData:saved scale:1]);
+        BOOL made = NO;
+        if (!img) { @autoreleasepool { img = CLDAngelMake(shape); } made = img != nil; }
+        if (made) [UIImagePNGRepresentation(img) writeToURL:f atomically:YES];
+        CFTimeInterval took = CACurrentMediaTime() - t0;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (gAngelMakingFor == shape) gAngelMakingFor = -1;
+            if (!img) { CLDLog(@"frame: glow for shape %ld could not be made", (long)shape); return; }
+            gAngelShaped = img;
+            gAngelShapedFor = shape;
+            CLDLog(@"frame: glow for shape %ld %@ in %.0f ms", (long)shape, made ? @"made" : @"read", took * 1000);
+            for (UIView *p in gAngelPics.allObjects) {
+                CALayer *g = objc_getAssociatedObject(p, kAngelKey);
+                [g setValue:@(-1) forKey:@"cldSig"];
+                CLDAngelFollow(p);
+            }
+        });
+    });
+}
+// 19.12, 2.1.168 (owner: «просто найди причину черноты», photo 331981): as in the reference (Frames.Frame.picture: the
+// picture for the shape chosen in the settings; Hung.draw: nothing is drawn until that picture is there) — never the round
+// glow under a shaped avatar: its round hole left the page showing between the shape's bumps, the black copy.
+static UIImage *CLDAngelImageFor(BOOL shaped) {
+    if (shaped && gShape != 0) {
+        if (gAngelShaped && gAngelShapedFor == CLDAngelKey()) return gAngelShaped;
+        CLDAngelMakeShaped(CLDAngelKey());
+        return nil;
+    }
+    return CLDAngelRound();
+}
+// 23.12: the enlarged avatar's glow. The usual picture is 448 px and was stretched over the whole screen there; a 1024 px
+// one is made off the main thread the first time it is asked for, the glows shown take it when it comes.
+static UIImage *CLDAngelBig(NSInteger key) {
+    static NSCache<NSNumber *, UIImage *> *cache;
+    static NSMutableSet<NSNumber *> *making;
+    if (!cache) { cache = [NSCache new]; cache.countLimit = 1; making = [NSMutableSet set]; }
+    UIImage *hit = [cache objectForKey:@(key)];
+    if (hit || [making containsObject:@(key)]) return hit;
+    [making addObject:@(key)];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        UIImage *img;
+        @autoreleasepool { img = CLDAngelMakeAt(key, 1024); }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!img) return;   // stays in `making`: not tried again
+            [making removeObject:@(key)];
+            [cache setObject:img forKey:@(key)];
+            for (UIView *p in gAngelPics.allObjects) {
+                if (p.bounds.size.width < 120) continue;
+                [(CALayer *)objc_getAssociatedObject(p, kAngelKey) setValue:@(-1) forKey:@"cldSig"];
+                CLDAngelFollow(p);
+            }
+        });
+    });
+    return nil;
+}
+// The shape the glow follows: the one chosen in the settings (the reference's AvatarShape.chosen()), whatever view of the
+// avatar our mask happens to sit on. Going by the mask on this very view (or a same-size wrapper) left the glow round
+// wherever TikTok keeps the picture one level deeper — the cause of the black copy.
+static BOOL CLDAngelShaped(void) { return gEnabled && gShape != 0; }
+// at launch and on a settings change: the round picture decoded and the shaped one made before any avatar asks
+static void CLDAngelWarm(void) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ (void)CLDAngelRound(); });
+    if (gEnabled && gShape != 0) dispatch_async(dispatch_get_main_queue(), ^{ CLDAngelMakeShaped(CLDAngelKey()); });
 }
 
 // Where the glow lives: the first ancestor clearly bigger than the picture (outside every same-size wrapper and its
@@ -1378,7 +1687,7 @@ static CGFloat CLDAngelAlpha(UIView *pic, UIView *host) {
 
 static void CLDAngelFollow(UIView *pic);
 static void CLDEarsFollow(UIView *pic);
-static const void *kEnlargeKey = &kEnlargeKey;   // 2.1.48: a picture in TikTok's avatar viewer: its frame shows, big as it is
+static const void *kEnlargeKey = &kEnlargeKey;   // 2.1.48: a picture in TikTok's avatar viewer (2.1.124: no frame there when over 240 pt)
 static void CLDAngelEnsureClock(void);
 static BOOL gAngelMoved;
 static CFTimeInterval gAngelBusyUntil;
@@ -1411,18 +1720,41 @@ static void CLDAngelOff(UIView *pic) {
 
 // Puts the glow under the picture's block, on its centre, sized to it; a story ring drawn beside the picture (a
 // sibling around the same centre) stays above it.
+// 19.12 (owner, Saved 332003: «тут ники не отображаются» — the share sheet's row of people): the glow (1.55 avatar diameters) went
+// right under the avatar's block, and where TikTok adds the name before the avatar the glow lay over the name's first line
+// and hid it. Text near the avatar stays above the glow: the lowest sibling before the block that shows text and reaches
+// into the glow's square.
+static BOOL CLDHoldsText(UIView *v, int depth) {
+    if (v.hidden || v.alpha < 0.01) return NO;
+    if ([v isKindOfClass:UILabel.class] || [v isKindOfClass:UITextView.class] || [NSStringFromClass(v.class) hasSuffix:@"Label"]) return YES;
+    if (depth <= 0) return NO;
+    for (UIView *k in v.subviews) if (CLDHoldsText(k, depth - 1)) return YES;
+    return NO;
+}
+static UIView *CLDTextUnderGlow(UIView *host, UIView *block, CGRect glow) {
+    for (UIView *s in host.subviews) {
+        if (s == block) return nil;
+        if (s.hidden || !CGRectIntersectsRect(s.frame, glow)) continue;
+        if (s.frame.size.width >= host.bounds.size.width * 0.9 && s.frame.size.height >= host.bounds.size.height * 0.9) continue;   // a backdrop
+        if (CLDHoldsText(s, 3)) return s;
+    }
+    return nil;
+}
 static void CLDAngelFollow(UIView *pic) {
     CLDEarsFollow(pic);
     CALayer *g = objc_getAssociatedObject(pic, kAngelKey);
     if (!g) return;
     if (!pic.window) { if (g.opacity != 0) { [CATransaction begin]; [CATransaction setDisableActions:YES]; g.opacity = 0; [CATransaction commit]; } return; }
     UIView *block = nil, *host = CLDAngelHost(pic, &block);
-    if (!host || !block) { CLDAngelOff(pic); return; }
+    // 16.12 (owner: «рамки всё так же часто пропадают»): a picture between two places (a header rebuilt, a row in a
+    // transition) has no block for a moment; the glow used to be thrown away then and nothing put it back. It waits unseen.
+    if (!host || !block) { if (g.opacity != 0) { [CATransaction begin]; [CATransaction setDisableActions:YES]; g.opacity = 0; [CATransaction commit]; } return; }
     CGFloat D = pic.bounds.size.width;
     CGPoint c = [pic convertPoint:CGPointMake(CGRectGetMidX(pic.bounds), CGRectGetMidY(pic.bounds)) toView:host];
     CGRect onScreen = [pic convertRect:pic.bounds toView:nil];
-    BOOL viewer = objc_getAssociatedObject(pic, kEnlargeKey) != nil;
-    CGFloat alpha = onScreen.size.width > 200 && !viewer ? 0 : (viewer ? 1 : CLDAngelAlpha(pic, host));   // a picture blown up by a viewer: no glow
+    // 2.1.124: as the reference — no frame on an avatar bigger than 240 pt or smaller than 16 pt (the viewer's too)
+    CGFloat side = MIN(MIN(pic.bounds.size.width, pic.bounds.size.height), MIN(onScreen.size.width, onScreen.size.height));
+    CGFloat alpha = side > 440 || side < 16 ? 0 : CLDAngelAlpha(pic, host);   // 2.1.164: the enlarged avatar too (owner)
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (g.superlayer != host.layer || ![[g valueForKey:@"cldBlock"] isEqual:[NSValue valueWithNonretainedObject:block]]) {
@@ -1436,6 +1768,17 @@ static void CLDAngelFollow(UIView *pic) {
         [host.layer insertSublayer:g below:below];
         [g setValue:[NSValue valueWithNonretainedObject:block] forKey:@"cldBlock"];
     }
+    {
+        CGFloat S = D * kAngelSpan;
+        UIView *text = CLDTextUnderGlow(host, block, CGRectMake(c.x - S / 2, c.y - S / 2, S, S));
+        NSArray *subs = host.layer.sublayers;
+        if (text && [subs indexOfObject:g] != NSNotFound && [subs indexOfObject:g] > [subs indexOfObject:text.layer]) {
+            [g removeFromSuperlayer];
+            [host.layer insertSublayer:g below:text.layer];
+            static int told;
+            if (told++ < 3) CLDLog(@"frame: glow put under the text beside the avatar (%@)", NSStringFromClass(text.class));
+        }
+    }
     // 2.1.66 (owner's photo: a dark square over the glow, round the shaped avatar): the glow lies under the avatar's block;
     // a box in that block painted with a fill of its own (TikTok's dark placeholder), square and not much bigger than the
     // picture, covered the glow as a square. Such fills are taken off (kept, and given back when the glow goes).
@@ -1447,60 +1790,48 @@ static void CLDAngelFollow(UIView *pic) {
         objc_setAssociatedObject(v, kClipFillKey, (__bridge id)bg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         v.layer.backgroundColor = NULL;
     }
+    BOOL shaped = CLDAngelShaped(), spin = shaped && gSpin && gEnabled;
+    BOOL artShaped = shaped && gAngelShaped && gAngelShapedFor == CLDAngelKey();
+    // 19.12 (owner: «осталась чёрная копия формы аватара … это только у тех, у кого рамка есть», photo 331981): the glow has a
+    // hole and lies under the avatar; with a round hole under a shaped avatar the page showed between the shape's bumps — the
+    // black copy. The glow now always takes the chosen shape's picture (CLDAngelShaped), as the reference does. A turning
+    // glow is pinned to the same clock as the turning mask at every pass (CLDShapes keeps it when nothing moved).
     if (fabs(g.position.x - c.x) > 0.1 || fabs(g.position.y - c.y) > 0.1) { g.position = c; gAngelMoved = YES; }
     if (fabs(g.opacity - alpha) > 0.01) { g.opacity = alpha; gAngelMoved = YES; }
     for (UIView *v = pic; v && v != host; v = v.superview) if (v.layer.animationKeys.count) { gAngelMoved = YES; break; }
-    BOOL shaped = CLDPicShaped(pic), spin = shaped && gSpin && gEnabled;
-    NSInteger sig = ((NSInteger)lround(D * 4) << 8) | (shaped ? gShape : 0) | (spin ? 64 : 0);
+    NSInteger sig = ((NSInteger)lround(D * 4) << 9) | (shaped ? gShape : 0) | (spin ? 64 : 0) | (artShaped ? 256 : 0);
     if ([[g valueForKey:@"cldSig"] integerValue] != sig) {
         [g setValue:@(sig) forKey:@"cldSig"];
-        CGFloat S = D * kAngelSpan;
+        CGFloat S = CLDFrameSide(D, kAngelSpan);
         g.bounds = CGRectMake(0, 0, S, S);
         CALayer *rays = g.sublayers.count > 0 ? g.sublayers[0] : nil;
-        CAShapeLayer *rim = g.sublayers.count > 1 ? (CAShapeLayer *)g.sublayers[1] : nil;
-        rays.frame = g.bounds;
-        rim.frame = CGRectMake((S - D) / 2, (S - D) / 2, D, D);
-        // A hair larger than the picture: a thin bright line shows around its shape, the glow spills from it.
-        CGRect pr = CGRectInset(rim.bounds, -D * 0.018, -D * 0.018);
-        rim.path = (shaped ? CLDAvatarPath(pr) : [UIBezierPath bezierPathWithOvalInRect:pr]).CGPath;
-        rim.shadowRadius = MAX(3, D * 0.075);
-        rim.shadowPath = rim.path;
+        UIImage *img = CLDAngelImageFor(shaped);   // the shape's own picture once made (it is asked for here)
+        if (img && S * (UIScreen.mainScreen.scale ?: 3) > CGImageGetWidth(img.CGImage) * 1.25) img = CLDAngelBig(shaped ? CLDAngelKey() : 0) ?: img;
+        CLDFramePut(rays, img, g.bounds.size, 1);
+        if (!CGRectEqualToRect(rays.bounds, g.bounds)) rays.bounds = g.bounds;
+        rays.position = CGPointMake(S / 2, S / 2);
+        // a glow layer from before 2.1.129 kept its rim: gone
+        while (g.sublayers.count > 1) [g.sublayers.lastObject removeFromSuperlayer];
+        [rays removeAnimationForKey:@"cld.breathe"];
         [CLDShapes spinLayer:rays seconds:gSpinSecs on:spin];
-        [CLDShapes spinLayer:rim seconds:gSpinSecs on:spin];
+    } else if (spin && g.sublayers.count) {
+        [CLDShapes spinLayer:g.sublayers[0] seconds:gSpinSecs on:YES];   // re-pinned if its clock was shifted
     }
     [CATransaction commit];
 }
 
 static void CLDAngelSet(UIView *pic, BOOL on) {
     CALayer *g = objc_getAssociatedObject(pic, kAngelKey);
-    if (!on || pic.bounds.size.width < 18 || fabs(pic.bounds.size.width - pic.bounds.size.height) > 3) { CLDAngelOff(pic); return; }
+    if (!on || pic.bounds.size.width < 16 || fabs(pic.bounds.size.width - pic.bounds.size.height) > 3) { CLDAngelOff(pic); return; }
     if (!g) {
         g = [CALayer layer];
         g.name = @"cld.angel";
-        CALayer *rays = [CALayer layer];
-        UIImage *img = CLDAngelImage();
-        rays.contents = (__bridge id)img.CGImage;
-        rays.contentsScale = img.scale;
+        // 2.1.129: the reference's still picture, its own bright edge in it (no breathing, no separate rim)
+        CALayer *rays = [CALayer layer];   // its picture and size: CLDAngelFollow
         rays.contentsGravity = kCAGravityResize;
-        // It breathes: the light swells and settles every few seconds.
-        CABasicAnimation *b = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        b.fromValue = @0.78;
-        b.toValue = @1.0;
-        b.duration = 2.6;
-        b.autoreverses = YES;
-        b.repeatCount = HUGE_VALF;
-        b.removedOnCompletion = NO;
-        b.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        CLDCapRate(b, 30);
-        [rays addAnimation:b forKey:@"cld.breathe"];
         [g addSublayer:rays];
-        CAShapeLayer *rim = [CAShapeLayer layer];
-        rim.fillColor = [UIColor colorWithRed:1 green:0.97 blue:0.88 alpha:1].CGColor;
-        rim.shadowColor = [UIColor colorWithRed:1 green:0.86 blue:0.52 alpha:1].CGColor;
-        rim.shadowOpacity = 1;
-        rim.shadowOffset = CGSizeZero;
-        [g addSublayer:rim];
         objc_setAssociatedObject(pic, kAngelKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CLDLeash(pic, g);
         if (!gAngelPics) gAngelPics = [NSHashTable weakObjectsHashTable];
         [gAngelPics addObject:pic];
     }
@@ -1537,6 +1868,23 @@ static void CLDAngelEnsureClock(void) {
 // ring. It does not turn with a spinning shape (owner: «под форму аватара она не крутится, но подстраивается»).
 static const void *kEarsKey = &kEarsKey;
 static const NSInteger kEarsKind = 201, kEars2Kind = 202, kTilkayoKind = 203, kLaceKind = 204;
+// 2.1.137 «Pat-Pat» (owner 13.12, Saved 322802: «анимированная рамка, она не крутится под форму аватара, просто наверху, и как
+// бы гладит аватарку… фон белый удалить качественно»): his clip of a patting hand, seven frames cut out of the white
+// (cld_frame_patpat.png: one strip, 256 × 264 each). It stands on the avatar's top edge like the walker and never turns.
+static const NSInteger kPatKind = 205, kPatFrames = 7;
+UIImage *CLDFramePictureFor(NSString *fid);
+static void CLDPatAnimate(CALayer *hand) {
+    if ([hand animationForKey:@"cld.pat"]) return;
+    NSMutableArray *rects = [NSMutableArray array];
+    for (NSInteger i = 0; i < kPatFrames; i++) [rects addObject:[NSValue valueWithCGRect:CGRectMake((CGFloat)i / kPatFrames, 0, 1.0 / kPatFrames, 1)]];
+    CAKeyframeAnimation *a = [CAKeyframeAnimation animationWithKeyPath:@"contentsRect"];
+    a.values = rects;
+    a.calculationMode = kCAAnimationDiscrete;
+    a.duration = 0.42;   // the clip's 20 frames a second, a touch slower
+    a.repeatCount = HUGE_VALF;
+    a.removedOnCompletion = NO;
+    [hand addAnimation:a forKey:@"cld.pat"];
+}
 // 2.1.52 (owner: «рамка «тилькайо-коната»: зверёк сверху аватарки, прыгает как мультяшная ходьба, при кручении формы аватара
 // крутится вместе с ней», photo 11 / IMG_7067): the creature sits on the avatar's top edge and walks there and back in little
 // hops, turning round at each end; its holder layer turns with the avatar's spinning shape.
@@ -1581,7 +1929,7 @@ static UIImage *CLDEarsImage(NSInteger kind) {
     if (!cache) cache = [NSMutableDictionary dictionary];
     UIImage *hit = cache[@(kind)];
     if (hit) return hit;
-    NSString *path = [NSBundle.mainBundle pathForResource:kind == kTilkayoKind ? @"cld_frame_tilkayo" : kind == kEars2Kind ? @"cld_frame_catears2" : @"cld_frame_catears" ofType:@"png"];
+    NSString *path = [CLDResBundle() pathForResource:kind == kPatKind ? @"cld_frame_patpat" : kind == kTilkayoKind ? @"cld_frame_tilkayo" : kind == kEars2Kind ? @"cld_frame_catears2" : @"cld_frame_catears" ofType:@"png"];
     UIImage *img = path ? [UIImage imageWithContentsOfFile:path] : nil;
     if (img) cache[@(kind)] = img;
     return img;
@@ -1624,18 +1972,19 @@ static void CLDLaceFlatten(void *info, const CGPathElement *el) {
         case kCGPathElementCloseSubpath: CLDLaceAdd(b, b->start); b->cur = b->start; break;
     }
 }
-static UIImage *CLDLaceImage(NSInteger shape, BOOL spin, BOOL dark) {
-    static NSMutableDictionary<NSString *, UIImage *> *cache;
-    if (!cache) cache = [NSMutableDictionary dictionary];
-    NSString *key = [NSString stringWithFormat:@"%ld/%d/%d", (long)shape, spin, dark];
-    if (cache[key]) return cache[key];
+static UIImage *CLDLaceImage(NSInteger shape, BOOL spin, BOOL dark, CGFloat D) {   // D: the avatar it is drawn for
+    static NSCache<NSString *, UIImage *> *cache;   // one for each size an avatar is seen at: held to 8 MB (2.1.186)
+    if (!cache) cache = CLDPictureCache(8);
+    NSString *key = [NSString stringWithFormat:@"%ld/%d/%d/%.0f", (long)shape, spin, dark, D];
+    UIImage *had = [cache objectForKey:key];
+    if (had) return had;
     static UIImage *strip;
     if (!strip) {
-        NSString *path = [NSBundle.mainBundle pathForResource:@"cld_frame_lace_strip" ofType:@"png"];
+        NSString *path = [CLDResBundle() pathForResource:@"cld_frame_lace_strip" ofType:@"png"];
         strip = path ? [UIImage imageWithContentsOfFile:path] : nil;
     }
     if (!strip.CGImage) return nil;
-    const CGFloat D = 120, side = D * kLaceSpan, band = D * kLaceBand, o = (side - D) / 2;
+    const CGFloat side = D * kLaceSpan, band = D * kLaceBand, o = (side - D) / 2;
     CGRect pr = CGRectInset(CGRectMake(o, o, D, D), -D * 0.01, -D * 0.01);   // just outside the picture
     UIBezierPath *outline = shape == 0 ? [UIBezierPath bezierPathWithOvalInRect:pr]
                           : spin ? [CLDShapes spinPathForShape:shape inRect:pr] : [CLDShapes avatarPathForShape:shape inRect:pr];
@@ -1683,7 +2032,7 @@ static UIImage *CLDLaceImage(NSInteger shape, BOOL spin, BOOL dark) {
     }];
     free(acc);
     free(b.p);
-    if (out) cache[key] = out;
+    CLDPictureKeep(cache, out, key);
     return out;
 }
 // 2.1.62 (owner: «новые рамки не отображаются в предпросмотре», «подгони все рамки под форму аватарки»): the menu's avatar
@@ -1692,11 +2041,12 @@ UIImage *CLDFramePreviewImage(NSString *fid, NSInteger shape, BOOL spin, BOOL da
     if (span) *span = 1;
     if (!fid.length || [fid isEqualToString:@"none"]) return nil;
     if ([fid isEqualToString:@"rays"]) { if (span) *span = 2; return CLDAvatarFramePreview(200); }
-    if ([fid isEqualToString:@"lace"]) { if (span) *span = kLaceSpan; return CLDLaceImage(shape, spin, dark); }
-    NSInteger kind = [fid isEqualToString:@"catears"] ? kEarsKind : [fid isEqualToString:@"catears2"] ? kEars2Kind : [fid isEqualToString:@"tilkayo"] ? kTilkayoKind : 0;
-    UIImage *img = kind ? CLDEarsImage(kind) : nil;
+    if ([fid isEqualToString:@"lace"]) { if (span) *span = kLaceSpan; return CLDLaceImage(shape, spin, dark, 120); }
+    NSInteger kind = [fid isEqualToString:@"catears"] ? kEarsKind : [fid isEqualToString:@"catears2"] ? kEars2Kind : [fid isEqualToString:@"tilkayo"] ? kTilkayoKind
+                   : [fid isEqualToString:@"patpat"] ? kPatKind : 0;
+    UIImage *img = kind == kPatKind ? CLDFramePictureFor(@"patpat") : kind ? CLDEarsImage(kind) : nil;
     if (!img) return nil;
-    if (kind != kTilkayoKind) { if (span) *span = 1.2; return img; }
+    if (kind != kTilkayoKind && kind != kPatKind) { if (span) *span = 1.2; return img; }
     // the walker stands on the avatar's top edge: drawn into a square 1.6 diameters wide
     const CGFloat D = 100, side = D * 1.6;
     CGFloat h = D * 0.62 * 0.97, w = h / 0.97;
@@ -1709,22 +2059,40 @@ UIImage *CLDFramePictureFor(NSString *fid) {   // menu / profile capsule preview
     if ([fid isEqualToString:@"catears"]) return CLDEarsImage(kEarsKind);
     if ([fid isEqualToString:@"catears2"]) return CLDEarsImage(kEars2Kind);
     if ([fid isEqualToString:@"tilkayo"]) return CLDEarsImage(kTilkayoKind);
-    if ([fid isEqualToString:@"lace"]) return CLDLaceImage(0, NO, UIScreen.mainScreen.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    if ([fid isEqualToString:@"patpat"]) {   // its first frame
+        static UIImage *first;
+        UIImage *strip = first ? nil : CLDEarsImage(kPatKind);
+        if (strip.CGImage) {
+            size_t w = CGImageGetWidth(strip.CGImage) / kPatFrames, h = CGImageGetHeight(strip.CGImage);
+            CGImageRef one = CGImageCreateWithImageInRect(strip.CGImage, CGRectMake(0, 0, w, h));
+            if (one) { first = [UIImage imageWithCGImage:one scale:strip.scale orientation:UIImageOrientationUp]; CGImageRelease(one); }
+        }
+        return first;
+    }
+    if ([fid isEqualToString:@"lace"]) return CLDLaceImage(0, NO, UIScreen.mainScreen.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark, 120);
     return nil;
+}
+// The names lifted above the frame (CLDEarsFollow) go back to their place once they are clear of it or the frame is gone.
+static void CLDEarsLower(CALayer *e, NSHashTable<UIView *> *still) {
+    static const void *kUpKey = &kUpKey;   // on the frame: the views it lifted
+    NSHashTable<UIView *> *up = objc_getAssociatedObject(e, kUpKey);
+    for (UIView *v in up.allObjects) if (![still containsObject:v] && v.layer.zPosition == 901) v.layer.zPosition = 0;
+    objc_setAssociatedObject(e, kUpKey, still.count ? still : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static void CLDEarsOff(UIView *pic) {
     CALayer *e = objc_getAssociatedObject(pic, kEarsKey);
     if (!e) return;
+    CLDEarsLower(e, nil);
     [e removeFromSuperlayer];
     objc_setAssociatedObject(pic, kEarsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!objc_getAssociatedObject(pic, kAngelKey)) [gAngelPics removeObject:pic];
 }
 static void CLDEarsSet(UIView *pic, NSInteger kind) {
-    BOOL on = (kind == kEarsKind || kind == kEars2Kind || kind == kTilkayoKind || kind == kLaceKind) && pic.bounds.size.width >= 18 && fabs(pic.bounds.size.width - pic.bounds.size.height) <= 3;
+    BOOL on = (kind == kEarsKind || kind == kEars2Kind || kind == kTilkayoKind || kind == kLaceKind || kind == kPatKind) && pic.bounds.size.width >= 16 && fabs(pic.bounds.size.width - pic.bounds.size.height) <= 3;
     BOOL laceSpin = NO;
     UIImage *img = !on ? nil : kind != kLaceKind ? CLDEarsImage(kind)
-                 : CLDLaceImage(CLDPicShaped(pic) ? gShape : 0, (laceSpin = CLDPicShaped(pic) && gSpin && gEnabled),
-                                pic.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+                 : CLDLaceImage(CLDAngelShaped() ? gShape : 0, (laceSpin = CLDAngelShaped() && gSpin && gEnabled),   // 19.12: the chosen shape, as the glow
+                                pic.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark, pic.bounds.size.width > 130 ? 230 : 120);
     if (!img) { CLDEarsOff(pic); return; }
     CALayer *e = objc_getAssociatedObject(pic, kEarsKey);
     if (!e) {
@@ -1732,22 +2100,52 @@ static void CLDEarsSet(UIView *pic, NSInteger kind) {
         e.name = @"cld.ears";
         e.contentsGravity = kCAGravityResizeAspect;
         objc_setAssociatedObject(pic, kEarsKey, e, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CLDLeash(pic, e);
         if (!gAngelPics) gAngelPics = [NSHashTable weakObjectsHashTable];
         [gAngelPics addObject:pic];
     }
-    if (kind == kTilkayoKind) {
-        e.contents = nil;
+    if (kind == kTilkayoKind || kind == kPatKind) {
+        if (e.contents) { e.contents = nil; [e setValue:nil forKey:@"cldFit"]; [e setValue:nil forKey:@"cldPut"]; }
         CALayer *walker = e.sublayers.firstObject;
         if (!walker) { walker = [CALayer layer]; walker.contentsGravity = kCAGravityResizeAspect; [e addSublayer:walker]; }
-        if (walker.contents != (__bridge id)img.CGImage) { walker.contents = (__bridge id)img.CGImage; walker.contentsScale = img.scale; [e setValue:@0 forKey:@"cldD"]; }
+        if ([e valueForKey:@"cldImg"] != img) [e setValue:@0 forKey:@"cldD"];   // laid out again with this picture
+        if (kind == kPatKind) {
+            [walker removeAnimationForKey:@"cld.hop"];
+            [walker removeAnimationForKey:@"cld.squash"];
+            walker.contentsRect = CGRectMake(0, 0, 1.0 / kPatFrames, 1);
+            CLDPatAnimate(walker);
+        } else {
+            [walker removeAnimationForKey:@"cld.pat"];
+            walker.contentsRect = CGRectMake(0, 0, 1, 1);
+        }
     } else {
         [e.sublayers.firstObject removeFromSuperlayer];
-        if (e.contents != (__bridge id)img.CGImage) { e.contents = (__bridge id)img.CGImage; e.contentsScale = img.scale; }
     }
+    [e setValue:img forKey:@"cldImg"];
     [e setValue:@(kind) forKey:@"cldKind"];
     if (kind == kLaceKind) [e setValue:@(laceSpin) forKey:@"cldLaceSpin"];
     CLDAngelFollow(pic);
     CLDAngelEnsureClock();
+}
+// The frames on `v` and its same-size wrapped pictures drawn again for the shape they have now (2.1.164).
+static void CLDReshapeFramesUnder(UIView *v) {
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:v];
+    CGSize s = v.bounds.size;
+    for (int n = 0; q.count && n < 12; n++) {
+        UIView *pic = q.firstObject; [q removeObjectAtIndex:0];
+        CALayer *e = objc_getAssociatedObject(pic, kEarsKey);
+        NSInteger kind = [[e valueForKey:@"cldKind"] integerValue];
+        if (e && kind == kLaceKind) CLDEarsSet(pic, kind);
+        for (UIView *c in pic.subviews)
+            if (fabs(c.bounds.size.width - s.width) <= 1.5 && fabs(c.bounds.size.height - s.height) <= 1.5) [q addObject:c];
+    }
+}
+static void CLDEarsSize(CALayer *e, CGFloat side) {
+    UIImage *img = [e valueForKey:@"cldImg"];
+    if (fabs(e.bounds.size.width - side) < 0.1 && [e valueForKey:@"cldPut"] == img) return;
+    e.bounds = CGRectMake(0, 0, side, side);
+    [e setValue:img forKey:@"cldPut"];
+    CLDFramePut(e, img, e.bounds.size, 1);
 }
 static void CLDEarsFollow(UIView *pic) {
     CALayer *e = objc_getAssociatedObject(pic, kEarsKey);
@@ -1759,23 +2157,39 @@ static void CLDEarsFollow(UIView *pic) {
     // 2.1.64 (owner's photo: in the inbox's row of stories the walker was cut where the next story begins): in a narrow cell
     // of a row of avatars the frame lies in the row itself, over every cell (zPosition 900), not in its own cell, which the
     // next cell is drawn over.
+    BOOL inRow = NO;
     for (UIView *v = pic.superview; v; v = v.superview) {
         if (![v isKindOfClass:UICollectionViewCell.class] && ![v isKindOfClass:UITableViewCell.class]) continue;
-        if (v.bounds.size.width < pic.bounds.size.width * 3 && [v.superview isKindOfClass:UIScrollView.class]) { block = v; host = v.superview; }
+        if (v.bounds.size.width < pic.bounds.size.width * 3 && [v.superview isKindOfClass:UIScrollView.class]) { block = v; host = v.superview; inRow = YES; }
         break;
     }
-    if (!host || !block) { [CATransaction commit]; CLDEarsOff(pic); return; }
+    // 2.1.69 (owner: «рамка тилькайо в профиле залазит под кнопку «Поделиться», а должна поверх»): a big avatar (a
+    // profile's) keeps its walker in the header itself — the highest view up the chain that does not clip, below the page's
+    // list — so the header's buttons, drawn after the avatar's block, are under it, not over it.
+    if (!inRow && host && pic.bounds.size.width >= 56) {
+        UIView *h = host;
+        for (int i = 0; i < 8 && h.superview; i++) {
+            UIView *up = h.superview;
+            if ([up isKindOfClass:UIWindow.class] || [up isKindOfClass:UIScrollView.class] || CLDClips(up)) break;
+            h = up;
+            if ([h isKindOfClass:UICollectionViewCell.class] || [h isKindOfClass:UITableViewCell.class]) break;
+        }
+        host = h;
+    }
+    if (!host || !block) { e.opacity = 0; [CATransaction commit]; return; }   // 16.12: waits unseen, as the glow
     CGFloat D = pic.bounds.size.width;
     CGPoint c = [pic convertPoint:CGPointMake(CGRectGetMidX(pic.bounds), CGRectGetMidY(pic.bounds)) toView:host];
     CGRect onScreen = [pic convertRect:pic.bounds toView:nil];
-    BOOL viewer = objc_getAssociatedObject(pic, kEnlargeKey) != nil;
-    CGFloat alpha = onScreen.size.width > 200 && !viewer ? 0 : (viewer ? 1 : CLDAngelAlpha(pic, host));
+    // 2.1.124: as the reference — no frame on an avatar bigger than 240 pt or smaller than 16 pt (the viewer's too)
+    CGFloat side = MIN(MIN(pic.bounds.size.width, pic.bounds.size.height), MIN(onScreen.size.width, onScreen.size.height));
+    CGFloat alpha = side > 440 || side < 16 ? 0 : CLDAngelAlpha(pic, host);   // 2.1.164: the enlarged avatar too (owner)
     // 2.1.54 (owner: «мод в рандом момент зависает»): the picture used to be moved to the END of the host's sublayers on
     // every pass; each move marks the host for layout again, and two framed avatars in one list (or TikTok bringing its
     // own view up) moved each other forever — the list relaid out without end. A high zPosition keeps it on top instead.
     if (e.superlayer != host.layer) { [e removeFromSuperlayer]; [host.layer addSublayer:e]; gAngelMoved = YES; }
     if (e.zPosition != 900) e.zPosition = 900;
-    if ([[e valueForKey:@"cldKind"] integerValue] == kTilkayoKind) {
+    NSInteger eKind = [[e valueForKey:@"cldKind"] integerValue];
+    if (eKind == kTilkayoKind || eKind == kPatKind) {
         // 2.1.54 (owner: «рамки в списке чатов обрезаются чуть-чуть и накладываются на рандом людей»): in a list row the
         // walker stays inside the row (it went up to half the avatar past its edge, over the row above, and the row cut it)
         CGFloat lim = D * 0.6;
@@ -1791,19 +2205,22 @@ static void CLDEarsFollow(UIView *pic) {
             [e setValue:@(lim) forKey:@"cldLim"];
             e.bounds = CGRectMake(0, 0, D, D);
             CALayer *walker = e.sublayers.firstObject;
-            CGFloat h = MIN(D * 0.62 * 0.97, lim), w = h / 0.97;
+            CGFloat h = MIN(D * 0.62 * 0.97, lim), px = UIScreen.mainScreen.scale ?: 3, w = round(h / 0.97 * px) / px;
+            h = round(h * px) / px;
             walker.anchorPoint = CGPointMake(0.5, 1.0);   // squash from the feet
             walker.bounds = CGRectMake(0, 0, w, h);
+            CLDFramePut(walker, [e valueForKey:@"cldImg"], walker.bounds.size, eKind == kPatKind ? (int)kPatFrames : 1);
             walker.position = CGPointMake(D * 0.5, D * 0.16);   // its feet a little inside the avatar's top edge
-            CLDTilkayoAnimate(walker, D);
+            if (eKind == kTilkayoKind) CLDTilkayoAnimate(walker, D);
         }
-        CLDTilkayoOrbit(e, YES);
+        if (eKind == kPatKind) CLDPatAnimate(e.sublayers.firstObject);   // the hand pats in place, never round
+        CLDTilkayoOrbit(e, eKind == kTilkayoKind);
     } else if ([[e valueForKey:@"cldKind"] integerValue] == kLaceKind) {
+        CLDEarsSize(e, CLDFrameSide(D, kLaceSpan));
         CLDTilkayoOrbit(e, NO);
-        if (fabs(e.bounds.size.width - D * kLaceSpan) > 0.3) e.bounds = CGRectMake(0, 0, D * kLaceSpan, D * kLaceSpan);
     } else {
+        CLDEarsSize(e, CLDFrameSide(D, 1.2));
         CLDTilkayoOrbit(e, NO);
-        if (fabs(e.bounds.size.width - D * 1.2) > 0.3) e.bounds = CGRectMake(0, 0, D * 1.2, D * 1.2);
     }
     // 2.1.54 (owner: «иногда и рамка кошачьих ушей крутится с формой»): a layer that had turned with a spinning shape
     // (the walker's old spin, or a reused picture) stops; no frame of this kind turns with the shape. 2.1.61: the lace
@@ -1813,6 +2230,18 @@ static void CLDEarsFollow(UIView *pic) {
     else if ([[e valueForKey:@"cldSpin"] boolValue]) { [e setValue:@NO forKey:@"cldSpin"]; [CLDShapes spinLayer:e seconds:gSpinSecs on:NO]; }
     if (fabs(e.position.x - c.x) > 0.1 || fabs(e.position.y - c.y) > 0.1) { e.position = c; gAngelMoved = YES; }
     if (fabs(e.opacity - alpha) > 0.01) { e.opacity = alpha; gAngelMoved = YES; }
+    // 19.12 (owner, Saved 332003): the frame lies over the avatar, on top of its host — and over a name right under the avatar
+    // (the share sheet's row of people). A name that reaches into the frame is drawn above it.
+    NSHashTable<UIView *> *lifted = nil;
+    for (UIView *s in host.subviews) {
+        if (s == block || s.hidden || (s.layer.zPosition > e.zPosition && s.layer.zPosition != 901) || !CGRectIntersectsRect(s.frame, e.frame)) continue;
+        if ([pic isDescendantOfView:s] || !CLDHoldsText(s, 3)) continue;
+        if (s.frame.size.width >= host.bounds.size.width * 0.9 && s.frame.size.height >= host.bounds.size.height * 0.9) continue;
+        if (s.layer.zPosition != 901) s.layer.zPosition = 901;
+        if (!lifted) lifted = [NSHashTable weakObjectsHashTable];
+        [lifted addObject:s];
+    }
+    CLDEarsLower(e, lifted);
     [CATransaction commit];
 }
 
@@ -1859,12 +2288,25 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             // a load that named nobody is not final: the picture's owner may be learned a moment later (then the address
             // read now finds them)
             if (atLoad.length) uid = atLoad;
+            // 19.12 (owner, Saved 332356/332357: «рамки отображаются у всех, если быстро переключаться между вкладками профиля и
+            // сообщений» — your glow on every chat row): 16.12 let a picture OBJECT keep the id it was shown with. TikTok's
+            // loading placeholder is one picture for every row; shown in your header while it reloaded, it took your id and
+            // handed your frame to each row it stood in, and the glow then stayed with the row's file. As in the reference, a
+            // picture's owner comes from its address only (the map learned from the users' models, and what the load named);
+            // the same picture shown again keeps its glow through kAngelPicKey below.
             BOOL onProfile = NO;
             for (UIView *v = target; v; v = v.superview) if ([NSStringFromClass(v.class) containsString:@"ProfileHeader"]) { onProfile = YES; break; }
-            if (!uid && onProfile) uid = passed;
+            if (onProfile && passed.length) uid = passed;   // 2.1.124: the page's own account, whatever the picture says
             // Your own avatar, wherever it is shown (0.99). 2.1.6: no longer behind the old self-picked frame switch
             // (always off since 2.1.4), which kept your own glow from ever being found.
-            if (!uid && file && [CLDMyAvatarFiles() containsObject:file]) uid = CLDRegistry.shared.currentUID;
+            if (!uid && file && !CLDNobodysFile(file) && [CLDMyAvatarFiles() containsObject:file]) uid = CLDRegistry.shared.currentUID;
+            if (uid && !onProfile && CLDInGroupRow(target)) {   // 18.12: a group wears nobody's frame, yours neither
+                static int told;
+                if (told++ < 3) CLDLog(@"frames: a group's row — the member's frame left off");
+                uid = nil;
+                CLDAngelSet(target, NO);
+                CLDEarsOff(target);
+            }
             // a picture known to be nobody's with a frame: whatever was on the view goes
             if (!uid && file && (objc_getAssociatedObject(target, kAngelKey) || objc_getAssociatedObject(target, kEarsKey))) {
                 CLDAngelSet(target, NO);
@@ -1890,7 +2332,7 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             if (uid) {
                 BOOL had = objc_getAssociatedObject(target, kAngelKey) != nil;
                 CLDAngelSet(target, ok);
-                BOOL ears = (kind == kEarsKind || kind == kEars2Kind || kind == kTilkayoKind || kind == kLaceKind) && !CLDInBanner(target) && (!byURL || CLDURLIsAvatar(iv) == 1);
+                BOOL ears = (kind == kEarsKind || kind == kEars2Kind || kind == kTilkayoKind || kind == kLaceKind || kind == kPatKind) && !CLDInBanner(target) && (!byURL || CLDURLIsAvatar(iv) == 1);
                 CLDEarsSet(target, ears ? kind : 0);
                 BOOL any = ok || ears;
                 objc_setAssociatedObject(target, kAngelFileKey, any ? file : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -1906,11 +2348,12 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
                 // was kept as a non-retained NSValue, and reading it back retained a picture already freed. A weak box now.
                 CLDAvatarWeakBox *pic = objc_getAssociatedObject(target, kAngelPicKey);
                 BOOL samePicture = (file && had && [file isEqualToString:had]) || (shown && [pic isKindOfClass:CLDAvatarWeakBox.class] && pic.obj == shown);
-                BOOL loading = !file && shown && CACurrentMediaTime() - [objc_getAssociatedObject(target, kAngelAtKey) doubleValue] < 2.5;
-                if (!samePicture && loading) {
-                    objc_setAssociatedObject(target, kAngelPicKey, CLDWeakBoxOf(shown), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    CLDAngelFollow(target);
-                } else if (!samePicture) {
+                // 19.12 (owner, Saved 331892: «рамка иногда другая отображается вместо той, которая есть»): a picture that came
+                // within 2.5 s of the glow, its owner unknown, kept the glow as «the same avatar loading» — in a reused row that
+                // was the previous person's frame on the next one. As in the reference, a frame belongs to the picture it was
+                // put on; another picture whose owner is not known yet shows none until the load names its owner
+                // (kLoadUIDKey), and then gets that person's frame.
+                if (!samePicture) {
                     CLDAngelSet(target, NO);
                     CLDEarsOff(target);
                     objc_setAssociatedObject(target, kAngelPicKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1977,8 +2420,9 @@ static void CLDReadSettings(void) {
     gEnabled = [CLDSettings.shared boolForKey:@"feature.avatarShape"];
     gShape   = [CLDSettings.shared integerForKey:@"avatar.shape"];
     gBorder  = NO;   // 2.1.4 (owner): the avatar outline is removed
-    gBanners = [CLDSettings.shared boolForKey:@"avatar.banners"];
+    gBanners = NO;   // 18.12 (owner: «удали функцию баннера под форму аватара»): the profile banner is never cut to the shape
     gSpin    = [CLDSettings.shared boolForKey:@"avatar.spin"];
+    CLDAngelWarm();   // 2.1.129: the glow's pictures ready before an avatar asks
     gFrame   = 0;    // 2.1.4: no self-picked frames any more — only the ones given on the server (gSocialFrames)
     @try { gSocialFrames = [CLDRegistry.shared anyFrames]; } @catch (__unused NSException *e) {}
     // A badge frame shows only while the badge is held: checked when drawn (CLDFrameKindForUID).
@@ -1995,7 +2439,16 @@ static void CLDReadSettings(void) {
 void CLDAvatarRefresh(void) {
     BOOL e = gEnabled, b = gBorder, bn = gBanners, sp = gSpin, sf = gSocialFrames; NSInteger sh = gShape, fr = gFrame; UIColor *c = gBorderColor; double ss = gSpinSecs;
     CLDReadSettings();
-    if (e == gEnabled && sh == gShape && b == gBorder && bn == gBanners && [c isEqual:gBorderColor] && sp == gSpin && ss == gSpinSecs && fr == gFrame && sf == gSocialFrames) return;
+    // 19.12 (owner: «рамка иногда другая отображается вместо той которая есть»): your own worn frame (avatar.frameID) and
+    // the list of who holds which frame were not compared here, so a change left the old frame on every avatar shown.
+    static NSString *lastFrames;
+    id pick = [CLDSettings.shared objectForKey:@"avatar.frameID"];
+    NSString *frames = [NSString stringWithFormat:@"%@#%@", [pick isKindOfClass:NSString.class] ? pick : @"",
+                        [CLDRegistry.shared framesSignature] ?: @""];
+    BOOL framesChanged = lastFrames && ![frames isEqualToString:lastFrames];
+    lastFrames = frames;
+    if (framesChanged) dispatch_async(dispatch_get_main_queue(), ^{ CLDDecoSweep(); });
+    if (!framesChanged && e == gEnabled && sh == gShape && b == gBorder && bn == gBanners && [c isEqual:gBorderColor] && sp == gSpin && ss == gSpinSecs && fr == gFrame && sf == gSocialFrames) return;
     if (fr != gFrame) dispatch_async(dispatch_get_main_queue(), ^{
         CLDDecoSweep();   // off / another frame: old overlays go
         for (CALayer *r in gBRings.allObjects) [r removeFromSuperlayer];   // rings come back on the next layout
@@ -2039,12 +2492,21 @@ void CLDAvatarInit(void) {
                 id e = ((NSDictionary *)meAll)[u];
                 id f = [e isKindOfClass:NSDictionary.class] ? e[@"frame"] : nil;
                 if ([f respondsToSelector:@selector(integerValue)] && [f integerValue] > 0) [parts addObject:[NSString stringWithFormat:@"%@=%@", u, f]];
+                // 19.12 (owner: «рамка иногда другая отображается вместо той которая есть»): the frame someone WEARS
+                // (me.json «fr», CLDRegistry frameIDForUID) was not in this signature, so a changed pick never redrew the
+                // avatars already shown: they kept the old frame (or the first one owned, drawn before the pick was known).
+                id fr = [e isKindOfClass:NSDictionary.class] ? e[@"fr"] : nil;
+                if ([fr isKindOfClass:NSString.class] && [fr length]) [parts addObject:[NSString stringWithFormat:@"%@:%@", u, fr]];
             }
         gSocialFrames = [CLDRegistry.shared anyFrames];   // 2.1.4: frames come from badges.json now
         [parts addObject:gSocialFrames ? @"frames" : @"none"];
         NSString *sig = [parts componentsJoinedByString:@","];
         if ([sig isEqualToString:lastSig ?: @""]) return;
         lastSig = sig;
+        for (NSString *u in gUnlearned.keyEnumerator.allObjects) {   // 16.12: met before their frame was known
+            id user = [gUnlearned objectForKey:u];
+            if (user && CLDFrameKindForUID(u) > 0) CLDAvatarLearnUser(user, u);
+        }
         CLDDecoSweep();
         for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
             if (![sc isKindOfClass:UIWindowScene.class]) continue;
@@ -2251,6 +2713,26 @@ static BOOL CLDShareSheetAvatar(UIImageView *iv) {
     return share;
 }
 
+// 2.1.77 (owner's video: after a story in «Входящие» the avatar stays a square): TikTok gives the picture back to the story
+// row's avatar without its address, and a picture with no address counted as «not an avatar» (the rule for stickers in
+// comments) — the shape came off for good. Inside TikTok's own avatar views a picture without an address keeps the shape.
+static BOOL CLDInAvatarHolder(UIView *v) {
+    for (int i = 0; v && i < 6; i++, v = v.superview) {
+        NSString *n = NSStringFromClass(v.class);
+        if ([n containsString:@"Avatar"] || [n containsString:@"SkylightStory"]) return YES;
+    }
+    return NO;
+}
+// An avatar the mod shaped is in this picture's block: an ancestor holds the shape, or a picture beside it was shaped.
+static BOOL CLDNearShaped(UIImageView *iv) {
+    UIView *v = iv.superview;
+    for (int up = 0; v && up < 4; up++, v = v.superview) {
+        if (objc_getAssociatedObject(v, kMaskKey) || objc_getAssociatedObject(v, kMineImgKey)) return YES;
+        if (up < 2) for (UIView *s in v.subviews)
+            if (s != iv && [s isKindOfClass:UIImageView.class] && objc_getAssociatedObject(s, kMineImgKey)) return YES;
+    }
+    return NO;
+}
 %hook UIImageView
 - (void)setImage:(UIImage *)image {
     %orig;
@@ -2266,6 +2748,21 @@ static BOOL CLDShareSheetAvatar(UIImageView *iv) {
         // 2.1.54 (owner: «стикеры в комментах обрезаются под округлые маски иногда»): a reused picture that showed an avatar
         // and now shows something else (a sticker, whose address is not known yet or never is) kept the avatar's shape
         // until its address said otherwise. Any picture that is not an avatar's loses the shape at once.
+        // 2.1.78 (owner: «не пофикшена квадратная аватарка после выхода с истории», «в профилях… квадратные аватарки иногда»):
+        // a picture with no known address yet (0: the cached one TikTok puts back after a story, a placeholder) took the shape
+        // off as well, and nothing gave it back. Inside an avatar's block the shape now stays whatever comes in.
+        if (was && avatar != 1 && CLDInAvatarHolder(iv)) { if (image) CLDShapeAvatarEx(iv, nil, NO); return; }
+        // 2.1.111 (owner, again: «не исправлена штука с квадратным аватаром после истории»): after a story TikTok can put a NEW
+        // picture view into the avatar's block, with the cached picture and no address — the mod had never shaped it, so it
+        // stayed a square where the block's own round clip was taken off for the shape. A picture without an address that
+        // lands next to (or inside) an avatar the mod shaped takes the same shape.
+        if (!was && avatar != 1 && image && CLDInAvatarHolder(iv) && CLDNearShaped(iv)) {
+            objc_setAssociatedObject(iv, kMineImgKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            CLDShapeAvatarEx(iv, nil, NO);
+            static int told;
+            if (told++ < 3) CLDLog(@"avatar: shape put on a new picture in %@ (after a story)", NSStringFromClass(iv.superview.class));
+            return;
+        }
         if (was && avatar != 1) {
             objc_setAssociatedObject(iv, kMineImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             UIView *v = iv;
@@ -2383,6 +2880,10 @@ static void CLDShapeTTKAvatar(id avatar) {
     %orig;
     CLDShapeTTKAvatar(self);
 }
+- (void)refreshWithNodeType:(NSInteger)type {   // 2.1.77: a story turned «viewed» redraws the avatar's nodes
+    %orig;
+    @try { CLDShapeTTKAvatar(self); } @catch (__unused NSException *e) {}
+}
 - (void)imageDidLoadWithImage:(id)image error:(id)error {
     %orig;
     CLDShapeTTKAvatar(self);
@@ -2392,14 +2893,28 @@ static void CLDShapeTTKAvatar(id avatar) {
 // 2.1.7: the inbox's story row (TTKInboxSkylightStoryCell) hands its avatar to TikTok's story transition and takes it
 // back; on the way TikTok can drop the layer mask, and the picture showed as a bare square until the next layout. The
 // shape goes back on at both ends of the transition and a few times while it settles.
+// 2.1.77: the row's other avatar pictures too (the one TikTok shows after a story may not be TTKAvatar's own), and later
+// passes: a story turns «viewed» a second or more after the way back, and the row is drawn again then.
+static void CLDShapeLooseAvatars(UIView *root, int depth) {
+    if (!root || depth < 0) return;
+    for (UIView *v in root.subviews) {
+        if ([v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image && !v.hidden) {
+            CGSize s = v.bounds.size;
+            if (s.width >= 32 && s.width <= 96 && fabs(s.width - s.height) < 2) CLDShapeAvatarEx(v, nil, YES);
+        }
+        CLDShapeLooseAvatars(v, depth - 1);
+    }
+}
 static void CLDReshapeSkylight(id cell) {
     id avatar = CLDKV(cell, @"avatar");
     if (!avatar) return;
     CLDShapeTTKAvatar(avatar);
-    __weak id wa = avatar;
-    for (NSNumber *t in @[@0.08, @0.2, @0.4, @0.7]) {
+    __weak id wa = avatar, wc = cell;
+    for (NSNumber *t in @[@0.08, @0.2, @0.4, @0.7, @1.2, @2.0, @3.2]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(t.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             id a = wa; if (a) CLDShapeTTKAvatar(a);
+            UIView *c = [wc isKindOfClass:UIView.class] ? wc : nil;
+            if (c.window) @try { CLDShapeLooseAvatars(c, 6); } @catch (__unused NSException *e) {}
         });
     }
 }
@@ -2444,8 +2959,19 @@ static BOOL CLDIsCirclePath(CGPathRef p) {
     CGRect b = CGPathGetBoundingBox(p);
     return b.size.width > 12 && fabs(b.size.width - b.size.height) < 1.5;
 }
+static void CLDShapeRingMask(CALayer *l) {
+    // 2.1.72 (owner: «при загрузке истории круг истории не подстраивается под аватар»; TikTok 48: GBLAvatarRingAnimationView):
+    // the new ring is a gradient layer cut by a circle in its MASK (AvatarRingGradientRingLayer.ringMask), not a sublayer
+    CAShapeLayer *m = [l.mask isKindOfClass:CAShapeLayer.class] ? (CAShapeLayer *)l.mask : nil;
+    if (!m || !CLDIsCirclePath(m.path)) return;
+    m.name = m.name.length ? m.name : @"cld.uploadRing";
+    if (![m.name isEqualToString:@"cld.uploadRing"]) return;
+    m.path = CLDAvatarPath(CGPathGetBoundingBox(m.path)).CGPath;
+}
 static void CLDShapeRingLayers(CALayer *root, int depth) {
+    CLDShapeRingMask(root);
     for (CALayer *l in root.sublayers) {
+        CLDShapeRingMask(l);
         if ([l isKindOfClass:CAShapeLayer.class]) {
             CAShapeLayer *sl = (CAShapeLayer *)l;
             if (CLDIsCirclePath(sl.path)) {
@@ -2470,6 +2996,63 @@ static void CLDShapeUploadRing(UIView *v) {
     %orig;
     @try { CLDShapeUploadRing((UIView *)self); } @catch (__unused NSException *e) {}
 }
+%end
+
+// 2.1.130 (owner, Saved 319243: «не подстраивается обводка трансляции под форму аватарки»): the LIVE ring is TikTok's
+// breathing lamp (TTKAvatarLiveBreathLampRingView: a gradient seen through a round shape-layer mask) and, in places, a
+// rotating dashed circle (IESLiveAvatarRotatingCircleView). Their round paths — the mask too, which is not a sublayer —
+// take the avatar's shape, the same way the upload ring does; the setPath hook below keeps them shaped.
+static void CLDShapeLiveMask(CALayer *l, int depth) {
+    for (CALayer *x in @[l.mask ?: NSNull.null]) {
+        if (![x isKindOfClass:CAShapeLayer.class]) continue;
+        CAShapeLayer *sl = (CAShapeLayer *)x;
+        if (sl.path && CLDIsCirclePath(sl.path) && (!sl.name.length || [sl.name isEqualToString:@"cld.uploadRing"])) {
+            sl.name = @"cld.uploadRing";
+            sl.path = CLDAvatarPath(CGPathGetBoundingBox(sl.path)).CGPath;
+        }
+    }
+    if (depth > 0) for (CALayer *x in l.sublayers) CLDShapeLiveMask(x, depth - 1);
+}
+static void CLDShapeLiveRing(UIView *v) {
+    if (!gEnabled || gShape == 0 || !v.window) return;
+    CLDShapeUploadRing(v);
+    CLDShapeLiveMask(v.layer, 3);
+    id m = nil;
+    @try { m = [v valueForKey:@"markClipLayerForAniamtion"]; } @catch (__unused NSException *e) {}
+    if ([m isKindOfClass:CAShapeLayer.class]) {
+        CAShapeLayer *sl = m;
+        if (sl.path && CLDIsCirclePath(sl.path)) { sl.name = @"cld.uploadRing"; sl.path = CLDAvatarPath(CGPathGetBoundingBox(sl.path)).CGPath; }
+    }
+    static int told;
+    if (told++ < 3) CLDLog(@"live ring: shaped (%@ %.0f pt)", NSStringFromClass(v.class), v.bounds.size.width);
+}
+
+%hook TTKAvatarLiveBreathLampRingView
+- (void)layoutSubviews {
+    %orig;
+    @try { CLDShapeLiveRing((UIView *)self); } @catch (__unused NSException *e) {}
+}
+%end
+
+%hook IESLiveAvatarRotatingCircleView
+- (void)layoutSubviews {
+    %orig;
+    @try { CLDShapeLiveRing((UIView *)self); } @catch (__unused NSException *e) {}
+}
+%end
+
+%group GBLRing
+%hook _TtC13GBLFoundation26GBLAvatarRingAnimationView
+- (void)layoutSubviews {
+    %orig;
+    @try {
+        CLDShapeUploadRing((UIView *)self);
+        UIView *pic = nil;
+        for (UIView *x in ((UIView *)self).subviews) if ([x isKindOfClass:UIImageView.class]) { pic = x; break; }
+        if (pic && gEnabled && gShape != 0) CLDSetMask(pic, YES);
+    } @catch (__unused NSException *e) {}
+}
+%end
 %end
 
 %hook TUXCircularProgressView
@@ -3076,6 +3659,28 @@ static void CLDReshapeSoon(UIView *root) {
 %hook TTKProfileOtherViewController
 - (void)viewDidAppear:(BOOL)a { %orig; @try { CLDReshapeSoon(((UIViewController *)self).view); } @catch (__unused NSException *e) {} }
 %end
+// 2.1.85 (owner: «так и не пофикшено, что после выхода с истории аватарка квадратная»): a story viewer shown OVER the profile
+// leaves without the profile ever «appearing» again, so the step above never ran. The viewer's own leaving now shapes every
+// avatar in the window again, a few times while the closing animation lands.
+%hook UIViewController
+- (void)viewDidDisappear:(BOOL)a {
+    %orig;
+    @try {
+        NSString *n = NSStringFromClass(((UIViewController *)self).class);
+        if (!gEnabled || [n rangeOfString:@"Story" options:NSCaseInsensitiveSearch].location == NSNotFound) return;
+        UIWindow *key = nil;
+        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes)
+            if ([sc isKindOfClass:UIWindowScene.class]) for (UIWindow *w in ((UIWindowScene *)sc).windows) if (w.isKeyWindow) key = w;
+        __weak UIWindow *wk = key;
+        for (NSNumber *d in @[@0.05, @0.3, @0.6, @1.0, @1.8])
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                UIWindow *w = wk;
+                if (!w) return;
+                @try { CLDRelayout(w); CLDShapeLooseAvatars(w, 14); } @catch (__unused NSException *e) {}
+            });
+    } @catch (__unused NSException *e) {}
+}
+%end
 
 // 2.1.48 (owner: «в «Активность», если написано, что несколько человек лайкнуло, форма аватара не применяется на них»): the
 // notices' stacked avatars (TikTokNoticeImpl.MultipleAvatarView) are plain image views; each gets the shape.
@@ -3116,11 +3721,30 @@ static NSString *CLDLargestAvatarURL(id user) {
     id user = CLDKV(vc, @"user");
     NSString *url = user ? CLDLargestAvatarURL(user) : nil;
     UIImageView *iv = CLDKV(vc, @"avatarImageView");
+    // 2.1.69 (owner: «аватарки не скачиваются»): the picture went to Photos without asking for access and without an
+    // answer, and the button said «Сохранено» either way. Now access is asked for (adding only), the picture goes in as a
+    // JPEG (TikTok's are WebP / HEIC), and the button says what really happened.
     void (^store)(UIImage *) = ^(UIImage *img) {
-        if (!img) { [b setTitle:CLDL(@"Не получилось") forState:UIControlStateNormal]; return; }
-        UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil);
-        [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
-        [b setTitle:CLDL(@"Сохранено в «Фото»") forState:UIControlStateNormal];
+        NSData *jpg = img ? UIImageJPEGRepresentation(img, 0.95) : nil;
+        if (!jpg) { [b setTitle:CLDL(@"Не получилось") forState:UIControlStateNormal]; return; }
+        void (^write)(void) = ^{
+            [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
+                [[PHAssetCreationRequest creationRequestForAsset] addResourceWithType:PHAssetResourceTypePhoto data:jpg options:nil];
+            } completionHandler:^(BOOL ok, NSError *err) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
+                    [b setTitle:ok ? CLDL(@"Сохранено в «Фото»") : CLDL(@"Не получилось") forState:UIControlStateNormal];
+                    if (!ok) CLDLog(@"avatar save: %@", err.localizedDescription ?: @"?");
+                });
+            }];
+        };
+        PHAuthorizationStatus st = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelAddOnly];
+        if (st == PHAuthorizationStatusAuthorized || st == PHAuthorizationStatusLimited) { write(); return; }
+        if (st != PHAuthorizationStatusNotDetermined) { [b setTitle:CLDL(@"Нет доступа к «Фото»") forState:UIControlStateNormal]; return; }
+        [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus now) {
+            if (now == PHAuthorizationStatusAuthorized || now == PHAuthorizationStatusLimited) write();
+            else dispatch_async(dispatch_get_main_queue(), ^{ [b setTitle:CLDL(@"Нет доступа к «Фото»") forState:UIControlStateNormal]; });
+        }];
     };
     [b setTitle:CLDL(@"Сохраняю…") forState:UIControlStateNormal];
     if (!url) { store([iv isKindOfClass:UIImageView.class] ? iv.image : nil); return; }
@@ -3160,11 +3784,40 @@ static const void *kSaveBtnKey = &kSaveBtnKey;
             objc_setAssociatedObject(self, kSaveBtnKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [vc.view addSubview:b];
         }
-        CGRect a = [iv convertRect:iv.bounds toView:vc.view];
-        [b sizeToFit];
-        CGFloat w = MAX(160, b.bounds.size.width + 12);
-        b.frame = CGRectMake((vc.view.bounds.size.width - w) / 2, CGRectGetMaxY(a) + 28, w, 40);
-        CLDFront(vc.view, b);
+        // 2.1.69 (owner: «положение кнопки скачать аватарку сделай более нормальное, удобное»): on your own picture TikTok
+        // shows its row of buttons under it («Сменить фото», «Рамка»); the pill lay over that row. «Скачать» is one more
+        // button of that row now, in its look; with no such row (somebody else's picture) it stays under the picture, below
+        // anything TikTok put there.
+        UIStackView *row = CLDKV(self, @"photoButtonsStackView");
+        UIButton *like = nil;
+        if ([row isKindOfClass:UIStackView.class] && !row.hidden && row.window)
+            for (UIView *x in row.arrangedSubviews) if ([x isKindOfClass:UIButton.class] && !x.hidden && x != b) { like = (UIButton *)x; break; }
+        if (like) {
+            if (b.superview != row) {
+                [b removeFromSuperview];
+                b.translatesAutoresizingMaskIntoConstraints = NO;
+                b.backgroundColor = like.backgroundColor;
+                b.layer.cornerRadius = like.layer.cornerRadius;
+                b.tintColor = like.currentTitleColor ?: UIColor.whiteColor;
+                [b setTitleColor:like.currentTitleColor ?: UIColor.whiteColor forState:UIControlStateNormal];
+                b.titleLabel.font = like.titleLabel.font ?: b.titleLabel.font;
+                [row addArrangedSubview:b];
+            }
+        } else {
+            if (b.superview != vc.view) { [b removeFromSuperview]; b.translatesAutoresizingMaskIntoConstraints = YES; [vc.view addSubview:b]; }
+            CGRect a = [iv convertRect:iv.bounds toView:vc.view];
+            CGFloat top = CGRectGetMaxY(a) + 28;
+            for (UIView *x in vc.view.subviews) {   // TikTok's own controls under the picture come first
+                if (x == b || x.hidden || x.alpha < 0.05 || x == iv || [iv isDescendantOfView:x]) continue;
+                CGRect f = x.frame;
+                if (CGRectGetMinY(f) < top + 40 && CGRectGetMaxY(f) > top && f.size.height < 120 && CGRectGetMinY(f) > CGRectGetMaxY(a)) top = CGRectGetMaxY(f) + 16;
+            }
+            [b sizeToFit];
+            CGFloat w = MAX(180, b.bounds.size.width + 16);
+            b.frame = CGRectMake((vc.view.bounds.size.width - w) / 2, top, w, 44);
+            b.layer.cornerRadius = 22;
+            CLDFront(vc.view, b);
+        }
     } @catch (__unused NSException *e) {}
 }
 %end
@@ -3191,6 +3844,103 @@ static void CLDReshapeUnder(id x) {
         [q addObjectsFromArray:v.subviews];
     }
 }
+// 2.1.69 (owner: «рамки теперь вообще не отображаются часто, возьми полностью из эталона, как они отображаются»): the
+// reference learns whose picture is whose at the one place every avatar's address passes — its read off the account's
+// model — and hangs the frame when the loader shows that picture. Here the files were learned only from the models the
+// badge registry happened to be handed, so many framed avatars loaded with a picture nobody was known for, and 2.1.65
+// took the frame off them. Now every read of an account's avatar address teaches it (once per address model), for the
+// wearers of a frame and for yourself, as in the reference.
+static BOOL gLearningPic;
+static const void *kPicLearnedKey = &kPicLearnedKey;
+static void CLDLearnAvatarRead(id user, id urlModel) {
+    if (gLearningPic || !urlModel || !NSThread.isMainThread || !(gFrame > 0 || gSocialFrames)) return;
+    if (objc_getAssociatedObject(urlModel, kPicLearnedKey)) return;
+    gLearningPic = YES;
+    @try {
+        NSString *uid = [user respondsToSelector:@selector(userID)] ? ((id (*)(id, SEL))objc_msgSend)(user, @selector(userID)) : nil;
+        if ([uid isKindOfClass:NSString.class] && uid.length) {
+            NSString *me = CLDRegistry.shared.currentUID;
+            if (CLDFrameKindForUID(uid) > 0 || [uid isEqualToString:me ?: @""]) {
+                objc_setAssociatedObject(urlModel, kPicLearnedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                BOOL learned = NO;
+                for (NSString *lk in @[@"originURLList", @"URLList", @"urlList"]) {
+                    id list = [urlModel respondsToSelector:NSSelectorFromString(lk)] ? [urlModel valueForKey:lk] : nil;
+                    if (![list isKindOfClass:NSArray.class]) continue;
+                    for (id u in list) { NSString *f = [u isKindOfClass:NSString.class] ? CLDFileOfURL(u) : nil; if (f && CLDFileUIDSet(f, uid)) learned = YES; }
+                }
+                if (learned) CLDRelayoutAllSoon();
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    gLearningPic = NO;
+}
+
+%hook AWEUserModel
+- (id)avatarThumb { id r = %orig; CLDLearnAvatarRead(self, r); return r; }
+- (id)avatarMedium { id r = %orig; CLDLearnAvatarRead(self, r); return r; }
+- (id)avatarLarger { id r = %orig; CLDLearnAvatarRead(self, r); return r; }
+%end
+
+// 22.12 (owner, Saved 335599: «баг остался, после выхода с истории аватарка на малое время квадратная»): TikTok 48's
+// story transitions are new (TikTokSocialImplSwift AvatarStoryEntry/ExitTransition). They fly a copy of the avatar and
+// clip that copy themselves: to the avatar's TTKStoryAvatarTransitionContext.customClipPath when it has one, else as a
+// plain avatar. The mod's shape is a mask on the picture with TikTok's round clip off, and the copy does not carry that
+// mask, so the copy landed square; the re-shaping of the real picture after the flight (0.88 … 2.1.111) could not reach
+// it. The context each avatar hands to the transition now carries the mod's shape as its clip path, in the context's own
+// view's coordinates, so TikTok's transition draws the shape there and back.
+static UIView *CLDShapedUnder(UIView *root) {
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
+    for (int n = 0; q.count && n < 80; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if (objc_getAssociatedObject(v, kMaskKey)) return v;
+        [q addObjectsFromArray:v.subviews];
+    }
+    return nil;
+}
+static id CLDShapeStoryContext(id ctx) {
+    if (!ctx || !CLDActive() || gShape == 0) return ctx;
+    SEL pvSel = @selector(primaryView), clipSel = NSSelectorFromString(@"setCustomClipPath:"),
+        refSel = NSSelectorFromString(@"setCustomClipReferenceBoundsValue:");
+    if (![ctx respondsToSelector:pvSel] || ![ctx respondsToSelector:clipSel] || ![ctx respondsToSelector:refSel]) return ctx;
+    UIView *pv = ((id (*)(id, SEL))objc_msgSend)(ctx, pvSel);
+    if (![pv isKindOfClass:UIView.class] || pv.bounds.size.width < 8 || pv.bounds.size.height < 8) return ctx;
+    UIView *shaped = CLDShapedUnder(pv);
+    if (!shaped) return ctx;   // an avatar the mod left round: TikTok's own clip is right
+    CGRect r = shaped == pv ? pv.bounds : [shaped convertRect:shaped.bounds toView:pv];
+    ((void (*)(id, SEL, id))objc_msgSend)(ctx, clipSel, CLDAvatarPath(r));
+    ((void (*)(id, SEL, id))objc_msgSend)(ctx, refSel, [NSValue valueWithCGRect:pv.bounds]);
+    static int told;
+    if (told++ < 3) CLDLog(@"avatar: story flight clipped to the shape (%@)", NSStringFromClass(pv.class));
+    return ctx;
+}
+%group StoryCtxInbox
+%hook TTKInboxSkylightStoryComponent
+- (id)avatarTransitionContextFromTransitionView:(id)v {
+    id r = %orig;
+    @try { CLDShapeStoryContext(r); } @catch (__unused NSException *e) {}
+    return r;
+}
+%end
+%end
+%group StoryCtxFeed
+%hook AWEPlayInteractionUserAvatarElement
+- (id)p_avatarTransitionContext {
+    id r = %orig;
+    @try { CLDShapeStoryContext(r); } @catch (__unused NSException *e) {}
+    return r;
+}
+%end
+%end
+%group StoryCtxProfile
+%hook TTKProfileAvatarNormalComponent
+- (id)p_avatarTransitionContext {
+    id r = %orig;
+    @try { CLDShapeStoryContext(r); } @catch (__unused NSException *e) {}
+    return r;
+}
+%end
+%end
+
 %group StoryFly
 %hook AWEStoryEntranceInteractiveShrinkTransition
 - (void)setAvatarStartSnapShot:(UIView *)v { %orig; @try { CLDShapeFlying(v); } @catch (__unused NSException *e) {} }
@@ -3226,7 +3976,11 @@ static void CLDReshapeUnder(id x) {
 %ctor {
     if (CLDModDisabled()) return;
     %init;
+    if (objc_getClass("_TtC13GBLFoundation26GBLAvatarRingAnimationView")) %init(GBLRing);
     if (objc_getClass("AWEStoryEntranceInteractiveShrinkTransition")) %init(StoryFly);
     if (objc_getClass("AWEStoryEntranceShrinkTransition")) %init(StoryFlyOffscreen);
     if (objc_getClass("TTKStorySkylightInteractiveShrinkTransition")) %init(StoryFlySkylight);
+    if (objc_getClass("TTKInboxSkylightStoryComponent")) %init(StoryCtxInbox);
+    if (objc_getClass("AWEPlayInteractionUserAvatarElement")) %init(StoryCtxFeed);
+    if (objc_getClass("TTKProfileAvatarNormalComponent")) %init(StoryCtxProfile);
 }

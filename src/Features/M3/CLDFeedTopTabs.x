@@ -8,6 +8,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import "CLDSettings.h"
+#import "CLDM3Motion.h"
 #import "CLDTheme.h"
 
 static const void *kTopCapsuleKey = &kTopCapsuleKey;
@@ -184,6 +185,75 @@ static UIView *CLDFindUnderline(UIView *root, CGRect titles, UIView *draw, int d
 // live INSIDE the scrolling row, in its content coordinates, under the titles: they scroll with the titles
 // by themselves, and the pill is always the chosen tab's rect. Only the feature switch removes them.
 static void CLDCenterTopRow(UIView *row, CGRect all, BOOL on);
+
+// 23.12 (owner, Saved 336668: «вкладки … по гайдлайнам Google»): under Material 3 the tabs are the reference's: no capsule,
+// a 3 pt line with round ends (28 pt, never wider than the words' room) under the chosen title in the primary colour over
+// video, in the place of TikTok's own line. The words are left as TikTok paints them.
+static const void *kTopLineKey = &kTopLineKey;
+static NSString *gTopLook;   // what the tabs were last drawn for
+static NSString *CLDTopLookNow(void) {
+    return [NSString stringWithFormat:@"%ld %@", (long)CLDTheme.shared.design, [CLDTheme m3Seed]];
+}
+static __weak UIView *gVeiledLine;   // TikTok's own line while ours stands in for it
+static void CLDVeilOwnLine(UIView *line) {
+    UIView *was = gVeiledLine;
+    if (was == line) return;
+    if ([was.layer.mask.name isEqualToString:@"cld.noline"]) was.layer.mask = nil;
+    gVeiledLine = line;
+    if (!line || line.layer.mask) return;
+    CALayer *m = [CALayer layer];   // an empty mask: the line and its shadow go, its frame and its alpha still tell the tab
+    m.name = @"cld.noline";
+    line.layer.mask = m;
+}
+static void CLDDropTopLine(UIView *draw) {
+    [(CALayer *)objc_getAssociatedObject(draw, kTopLineKey) removeFromSuperlayer];
+    CLDVeilOwnLine(nil);
+}
+static void CLDTopLine(UIView *draw, UILabel *sel, CGRect words, UIView *under) {
+    CALayer *line = objc_getAssociatedObject(draw, kTopLineKey);
+    if (!line) {
+        line = [CALayer layer];
+        line.name = @"cld.toptabs.line";
+        line.cornerRadius = 1.5;
+        objc_setAssociatedObject(draw, kTopLineKey, line, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGFloat w = MAX(20, MIN(28, words.size.width)), y = CGRectGetMaxY(words) + 4;
+    if (under) y = CGRectGetMidY([under convertRect:under.bounds toView:draw]) - 1.5;
+    if (draw.clipsToBounds) y = MIN(y, CGRectGetMaxY(draw.bounds) - 3);
+    CLDVeilOwnLine(under);
+    // the chosen title's own ink tells the page: white over a video, dark on a light page
+    CGFloat r = 1, g = 1, b = 1, a = 1;
+    [[sel.textColor resolvedColorWithTraitCollection:sel.traitCollection] getRed:&r green:&g blue:&b alpha:&a];
+    BOOL light = 0.299 * r + 0.587 * g + 0.114 * b < 0.45;
+    UIColor *seed = [CLDTheme m3Seed];
+    UIColor *ink = light ? [CLDTheme m3Tone:seed chroma:46 turn:0 tone:38] : [CLDTheme m3Tone:seed chroma:42 turn:0 tone:80];
+    CGRect target = CGRectMake(round(CGRectGetMidX(words) - w / 2), y, w, 3);
+    BOOL fresh = line.superlayer != draw.layer || CGRectIsEmpty(line.frame);
+    CALayer *seen = line.presentationLayer;
+    CGRect from = seen ? seen.frame : line.frame;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (line.superlayer != draw.layer) [draw.layer insertSublayer:line atIndex:0];
+    line.backgroundColor = ink.CGColor;
+    BOOL moved = !fresh && fabs(CGRectGetMidX(line.frame) - CGRectGetMidX(target)) > 1;
+    line.frame = target;
+    [CATransaction commit];
+    if (!moved || CLDMenuCalm()) { if (fresh || moved) [line removeAllAnimations]; return; }
+    CASpringAnimation *pos = [CASpringAnimation animationWithKeyPath:@"position"];
+    pos.fromValue = [NSValue valueWithCGPoint:CGPointMake(CGRectGetMidX(from), CGRectGetMidY(from))];
+    pos.toValue = [NSValue valueWithCGPoint:CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target))];
+    pos.mass = 1; pos.stiffness = 380; pos.damping = 2 * sqrt(380) * 0.8;
+    pos.duration = pos.settlingDuration;
+    [line addAnimation:pos forKey:@"cld.flow"];
+    if (fabs(from.size.width - w) > 0.5) {
+        CABasicAnimation *size = [CABasicAnimation animationWithKeyPath:@"bounds.size.width"];
+        size.fromValue = @(from.size.width); size.toValue = @(w);
+        size.duration = 0.2;
+        size.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        [line addAnimation:size forKey:@"cld.flow.size"];
+    }
+}
+
 static void CLDStyleTopTabs(UIView *host) {
     if (!host.window) return;
     gLabelHost = host;
@@ -238,6 +308,7 @@ static void CLDStyleTopTabs(UIView *host) {
     if (!CLDTopTabsOn()) {
         [capsule removeFromSuperlayer]; [pill removeFromSuperlayer];
         [(UIView *)objc_getAssociatedObject(draw, kTopGlassKey) removeFromSuperview];
+        CLDDropTopLine(draw);
         if (gCapsuleHost == draw) gCapsuleHost = nil;
         return;
     }
@@ -258,10 +329,17 @@ static void CLDStyleTopTabs(UIView *host) {
         for (NSUInteger i = 0; i < seen.count; i++) { CGFloat w = CLDLabelWhite(seen[i]); if (w > bw) { bw = w; selIdx = i; } }
     }
     UILabel *sel = seen[selIdx];
+    gTopLook = CLDTopLookNow();
     CGRect selRect = rects[selIdx].CGRectValue;
     UIView *prevHost = gCapsuleHost;
-    if (prevHost && prevHost != draw) CLDDropCapsule(prevHost);   // one capsule on screen (0.69)
+    if (prevHost && prevHost != draw) { CLDDropCapsule(prevHost); CLDDropTopLine(prevHost); }   // one capsule on screen (0.69)
     gCapsuleHost = draw;
+    if (CLDTheme.shared.design == CLDDesignMaterial) {
+        CLDDropCapsule(draw);
+        CLDTopLine(draw, sel, selRect, under);
+        return;
+    }
+    CLDDropTopLine(draw);
     if (!capsule) {
         capsule = [CALayer layer];
         capsule.name = @"cld.toptabs";
@@ -502,10 +580,11 @@ BOOL CLDModDisabled(void);
     [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(__unused NSNotification *n) {
         BOOL was = gTopOn;
+        BOOL other = gTopLook && ![gTopLook isEqualToString:CLDTopLookNow()];   // 23.12: another design or accent, other tabs
         gTopOn = [CLDSettings.shared boolForKey:@"feature.feedTopTabs"] && [CLDSettings.shared boolForKey:@"topTabs.new"];
         CLDTopTabsInstall();
         UIView *h = gLabelHost;
-        if (was != gTopOn && h) {   // switched off: the capsule and the pill go at once (TikTok's own tabs stay)
+        if ((was != gTopOn || (other && gTopOn)) && h) {   // switched off: the capsule and the pill go at once (TikTok's own tabs stay)
             gInTopTabs = YES;
             @try { CLDStyleTopTabs(h); } @catch (__unused NSException *e) {}
             gInTopTabs = NO;

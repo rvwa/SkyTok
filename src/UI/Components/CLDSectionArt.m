@@ -173,7 +173,7 @@ static void CLDDrawArt(NSString *k, CLDArtInk c) {
 - (void)drawRect:(CGRect)rect {
     CLDTheme *t = CLDTheme.shared;
     UITraitCollection *tc = self.traitCollection;
-    UIColor *ink = [t.accentBright resolvedColorWithTraitCollection:tc];
+    UIColor *ink = [t.menuAccent resolvedColorWithTraitCollection:tc];
     UIColor *muted = [t.textMuted resolvedColorWithTraitCollection:tc];
     BOOL dark = tc.userInterfaceStyle == UIUserInterfaceStyleDark;
     CLDArtInk c = { [ink colorWithAlphaComponent:dark ? 0.30 : 0.22], ink, [muted colorWithAlphaComponent:0.9] };

@@ -8,7 +8,9 @@ enum ReleaseSource {
     static let defaultBase = "https://skytok.site"   // 1.0.12: own server (Cloudflare KV hit its daily limit)
 
     static var base: String {
-        UserDefaults.standard.string(forKey: "source.base").flatMap { $0.hasPrefix("https://") && !$0.contains(".workers.dev") ? $0 : nil } ?? defaultBase
+        // 1.4.8: a base saved with a trailing «/» made «//beta/…», which the server refuses (400)
+        (UserDefaults.standard.string(forKey: "source.base").flatMap { $0.hasPrefix("https://") && !$0.contains(".workers.dev") ? $0 : nil } ?? defaultBase)
+            .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
     }
 
     static var slug: String { URL(string: base)?.host ?? base }
@@ -17,11 +19,13 @@ enum ReleaseSource {
 
     /// Static itms-services manifest (patcher/release/repo/install/manifest.plist). iOS only accepts a
     /// manifest over trusted HTTPS; the IPA it points to is served by LocalServer on 127.0.0.1.
-    static func manifestURL(bundleID: String, title: String, version: String) -> URL {
+    static func manifestURL(bundleID: String, title: String, version: String, port: UInt16, token: String) -> URL {
         var c = URLComponents(string: "\(base)/install/manifest.plist")!
         c.queryItems = [URLQueryItem(name: "bundle", value: bundleID),
                         URLQueryItem(name: "title", value: title),
-                        URLQueryItem(name: "version", value: version)]
+                        URLQueryItem(name: "version", value: version),
+                        URLQueryItem(name: "port", value: String(port)),
+                        URLQueryItem(name: "t", value: token)]
         return c.url!
     }
 }
@@ -47,6 +51,9 @@ struct GHRelease: Decodable, Identifiable, Hashable {
     let assets: [GHAsset]
     /// Beta feed only: already moved into the public feed.
     let promoted: Bool?
+    /// 1.4.27 (owner 22.12, «бета создателя»): "creator" — a new build only the owner sees, not yet in the testers' beta.
+    let channel: String?
+    var inCreatorBeta: Bool { channel == "creator" }
     /// 1.2.0: set when the owner gave the release its public version and name while moving a beta into the public
     /// feed («2.3.0» + «Epic Style Update»). tag_name is then v<displayVersion>; the patcher writes both into the
     /// IPA's Info.plist (SkyTokDisplayVersion / SkyTokUpdateName), the mod shows them and is switched off by
@@ -62,6 +69,12 @@ struct GHRelease: Decodable, Identifiable, Hashable {
     /// The mod package (dylib + ElleKit + resources) the patcher injects into the user's TikTok.
     var modPackage: GHAsset? {
         assets.first { $0.name.lowercased().hasPrefix("skytok-mod") && $0.name.lowercased().hasSuffix(".zip") }
+    }
+
+    /// 1.4.29: the tweak as a .deb for a jailbreak (skytok-mod-<ver>.deb), when the release carries one. The name becomes
+    /// the saved file's name, so it must be one plain path segment.
+    var debPackage: GHAsset? {
+        assets.first { $0.name.range(of: "^skytok-mod-[0-9A-Za-z._-]{1,40}\\.deb$", options: .regularExpression) != nil }
     }
 
     /// The TikTok IPA this mod is built for, when the owner has put it on the server (TikTok-<ver>.ipa):
@@ -96,6 +109,12 @@ struct GHRelease: Decodable, Identifiable, Hashable {
             return line.dropFirst(key.count).trimmingCharacters(in: CharacterSet(charactersIn: ": ").union(.whitespaces))
         }
         return nil
+    }
+
+    /// 1.4.21 (review P1): the tag names a folder of the mod cache, so it must be one plain path segment.
+    var safeTag: String? {
+        let ok = tagName.count <= 64 && tagName.range(of: "^[A-Za-z0-9][A-Za-z0-9._-]*$", options: .regularExpression) != nil
+        return ok && !tagName.contains("..") ? tagName : nil
     }
 
     /// SHA-256 of an asset: GitHub's own digest, else the `sha256 <name>:` line in the notes.
@@ -155,6 +174,8 @@ struct VersionStatus: Decodable, Equatable {
 
 enum FeedError: LocalizedError {
     case notFound, rateLimited(Date?), http(Int), offline(String)
+    /// 1.4.21 (review P1): the feed came without the server's signature (or a wrong one): nothing in it is used.
+    case unsigned
 
     var errorDescription: String? {
         switch self {
@@ -170,6 +191,8 @@ enum FeedError: LocalizedError {
             return T("Сервер обновлений ответил ошибкой %@.", String(code))
         case .offline(let why):
             return T("Нет связи с сервером обновлений: %@", why)
+        case .unsigned:
+            return T("Список версий не прошёл проверку подписи сервера. Проверь VPN или прокси и обнови ещё раз.")
         }
     }
 }
@@ -195,6 +218,7 @@ enum ReleaseFeed {
             throw FeedError.rateLimited(reset)
         default: throw FeedError.http(http.statusCode)
         }
+        guard ResponseSignature.verify(data, resp, path: ReleaseSource.feedURL.path) else { throw FeedError.unsigned }
         return try decode(data)
     }
 

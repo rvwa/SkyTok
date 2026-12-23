@@ -3,7 +3,7 @@
 # Verifies the auth-fix (keychain / app-group repair) made it into the IPA's dylib.
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
-IPA="${1:-$HOME/Claudetok/build/out/Claudetok.ipa}"
+IPA="${1:-$HOME/SkyTok/build/out/Claudetok.ipa}"
 T="$(mktemp -d)"
 unzip -q "$IPA" 'Payload/*/Frameworks/SkyTok.dylib' -d "$T"
 D="$(find "$T" -name SkyTok.dylib | head -1)"

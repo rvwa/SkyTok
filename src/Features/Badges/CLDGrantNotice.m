@@ -5,6 +5,7 @@
 // (kept in the settings, per account). Something new: a card in the mod's style while TikTok is open, a notification
 // from TikTok when it is in the background. The first look at an account only remembers what it has, so nobody gets a
 // pile of notices for badges they already had. Checked every 30 s while TikTok is open (dictionary lookups only).
+#import "../../UI/Components/CLDGlyph.h"
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
 #import "CLDRegistry.h"
@@ -25,7 +26,7 @@ static NSString *CLDRecState(NSDictionary *rec) {
 
 static void CLDTellUser(NSString *title, NSString *body, NSString *symbol, UIColor *tint) {
     if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
-        [CLDInfoCard showWithIcon:[UIImage systemImageNamed:symbol] tint:tint title:title body:body details:nil];
+        [CLDInfoCard showWithIcon:[UIImage cld_symbol:symbol size:64 weight:UIImageSymbolWeightSemibold] tint:tint title:title body:body details:nil];
         return;
     }
     UNMutableNotificationContent *c = [UNMutableNotificationContent new];

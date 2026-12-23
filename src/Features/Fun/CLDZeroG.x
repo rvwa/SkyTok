@@ -38,6 +38,11 @@
     CFTimeInterval _last, _reliftAt;
     NSUInteger _frames;
     CGSize _screen;
+    // 2.1.72 (owner: «пофикси невесомость, сделай её как твик на iOS: всё рассыпается, и ничего не багается»): real physics —
+    // UIKit Dynamics: the pieces fall the way the phone is held, knock into each other and the edges, pile up and roll.
+    UIDynamicAnimator *_animator;
+    UIGravityBehavior *_gravity;
+    NSTimer *_watch;
 }
 
 + (instancetype)shared {
@@ -84,6 +89,27 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
     return [v isKindOfClass:UIImageView.class];   // a big picture: the cover / a photo post
 }
 
+// 20.12 (owner, Saved 332850/332851: «при эффекте гравитации в настройках происходит какой-то пиздец»): what is seen only.
+// The mod's menu is presented «over full screen», so TikTok's settings stay in the window under it; walking the whole
+// window took their rows too and their pieces flew over the menu. The walk starts at the top controller that fills the
+// window and takes what is presented over it (a sheet); nothing under it flies.
+static NSArray<UIView *> *CLDZeroGRoots(UIWindow *win) {
+    UIViewController *vc = win.rootViewController;
+    UIView *base = nil;
+    NSMutableArray<UIView *> *above = [NSMutableArray array];
+    while (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) {
+        vc = vc.presentedViewController;
+        UIView *v = vc.viewIfLoaded;
+        if (!v.window || v.hidden) continue;
+        CGRect f = [v convertRect:v.bounds toView:win];
+        if (CGRectGetMinX(f) <= 1 && CGRectGetMinY(f) <= 1 && CGRectGetWidth(f) >= CGRectGetWidth(win.bounds) - 1 && CGRectGetHeight(f) >= CGRectGetHeight(win.bounds) - 1) {
+            base = v;
+            [above removeAllObjects];
+        } else if (base) [above addObject:v];
+    }
+    return base ? [@[base] arrayByAddingObjectsFromArray:above] : @[win];
+}
+
 // 0.42 (owner: «все элементы куда-то пропадают»): moving the views themselves left most of
 // them clipped away by the cells / scroll views / stacks they sit in. Now each element is
 // snapshotted into one stage over the whole window, the original turns invisible (layout,
@@ -99,8 +125,8 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
     _screen = win.bounds.size;
     CGFloat screenArea = _screen.width * _screen.height;
     NSMutableArray<CLDFloatBody *> *bodies = [NSMutableArray array];
-    NSMutableArray<UIView *> *level = [NSMutableArray arrayWithObject:win];
-    for (int d = 0; d < 40 && level.count && bodies.count < 140; d++) {
+    NSMutableArray<UIView *> *level = [NSMutableArray arrayWithArray:CLDZeroGRoots(win)];
+    for (int d = 0; d < 40 && level.count && bodies.count < 110; d++) {
         NSMutableArray *next = [NSMutableArray array];
         for (UIView *v in level) {
             // 0.84 (owner: «значки не летают»): SkyTok's own badges / frames fly too; only the
@@ -110,10 +136,17 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
             CGRect f = [v convertRect:v.bounds toView:win];
             if (!CGRectIntersectsRect(f, win.bounds)) continue;
             CGFloat area = f.size.width * f.size.height;
-            if (v != win && CLDIsVideoSurface(v, area, screenArea)) continue;   // the video stays put
-            if (v != win && CLDFloatable(v) && f.size.width >= 6 && f.size.height >= 6 && area < screenArea * 0.3) {
-                UIView *snap = [v snapshotViewAfterScreenUpdates:NO];
-                if (!snap) continue;
+            BOOL root = v == win || d == 0;
+            if (!root && CLDIsVideoSurface(v, area, screenArea)) continue;   // the video stays put
+            if (!root && CLDFloatable(v) && f.size.width >= 6 && f.size.height >= 6 && area < screenArea * 0.15) {
+                // a picture of it, taken once (a live snapshot went blank once its original was hidden)
+                CGSize sz = v.bounds.size;
+                if (sz.width < 1 || sz.height < 1) continue;
+                UIImage *pic = [[[UIGraphicsImageRenderer alloc] initWithSize:sz] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+                    if (![v drawViewHierarchyInRect:v.bounds afterScreenUpdates:NO]) [v.layer renderInContext:c.CGContext];
+                }];
+                UIImageView *snap = [[UIImageView alloc] initWithImage:pic];
+                if (!pic) continue;
                 CLDFloatBody *b = [CLDFloatBody new];
                 b.view = v;
                 b.snap = snap;
@@ -125,7 +158,7 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
                 b.spin = (arc4random_uniform(600) / 100.0 - 3.0);
                 b.radius = MIN(MAX(f.size.width, f.size.height) / 2.0, 60);
                 [bodies addObject:b];
-                if (bodies.count >= 140) break;
+                if (bodies.count >= 110) break;
                 continue;   // its insides fly with it
             }
             [next addObjectsFromArray:v.subviews];
@@ -142,15 +175,41 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
         b.view.alpha = 0;
     }
     _bodies = bodies;
+    NSMutableArray<UIView *> *items = [NSMutableArray array];
+    for (CLDFloatBody *b in bodies) [items addObject:b.snap];
+    _animator = [[UIDynamicAnimator alloc] initWithReferenceView:_stage];
+    _gravity = [[UIGravityBehavior alloc] initWithItems:items];
+    _gravity.magnitude = 2.2;
+    UICollisionBehavior *walls = [[UICollisionBehavior alloc] initWithItems:items];
+    walls.translatesReferenceBoundsIntoBoundary = YES;
+    walls.collisionMode = UICollisionBehaviorModeEverything;
+    UIDynamicItemBehavior *stuff = [[UIDynamicItemBehavior alloc] initWithItems:items];
+    stuff.elasticity = 0.32;
+    stuff.friction = 0.5;
+    stuff.resistance = 0.08;
+    stuff.angularResistance = 0.25;
+    stuff.allowsRotation = YES;
+    for (CLDFloatBody *b in bodies) {   // a little scatter as they come off
+        double dir = arc4random_uniform(6283) / 1000.0, speed = 60 + arc4random_uniform(220);
+        [stuff addLinearVelocity:CGPointMake(cos(dir) * speed, sin(dir) * speed) forItem:b.snap];
+        [stuff addAngularVelocity:(arc4random_uniform(400) / 100.0 - 2.0) forItem:b.snap];
+    }
+    [_animator addBehavior:_gravity];
+    [_animator addBehavior:walls];
+    [_animator addBehavior:stuff];
     if (!_motion) _motion = [CMMotionManager new];
     if (_motion.deviceMotionAvailable) {
-        _motion.deviceMotionUpdateInterval = 1.0 / 60;
-        [_motion startDeviceMotionUpdates];
+        _motion.deviceMotionUpdateInterval = 1.0 / 30;
+        __weak typeof(self) ws = self;
+        [_motion startDeviceMotionUpdatesToQueue:NSOperationQueue.mainQueue withHandler:^(CMDeviceMotion *m, __unused NSError *e) {
+            typeof(self) z = ws;
+            if (!m || !z || !z->_gravity) return;
+            z->_gravity.gravityDirection = CGVectorMake(m.gravity.x * 2.2, -m.gravity.y * 2.2);   // screen y grows downwards
+        }];
     }
     _last = 0;
-    _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(step:)];
-    if (@available(iOS 15.0, *)) if ([CLDSettings.shared perfMode]) _link.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
-    [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    __weak typeof(self) wz = self;
+    _watch = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:YES block:^(__unused NSTimer *t) { [wz watchTick]; }];
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy] impactOccurred];
     CLDLog(@"zero-g: %lu views afloat", (unsigned long)bodies.count);
 }
@@ -172,44 +231,53 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
     return n && gone * 10 >= n * 4;
 }
 
-- (void)step:(CADisplayLink *)link {
-    CFTimeInterval now = link.timestamp, dt = _last ? MIN(now - _last, 1.0 / 30) : 1.0 / 60;
-    _last = now;
-    if (_reliftAt > 0) {   // waiting for the new screen to settle
-        if (now >= _reliftAt) {
-            _reliftAt = 0;
-            [_link invalidate];
-            _link = nil;
-            _bodies = nil;
-            [self lift];
-        }
+// Every third of a second: the originals stay hidden (TikTok fades some back in), and when the screen under the pieces
+// changed (another video, another page) the old pieces go and the new screen comes apart once it has settled.
+- (void)watchTick {
+    CFTimeInterval now = CACurrentMediaTime();
+    if (_reliftAt > 0) {
+        if (now >= _reliftAt) { _reliftAt = 0; [_watch invalidate]; _watch = nil; _bodies = nil; [self lift]; }
         return;
     }
-    if (++_frames % 20 == 0 && [self screenChanged]) {
+    BOOL changed = [self screenChanged];
+    if (!changed) {
+        // 22.12 (report on 2.1.67: «когда юзаешь невесомость и открываешь профиль или перелистываешь на другой ролик,
+        // анимации остаются снизу прошлого видео»): under the share that sends everything at once, the pieces whose own
+        // view had left (the last video's name and buttons lying at the bottom) stayed on the new screen, and their views
+        // stayed see-through for the next video in that cell. Each such piece goes by itself now, its view as it was.
+        UIView *win = _stage.superview;
+        NSMutableArray<CLDFloatBody *> *gone = [NSMutableArray array];
+        for (CLDFloatBody *b in _bodies) {
+            UIView *v = b.view;
+            BOOL left = !v || !v.window;
+            if (!left && win) {
+                CGRect f = [v convertRect:v.bounds toView:win];
+                left = hypot(CGRectGetMidX(f) - b.base.x, CGRectGetMidY(f) - b.base.y) > 60;
+            }
+            if (left) [gone addObject:b];
+        }
+        for (CLDFloatBody *b in gone) {
+            for (UIDynamicBehavior *x in _animator.behaviors) {
+                if ([x isKindOfClass:UIGravityBehavior.class]) [(UIGravityBehavior *)x removeItem:b.snap];
+                else if ([x isKindOfClass:UICollisionBehavior.class]) [(UICollisionBehavior *)x removeItem:b.snap];
+                else if ([x isKindOfClass:UIDynamicItemBehavior.class]) [(UIDynamicItemBehavior *)x removeItem:b.snap];
+            }
+            [b.snap removeFromSuperview];
+            if (b.view) b.view.alpha = b.origAlpha;
+        }
+        if (gone.count) [_bodies removeObjectsInArray:gone];
+        if (gone.count && !_bodies.count) changed = YES;   // nothing of the old screen is left: the new one comes apart
+    }
+    for (CLDFloatBody *b in _bodies) if (b.view && b.view.alpha > 0.01) b.view.alpha = 0;
+    if (changed) {
+        [_animator removeAllBehaviors];
+        _animator = nil;
+        _gravity = nil;
         for (CLDFloatBody *b in _bodies) if (b.view) b.view.alpha = b.origAlpha;
         [_stage removeFromSuperview];
         _stage = nil;
         _bodies = [NSMutableArray array];   // still «floating» while the new screen settles
-        _reliftAt = now + 0.6;
-        return;
-    }
-    CMAcceleration g = _motion.deviceMotion ? _motion.deviceMotion.gravity : (CMAcceleration){0, -1, 0};
-    CGPoint acc = CGPointMake(g.x * 1400, -g.y * 1400);   // screen y grows downwards
-    CGFloat drag = pow(0.55, dt);
-    for (CLDFloatBody *b in _bodies) {
-        if (b.view && b.view.alpha > 0.01) b.view.alpha = 0;   // TikTok faded it back in
-        CGPoint vel = CGPointMake((b.vel.x + acc.x * dt) * drag, (b.vel.y + acc.y * dt) * drag);
-        CGPoint off = CGPointMake(b.off.x + vel.x * dt, b.off.y + vel.y * dt);
-        CGFloat x = b.base.x + off.x, y = b.base.y + off.y, r = b.radius;
-        if (x < r) { off.x += r - x; vel.x = fabs(vel.x) * 0.7; b.spin = -b.spin * 0.8; }
-        if (x > _screen.width - r) { off.x -= x - (_screen.width - r); vel.x = -fabs(vel.x) * 0.7; b.spin = -b.spin * 0.8; }
-        if (y < r) { off.y += r - y; vel.y = fabs(vel.y) * 0.7; }
-        if (y > _screen.height - r) { off.y -= y - (_screen.height - r); vel.y = -fabs(vel.y) * 0.7; }
-        b.vel = vel;
-        b.off = off;
-        b.spin *= pow(0.8, dt);
-        b.angle += b.spin * dt;
-        b.snap.transform = CGAffineTransformConcat(CGAffineTransformMakeRotation(b.angle), CGAffineTransformMakeTranslation(off.x, off.y));
+        _reliftAt = now + 0.7;
     }
 }
 
@@ -217,6 +285,11 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
     _reliftAt = 0;
     [_link invalidate];
     _link = nil;
+    [_watch invalidate];
+    _watch = nil;
+    [_animator removeAllBehaviors];
+    _animator = nil;
+    _gravity = nil;
     [_motion stopDeviceMotionUpdates];
     NSArray<CLDFloatBody *> *bodies = _bodies;
     UIView *stage = _stage;
@@ -225,7 +298,7 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
     [UIView animateWithDuration:0.9 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.4
                         options:UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{ for (CLDFloatBody *b in bodies) b.snap.transform = CGAffineTransformIdentity; }
+                     animations:^{ for (CLDFloatBody *b in bodies) { b.snap.transform = CGAffineTransformIdentity; b.snap.center = b.base; } }
                      completion:^(__unused BOOL f) {
         for (CLDFloatBody *b in bodies) if (b.view) b.view.alpha = b.origAlpha;
         [stage removeFromSuperview];

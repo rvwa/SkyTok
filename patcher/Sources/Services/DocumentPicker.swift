@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 /// uses UIDocumentPickerViewController directly. `asCopy: true` hands back a private copy inside the
 /// app's tmp folder: no security-scoped access to keep alive and the file can simply be moved.
 final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
+    /// 1.4.23: one kept alive for pickers opened from SwiftUI views (the IPA of a release).
+    static let shared = DocumentPicker()
     private var onPick: ((URL) -> Void)?
     private var onCancel: (() -> Void)?
 

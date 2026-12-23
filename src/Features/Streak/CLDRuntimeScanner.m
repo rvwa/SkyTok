@@ -143,7 +143,7 @@ static NSURL *CLDScanReport(void) {
 
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
     CLDScanLine(f, YES, [NSString stringWithFormat:@"SkyTok %@ (сборка %d) · TikTok %@ · фильтр AWEIM/Chat/Streak/Sticker/TIM",
-                         CLD_VERSION, CLD_BUILD, info[@"CFBundleShortVersionString"] ?: @"?"]);
+                         CLDVersionString(), CLD_BUILD, info[@"CFBundleShortVersionString"] ?: @"?"]);
 
     NSString *app = [NSString stringWithFormat:@"/%@/", NSBundle.mainBundle.bundlePath.lastPathComponent];
     NSUInteger classes = 0, members = 0;

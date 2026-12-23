@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
-# Builds Skytok Patcher IPA on Linux: bash $HOME/Claudetok/patcher/scripts/build-patcher.sh
+# Builds Skytok Patcher IPA on Linux: bash $HOME/SkyTok/patcher/scripts/build-patcher.sh
 # Output: patcher/packages/com.skytok.patcher_<ver>.ipa (ldid-signed placeholder; re-sign it with
 # SideStore/AltStore/eSign to install). Needs scripts/setup-toolchain.sh to have run once.
 set -u

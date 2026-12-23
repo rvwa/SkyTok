@@ -47,6 +47,11 @@ public:
 	uint32_t		m_uSignLength;
 	string			m_strInfoPlist;
 	string			m_strExistEntitlements;	// SkyTok: this binary's own entitlements, if already signed
+	// SkyTok 1.4.17: a huge nested binary is mapped read-only (a writable map of ~900 MB fails on iOS 15 devices);
+	// its signature is then written at m_uFileOffset + m_uCodeLength of m_strFile with pwrite.
+	string			m_strFile;
+	uint32_t		m_uFileOffset;
+	bool			m_bReadOnly;
 	bool			m_bEncrypted;
 	bool			m_b64Bit;
 	bool			m_bBigEndian;

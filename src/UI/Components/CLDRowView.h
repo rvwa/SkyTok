@@ -2,12 +2,30 @@
 // CLDRowView — one reusable settings row: scalloped chip + title/subtitle + a
 // trailing control (toggle, value+chevron, chevron, or none). Tap via onTap.
 #import <UIKit/UIKit.h>
+#import "CLDTouch.h"
+
+// The menu's switch (one per design system); 15.12: shared with the home screen's tiles.
+@interface CLDSealToggle : UIControl
+@property (nonatomic, getter=isOn) BOOL on;
+- (void)setOn:(BOOL)on animated:(BOOL)animated;
+@property (nonatomic) BOOL listed;   // 23.12: Liquid Glass — in a list's row: the system switch's look (the accent when on, no rim)
+// 22.12 (Nothing mockup «меню»): on a lit (white) tile the Nothing switch swaps its ink and page colours
+@property (nonatomic) BOOL ntInverted;
+// 22.12 (the reference's M3Switch.inverted): on a coloured tile the switched-on track and knob take the tile's own pair
+- (void)setOnTrack:(UIColor *)track knob:(UIColor *)knob;
+@end
+
+// The same switch at its whole size, for lists and stacks that lay a system switch out by its intrinsic size.
+@interface CLDSwitch : CLDSealToggle
+@end
 
 typedef NS_ENUM(NSInteger, CLDRowTrailing) {
     CLDTrailingNone = 0,
     CLDTrailingChevron,
     CLDTrailingValueChevron,
     CLDTrailingToggle,
+    CLDTrailingValue,   // 23.12: a value alone (a slider's number)
+    CLDTrailingCheck,   // 23.12: the chosen one of a list, where a tap chooses at once
 };
 
 @interface CLDRowView : UIControl
@@ -22,6 +40,7 @@ typedef NS_ENUM(NSInteger, CLDRowTrailing) {
 @property (nonatomic, copy)   void (^onTap)(void);
 @property (nonatomic, copy)   NSString *detail;       // long-press description (else the subtitle)
 @property (nonatomic, readonly) NSString *titleText, *subtitleText;
+@property (nonatomic, copy) NSString *place;              // 23.12: among the search's results the line under the name is the section's name
 @property (nonatomic, copy) NSString *subtitleOverride;   // 2.1.55: a status line in place of the subtitle (fades in)
 @property (nonatomic, readonly) NSString *symbolName;   // 2.1.4: for pinned tiles
 @property (nonatomic, readonly) CLDRowTrailing trailingKind;
@@ -30,6 +49,12 @@ typedef NS_ENUM(NSInteger, CLDRowTrailing) {
 @property (nonatomic, copy)   void (^onInfo)(void);
 // 0.70: a small live picture of the setting (CLDMiniPreview), right before the value / chevron.
 @property (nonatomic, strong) UIView *preview;
+@property (nonatomic, strong) UIColor *mark;      // 23.12: a colour's row — a dot of it before the value
+@property (nonatomic, copy) NSString *corner;     // 23.12: a small sign in the corner of the row's block (CLDSparkChip)
+@property (nonatomic) CGFloat m3Tall;     // 23.12: the height the page's frame gives its rows (0: the usual); more words make it taller
+@property (nonatomic) BOOL m3Quiet;      // 23.12: Material 3 — the name alone, the words about it stay in «Что это»
+@property (nonatomic, strong) UIImage *face;      // 23.12: a person's round picture before the value
+@property (nonatomic, strong) UIImage *picture;   // 23.12: a picture of its own in place of the symbol's block
 - (void)applyTheme;
 // 2.1.24 (owner: «меню как у эталона 1:1, Material 3»): in Material 3 a row is one tile of its list — its own fill, large
 // corners at the ends of the list and small ones inside, which spring round while the finger holds it.
@@ -39,6 +64,8 @@ typedef NS_ENUM(NSInteger, CLDRowTrailing) {
 @property (nonatomic, strong) UIView *below;
 // 2.1.52: a function whose settings open under it (the reference's disclosure arrow); `expanded` turns the arrow up
 @property (nonatomic) BOOL disclosure, expanded;
+// 23.12: a function with settings of its own — the row opens its page, the switch stays apart behind a thin line
+@property (nonatomic) BOOL opensPage;
 // 2.1.32 (owner: «верни иконки для разделов, формы Material 3 должны быть именно на функциях»): a row that opens a
 // subsection keeps its picture; a function starts with a Material 3 shape.
 @property (nonatomic) BOOL keepsIcon;
@@ -50,7 +77,13 @@ typedef NS_ENUM(NSInteger, CLDRowTrailing) {
 - (instancetype)initWithLabels:(NSArray<NSString *> *)labels chosen:(NSInteger)chosen;
 @property (nonatomic) NSInteger chosen;
 @property (nonatomic, copy) void (^onPick)(NSInteger i);
+@property (nonatomic) BOOL tabs;   // 23.12: Material 3 — a page's tabs (48 high): the chosen one a primary pill
+@property (nonatomic) BOOL foot;   // the tabs' second line: its large corners are at the bottom
+@property (nonatomic, strong) UIColor *ground;   // 23.12: Liquid Glass — the coloured glass it stands on; nil: the page
 @end
+
+// 15.12: the designer's slider (Material 3 Expressive); `ground` is the colour under it (the gaps by the handle).
+void CLDStyleSlider(UISlider *slider, UIColor *ground);
 
 // A tiny drawing (about 44×26 pt) for a row: `draw` paints it in the given rect, with the theme's
 // colours at hand; -setNeedsDisplay redraws it.
@@ -61,7 +94,7 @@ typedef NS_ENUM(NSInteger, CLDRowTrailing) {
 
 // 2.1.26: choices as tiles in a sideways strip under a row (the reference's icons, fonts, shapes, colour dots): a picture
 // and a name each; the chosen one has a ring of the accent (colour dots: a rounded square with a ring).
-@interface CLDTileChoice : UIScrollView
+@interface CLDTileChoice : CLDTouchScroll
 - (instancetype)initWithImages:(NSArray<UIImage *> *)images labels:(NSArray<NSString *> *)labels chosen:(NSInteger)chosen tile:(CGSize)tile;
 @property (nonatomic) BOOL dots;   // round colour swatches, no names
 @property (nonatomic, copy) void (^onPick)(NSInteger i);

@@ -116,6 +116,35 @@ bool ZFile::WriteFile(const char* szFile, const string& strData)
 	return WriteFile(szFile, strData.data(), strData.size());
 }
 
+bool ZFile::WriteFileAt(const char* szFile, size_t offset, const char* szData, size_t sLen)
+{
+#ifdef _WIN32
+	HANDLE hFile = ::CreateFileA(szFile, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (INVALID_HANDLE_VALUE == hFile) {
+		return false;
+	}
+	LARGE_INTEGER li; li.QuadPart = (LONGLONG)offset;
+	bool ok = ::SetFilePointerEx(hFile, li, NULL, FILE_BEGIN);
+	DWORD uWritten = 0;
+	ok = ok && ::WriteFile(hFile, szData, (DWORD)sLen, &uWritten, NULL) && uWritten == sLen;
+	::CloseHandle(hFile);
+	return ok;
+#else
+	int fd = open(szFile, O_WRONLY);
+	if (fd < 0) {
+		ZLog::ErrorV(">>> WriteFileAt: open failed! %s, %s\n", szFile, strerror(errno));
+		return false;
+	}
+	ssize_t written = pwrite(fd, szData, sLen, (off_t)offset);
+	close(fd);
+	if (written != (ssize_t)sLen) {
+		ZLog::ErrorV(">>> WriteFileAt: pwrite %zd of %zu! %s\n", written, sLen, strerror(errno));
+		return false;
+	}
+	return true;
+#endif
+}
+
 bool ZFile::WriteFileV(string& strData, const char* szPath, ...)
 {
 	FORMAT_V(szPath, szRealPath);

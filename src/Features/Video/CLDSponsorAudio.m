@@ -16,11 +16,11 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <Accelerate/Accelerate.h>
+#import <QuartzCore/QuartzCore.h>
 #import <stdatomic.h>
 #import <mach/mach_time.h>
 #import "CLDRebind.h"
 #import "CLDLogger.h"
-#import "CLDSponsorSounds.h"
 
 #define FP_SR    8000.0
 #define FP_LOG2N 11
@@ -367,49 +367,14 @@ static void CLDFPFeed(CLDFP *s, const float *in, size_t n) {
 
 #pragma mark - the owner's clips
 
+// 22.12 (owner: «спонсор-блок полностью переделай, удали текущий, и возьми его… с маргита»): the owner's three built-in clips
+// are gone — adverts are known by the prints people's marks make (CLDHear.m, the reference's Hear). This file keeps the ring
+// of the player's sound for «Вибрация в такт»; the clip matcher below has nothing to match and is never started.
 typedef struct { const char *sid; const unsigned char *mp3; size_t len; uint32_t *fp; size_t n; double dur; } CLDRef;
-static CLDRef gRefs[] = {
-    { "rubup", cld_snd_rubup, sizeof cld_snd_rubup, NULL, 0, 0 },
-    { "musordrop", cld_snd_musordrop, sizeof cld_snd_musordrop, NULL, 0, 0 },
-    { "natriavpn", cld_snd_natriavpn, sizeof cld_snd_natriavpn, NULL, 0, 0 },
-};
-static const int kRefs = sizeof gRefs / sizeof gRefs[0];
+static CLDRef gRefs[1];
+static const int kRefs = 0;
 static _Atomic bool gRefsReady;
-
-static void CLDLoadRefs(void) {
-    NSString *dir = NSTemporaryDirectory();
-    for (int r = 0; r < kRefs; r++) {
-        @autoreleasepool {
-            NSString *p = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"cld-sponsor-%s.mp3", gRefs[r].sid]];
-            [[NSData dataWithBytesNoCopy:(void *)gRefs[r].mp3 length:gRefs[r].len freeWhenDone:NO] writeToFile:p atomically:YES];
-            NSError *err = nil;
-            AVAudioFile *file = [[AVAudioFile alloc] initForReading:[NSURL fileURLWithPath:p] commonFormat:AVAudioPCMFormatFloat32 interleaved:NO error:&err];
-            if (!file) { CLDLog(@"sponsor sound: %s unreadable (%@)", gRefs[r].sid, err.localizedDescription); continue; }
-            AVAudioFrameCount n = (AVAudioFrameCount)file.length;
-            AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat frameCapacity:n];
-            if (![file readIntoBuffer:buf error:&err] || !buf.floatChannelData) continue;
-            AVAudioFrameCount got = buf.frameLength;
-            float *mono = malloc(got * sizeof(float));
-            if (!mono) continue;
-            AVAudioChannelCount ch = buf.format.channelCount;
-            for (AVAudioFrameCount i = 0; i < got; i++) {
-                float s = 0;
-                for (AVAudioChannelCount c = 0; c < ch && c < 2; c++) s += buf.floatChannelData[c][i];
-                mono[i] = s / MIN(ch, 2u);
-            }
-            CLDFP fp = {0};
-            CLDFPReset(&fp, file.processingFormat.sampleRate);
-            CLDFPFeed(&fp, mono, got);
-            free(mono);
-            gRefs[r].fp = fp.fp;   // kept
-            gRefs[r].n = fp.fpN;
-            gRefs[r].dur = got / file.processingFormat.sampleRate;
-            CLDLog(@"sponsor sound: %s %.1f s, %zu frames", gRefs[r].sid, gRefs[r].dur, gRefs[r].n);
-            [NSFileManager.defaultManager removeItemAtPath:p error:nil];
-        }
-    }
-    atomic_store(&gRefsReady, true);
-}
+static void CLDLoadRefs(void) { atomic_store(&gRefsReady, true); }
 
 #pragma mark - the analyser
 
@@ -528,68 +493,96 @@ void CLDSponsorAudioNewVideo(void) {
 
 #pragma mark - beats (2.1.6, «Вибрация в такт»)
 
-// 2.1.6 (owner: «такты вибрации в ритм песни не всегда работают»). 2.1.4 found the beats in the post's sound FILE:
-// for a song that is the whole track, and the video plays a cut of it from somewhere in the middle, so the beats fell
-// beside the music; TikTok's seek bar, moving a few times a second, also bunched them up. Now the beats are found in
-// the very sound that is playing, 100 times a second: the energy of 10 ms frames (bass weighted, where a beat lives)
-// is compared with the moment before it, against a threshold that follows the music's own loudness and spread; a beat
-// at least 0.18 s after the last one taps the Taptic Engine, harder for a stronger hit.
+// 2.1.6 (owner: «такты вибрации в ритм песни не всегда работают»): the beats are found in the very sound that is playing.
+// 22.12 (owner: «сделай функцию вибрации под музыку, из эталона её по коду возьми»): the reference's way, in our own code.
+// Every 20 ms the newest 1024 samples (about 21 ms: every hit is heard, nothing is read twice for long) go through an FFT:
+//   • «Басы»: the energy between 30 and 180 Hz, the kick and the bass line;
+//   • «Весь ритм»: how much louder the spectrum got since the last read, up to 6 kHz (spectral flux), every hit.
+// A beat is a read above the last second's level (mean plus 0.8 deviations, and at least 15 % above the mean), rising,
+// louder than silence ever is, and at least 110 ms after the last one; its strength (0..1) is how far above that line.
+#define BT_N 1024
+#define BT_LOG2N 10
+#define BT_PAST 48
 static dispatch_queue_t gBQ;
 static dispatch_source_t gBTimer;
-static uint64_t gBRead;
-static uint32_t gBRate;
-static double gLP, gFrameE, gHist[160], gPrevE[4];
-static int gFrameN, gHistN, gHistI;
-static double gLastBeat;
+static int gBMode;
+static FFTSetup gBFFT;
+static float gBWin[BT_N], gBPrev[BT_N / 2];
+static BOOL gBHavePrev;
+static float gBPast[BT_PAST], gBBefore;
+static int gBCount, gBAt;
+static double gBLast;
+static uint64_t gBSeen;
 static void (^gOnBeat)(double power);
 
+static void CLDBeatReset(void) {
+    gBCount = 0; gBAt = 0; gBBefore = 0; gBLast = -1; gBHavePrev = NO; gBSeen = 0;
+}
 static void CLDBeatAnalyse(void) {
     uint64_t w = atomic_load_explicit(&gWritten, memory_order_acquire);
     uint32_t rate = atomic_load_explicit(&gRingRate, memory_order_relaxed);
-    if (!rate) return;
-    if (rate != gBRate || w < gBRead || w - gBRead > rate) { gBRate = rate; gBRead = w; gFrameN = 0; gFrameE = 0; gHistN = 0; return; }
-    double a = exp(-2 * M_PI * 160.0 / rate);
-    int frame = (int)(rate / 100);
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    while (gBRead < w) {
-        float x = gRing[gBRead & (RING - 1)];
-        gBRead++;
-        gLP = (1 - a) * x + a * gLP;
-        gFrameE += 0.75 * gLP * gLP + 0.25 * x * x;
-        if (++gFrameN < frame) continue;
-        double e = 10 * log10(1e-9 + gFrameE / frame);
-        gFrameN = 0; gFrameE = 0;
-        double before = (gPrevE[0] + gPrevE[1] + gPrevE[2] + gPrevE[3]) / 4;
-        double d = e - before;
-        memmove(gPrevE, gPrevE + 1, 3 * sizeof(double));
-        gPrevE[3] = e;
-        // Spread of the rises over the last 1.6 s.
-        gHist[gHistI] = MAX(0, d);
-        gHistI = (gHistI + 1) % 160;
-        if (gHistN < 160) gHistN++;
-        double mean = 0, sq = 0;
-        for (int i = 0; i < gHistN; i++) { mean += gHist[i]; sq += gHist[i] * gHist[i]; }
-        mean /= MAX(1, gHistN);
-        double sd = sqrt(MAX(0, sq / MAX(1, gHistN) - mean * mean));
-        if (gHistN >= 40 && e > -48 && d > 2.2 && d > mean + 1.6 * sd && now - gLastBeat > 0.18) {
-            gLastBeat = now;
-            double power = MIN(1.0, MAX(0.35, (d - mean) / (mean + 4 * sd + 1e-6)));
-            void (^cb)(double) = gOnBeat;
-            if (cb) dispatch_async(dispatch_get_main_queue(), ^{ cb(power); });
-        }
+    if (!rate || w < BT_N || w == gBSeen) return;   // nothing new played since the last read: the player is paused
+    gBSeen = w;
+    if (!gBFFT) {
+        gBFFT = vDSP_create_fftsetup(BT_LOG2N, kFFTRadix2);
+        vDSP_hann_window(gBWin, BT_N, vDSP_HANN_NORM);
     }
+    static float x[BT_N], re[BT_N / 2], im[BT_N / 2];
+    double loud = 0;
+    for (int i = 0; i < BT_N; i++) { float v = gRing[(w - BT_N + i) & (RING - 1)]; loud += v * v; x[i] = v * gBWin[i]; }
+    BOOL silent = sqrt(loud / BT_N) < 0.003;   // about -50 dBFS: what silence and a faded tail never reach
+    DSPSplitComplex z = { re, im };
+    vDSP_ctoz((const DSPComplex *)x, 2, &z, 1, BT_N / 2);
+    vDSP_fft_zrip(gBFFT, &z, 1, BT_LOG2N, FFT_FORWARD);
+    float bin = (float)rate / BT_N, energy = 0;
+    if (gBMode == 0) {
+        for (int k = 1; k < BT_N / 2; k++) {
+            float hz = k * bin;
+            if (hz < 30) continue;
+            if (hz > 180) break;
+            energy += re[k] * re[k] + im[k] * im[k];
+        }
+    } else {
+        int top = MIN(BT_N / 2 - 1, (int)(6000 / bin));
+        for (int k = 1; k <= top; k++) {
+            float m = sqrtf(re[k] * re[k] + im[k] * im[k]);
+            if (gBHavePrev) energy += MAX(0, m - gBPrev[k]);
+            gBPrev[k] = m;
+        }
+        gBHavePrev = YES;
+    }
+    int n = MIN(gBCount, BT_PAST);
+    float mean = 0, spread = 0;
+    for (int i = 0; i < n; i++) mean += gBPast[i];
+    mean = n ? mean / n : 0;
+    for (int i = 0; i < n; i++) spread += (gBPast[i] - mean) * (gBPast[i] - mean);
+    spread = n ? sqrtf(spread / n) : 0;
+    gBPast[gBAt] = energy;
+    gBAt = (gBAt + 1) % BT_PAST;
+    gBCount++;
+    float rising = gBBefore;
+    gBBefore = energy;
+    if (n < 12 || silent || energy <= rising) return;
+    float line = mean + MAX(0.8f * spread, 0.15f * mean);
+    double now = CACurrentMediaTime();
+    if (energy < line || now - gBLast < 0.110) return;
+    gBLast = now;
+    double power = MIN(1.0, 0.4 + 0.6 * (energy - line) / (line + 1e-6f));
+    void (^cb)(double) = gOnBeat;
+    if (cb) dispatch_async(dispatch_get_main_queue(), ^{ cb(power); });
 }
 
-void CLDBeatAudioRun(BOOL on, void (^onBeat)(double power)) {
+void CLDBeatAudioRun(BOOL on, int mode, void (^onBeat)(double power)) {
     CLDAudioInstall();
     if (!gBQ) gBQ = dispatch_queue_create("skytok.beat.audio", DISPATCH_QUEUE_SERIAL);
     dispatch_async(gQ, ^{ gWantBeat = on; atomic_store(&gWanted, gWantSponsor || gWantBeat || atomic_load(&gWantSpeech)); });
     dispatch_async(gBQ, ^{
         gOnBeat = [onBeat copy];
+        if (gBMode != mode) { gBMode = mode; CLDBeatReset(); }
         if (on && !gBTimer) {
-            gBRead = atomic_load(&gWritten);
+            CLDBeatReset();
             gBTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gBQ);
-            dispatch_source_set_timer(gBTimer, dispatch_time(DISPATCH_TIME_NOW, 0), (uint64_t)(0.01 * NSEC_PER_SEC), (uint64_t)(0.002 * NSEC_PER_SEC));
+            dispatch_source_set_timer(gBTimer, dispatch_time(DISPATCH_TIME_NOW, 0), (uint64_t)(0.02 * NSEC_PER_SEC), (uint64_t)(0.002 * NSEC_PER_SEC));
             dispatch_source_set_event_handler(gBTimer, ^{ CLDBeatAnalyse(); });
             dispatch_resume(gBTimer);
         } else if (!on && gBTimer) {

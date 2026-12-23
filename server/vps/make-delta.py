@@ -31,11 +31,14 @@ def app_files(ipa):
         raise SystemExit(f"{ipa}: expected one Payload/*.app, found {sorted(apps)}")
     app = apps.pop()
     root = f"Payload/{app}/"
+    entries = [item for item in z.infolist() if item.filename.startswith(root) and not item.is_dir()]
+    if sum(item.file_size for item in entries) > 192 * (1 << 20) or any(item.file_size > 96 * (1 << 20) for item in entries):
+        raise SystemExit("app too large for a delta; use the full IPA")
     files = {}
-    for info in z.infolist():
-        if not info.filename.startswith(root) or info.is_dir():
-            continue
+    for info in entries:
         rel = info.filename[len(root):]
+        if "\\" in rel or any(part in {"", ".", ".."} for part in rel.split("/")) or rel in files:
+            raise SystemExit("invalid archive member")
         mode = (info.external_attr >> 16) & 0xFFFF
         if stat.S_ISLNK(mode):
             print(f"symlink in the app ({rel}): no delta", file=sys.stderr)
@@ -54,8 +57,11 @@ def zstd_patch(old, new):
         open(o, "wb").write(old)
         open(n, "wb").write(new)
         wlog = min(31, max(27, math.ceil(math.log2(max(len(old), len(new), 2))) + 1))
-        r = subprocess.run(["zstd", "-q", "-19", f"--long={wlog}", f"--patch-from={o}", n, "-o", p, "-f"],
-                           capture_output=True)
+        try:
+            r = subprocess.run(["zstd", "-q", "-10", f"--long={wlog}", f"--patch-from={o}", n, "-o", p, "-f"],
+                               capture_output=True, timeout=20)
+        except subprocess.TimeoutExpired:
+            return None
         return open(p, "rb").read() if r.returncode == 0 and os.path.exists(p) else None
 
 

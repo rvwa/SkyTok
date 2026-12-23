@@ -10,6 +10,7 @@
 // VERIFY ON DEVICE: that the Download tile routes through -shareWithCompletion:
 // (and not only -startDownloadingWithCompletion:), and that context.target is the
 // AWEAwemeModel for feed / profile videos.
+#import "../UI/Components/CLDGlyph.h"
 #import "Claudetok.h"
 #import "CLDLoc.h"
 #import "CLDLogger.h"
@@ -17,6 +18,9 @@
 #import "CLDDownloader.h"
 #import "CLDDownloadHUD.h"
 #import "CLDSheet.h"
+#import "CLDTheme.h"
+#import "CLDPanel.h"
+#import "CLDRegistry.h"
 #import <objc/runtime.h>
 #import "CLDSafeKV.h"
 #import <objc/message.h>
@@ -39,35 +43,131 @@ static AWEAwemeModel *CLDSharedAweme(id ch) {
     return nil;
 }
 
-// Our «Скачать» sheet for one post: photos (several → pick which) or the video, its sound, or
-// TikTok's own download (`orig`).
+// Our «Скачать» sheet for one post.
+// 2.1.135 (owner 10.12, Saved 320333: «меню скачивания любых фото/видео/историй сделай как у эталона»): the reference's chooser,
+// kept short. A video post lists the sizes it is really published in: the tallest alone, filled with the accent and marked
+// «Лучшее», the others under it, the smallest marked «Худшее». A photo post saves its one photo at once, or all of its photos,
+// or opens the grid to tick some. The sound is always the last row; TikTok's own save stays below it.
+static UIView *CLDDownloadHero(NSString *symbol, NSString *title, NSString *chip, void (^tap)(void)) {
+    CLDTheme *t = CLDTheme.shared;
+    UIColor *accent = t.accentBright;
+    CGFloat r = 0, g = 0, b = 0, al = 1;
+    [accent getRed:&r green:&g blue:&b alpha:&al];
+    UIColor *on = 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6 ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.whiteColor;
+    UIControl *box = [[UIControl alloc] initWithFrame:CGRectMake(0, 0, 320, 64)];
+    box.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    UIView *fill = [[UIView alloc] initWithFrame:CGRectInset(box.bounds, 0, 4)];
+    fill.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    fill.backgroundColor = accent;
+    fill.layer.cornerRadius = 20;
+    fill.layer.cornerCurve = kCACornerCurveContinuous;
+    fill.userInteractionEnabled = NO;
+    [box addSubview:fill];
+    UIImageConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightSemibold];
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage cld_symbol:symbol size:19 weight:UIImageSymbolWeightSemibold]];
+    icon.tintColor = on;
+    icon.contentMode = UIViewContentModeCenter;
+    icon.frame = CGRectMake(14, 16, 24, 24);
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(50, 10, 180, 36)];
+    l.text = title;
+    l.font = [t bodyFontOfSize:17 weight:UIFontWeightSemibold];
+    l.textColor = on;
+    UIImageView *go = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"arrow.down" withConfiguration:cfg]];
+    go.tintColor = on;
+    go.contentMode = UIViewContentModeCenter;
+    go.frame = CGRectMake(fill.bounds.size.width - 42, 16, 24, 24);
+    go.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    for (UIView *v in @[icon, l, go]) { v.userInteractionEnabled = NO; [fill addSubview:v]; }
+    if (chip.length) {
+        UILabel *c = [UILabel new];
+        c.text = chip;
+        c.font = [t bodyFontOfSize:12 weight:UIFontWeightSemibold];
+        c.textColor = accent;
+        c.backgroundColor = on;
+        c.textAlignment = NSTextAlignmentCenter;
+        c.layer.cornerRadius = 10;
+        c.clipsToBounds = YES;
+        CGFloat cw = ceil([c sizeThatFits:CGSizeMake(200, 20)].width) + 16;
+        CGFloat lx = 50 + ceil([l sizeThatFits:CGSizeMake(220, 36)].width) + 8;
+        c.frame = CGRectMake(lx, 18, cw, 20);
+        c.userInteractionEnabled = NO;
+        [fill addSubview:c];
+    }
+    box.accessibilityLabel = chip.length ? [NSString stringWithFormat:@"%@, %@", title, chip] : title;
+    box.isAccessibilityElement = YES;
+    box.accessibilityTraits = UIAccessibilityTraitButton;
+    [box addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+        [UIView animateWithDuration:0.12 animations:^{ fill.transform = CGAffineTransformMakeScale(0.97, 0.97); }
+                         completion:^(__unused BOOL f) { [UIView animateWithDuration:0.12 animations:^{ fill.transform = CGAffineTransformIdentity; }]; }];
+        if (tap) tap();
+    }] forControlEvents:UIControlEventTouchUpInside];
+    return box;
+}
+void CLDSponsorMark(id aweme, UIViewController *host);   // CLDSponsorSkip.x
 static void CLDShowDownloadMenu(AWEAwemeModel *aweme, void (^orig)(void)) {
     NSArray<NSArray<NSString *> *> *photos = [CLDDownloader photoURLsForAweme:aweme];
+    UIViewController *top = [CLDDownloader topViewController];
+    if (!top) return;
     void (^pickPhotos)(void) = ^{
-        UIViewController *top = [CLDDownloader topViewController];
-        if (photos.count <= 1 || !top) { [CLDDownloader.shared downloadPhotos:photos]; return; }
-        // Owner, 0.34: a grid of previews, nothing picked at first (was «Фото 1, Фото 2…», all on).
+        UIViewController *host = [CLDDownloader topViewController];
+        if (!host) return;
         // Each entry lists the clean picture first and TikTok's thumbnail last — the preview.
         NSMutableArray<NSString *> *thumbs = [NSMutableArray array];
         for (NSArray<NSString *> *urls in photos) [thumbs addObject:urls.lastObject ?: @""];
-        [CLDSheet showPhotoPickerFrom:top title:CLDL(@"Какие фото скачать") subtitle:[NSString stringWithFormat:CLDL(@"в посте %lu фото · нажмите на нужные"), (unsigned long)photos.count]
+        [CLDSheet showPhotoPickerFrom:host title:CLDL(@"Какие фото скачать") subtitle:[NSString stringWithFormat:CLDL(@"в посте %lu фото · нажмите на нужные"), (unsigned long)photos.count]
                             thumbURLs:thumbs doneTitle:CLDL(@"Скачать") onDone:^(NSIndexSet *picked) {
             NSMutableArray *chosen = [NSMutableArray array];
-            [picked enumerateIndexesUsingBlock:^(NSUInteger k, BOOL *stop) { if (k < photos.count) [chosen addObject:photos[k]]; }];
+            [picked enumerateIndexesUsingBlock:^(NSUInteger k, __unused BOOL *stop) { if (k < photos.count) [chosen addObject:photos[k]]; }];
             if (chosen.count) [CLDDownloader.shared downloadPhotos:chosen];
         }];
     };
-    UIViewController *top = [CLDDownloader topViewController];
-    if (!top) return;
-    NSMutableArray *actions = [@[ photos.count ? CLDL(@"Фото") : CLDL(@"Видео"), CLDL(@"Аудио") ] mutableCopy];
-    NSMutableArray *symbols = [@[ photos.count ? @"photo.on.rectangle" : @"film", @"music.note" ] mutableCopy];
-    if (orig) { [actions addObject:CLDL(@"Как в TikTok")]; [symbols addObject:@"arrow.down.circle"]; }
-    [CLDSheet showActionsFrom:top title:CLDL(@"Скачать") subtitle:CLDL(@"без водяного знака TikTok")
-                      actions:actions symbols:symbols destructive:-1 onPick:^(NSInteger i) {
-        if (i == 0) { if (photos.count) pickPhotos(); else [CLDDownloader.shared downloadVideoFromAweme:aweme]; }
-        else if (i == 1) [CLDDownloader.shared downloadAudioFromAweme:aweme];
-        else if (i == 2 && orig) orig();
+    CLDPanel *p = [CLDPanel withTitle:photos.count ? CLDL(@"Скачать пост") : CLDL(@"Выбери качество")];
+    __weak CLDPanel *wp = p;
+    void (^then)(void (^)(void)) = ^(void (^act)(void)) {
+        [wp close];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), act);
+    };
+    if (photos.count == 1) {
+        [p view:CLDDownloadHero(@"photo", CLDL(@"Сохранить фото"), nil, ^{ then(^{ [CLDDownloader.shared downloadPhotos:photos]; }); }) height:64];
+    } else if (photos.count > 1) {
+        NSString *all = [NSString stringWithFormat:@"%@ (%lu)", CLDL(@"Все фото"), (unsigned long)photos.count];
+        [p view:CLDDownloadHero(@"photo.on.rectangle", all, nil, ^{ then(^{ [CLDDownloader.shared downloadPhotos:photos]; }); }) height:64];
+        [p item:@"checkmark.circle" title:CLDL(@"Выбрать фото") detail:nil tap:^{ dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), pickPhotos); }];
+    } else {
+        NSArray<NSDictionary *> *qs = [CLDDownloader videoQualitiesForAweme:aweme];
+        if (!qs.count) {
+            [p view:CLDDownloadHero(@"film", CLDL(@"Видео"), CLDL(@"Лучшее"), ^{ then(^{ [CLDDownloader.shared downloadVideoFromAweme:aweme]; }); }) height:64];
+        } else {
+            [qs enumerateObjectsUsingBlock:^(NSDictionary *q, NSUInteger i, __unused BOOL *stop) {
+                NSInteger h = [q[@"h"] integerValue];
+                NSString *title = h > 0 ? [NSString stringWithFormat:@"%ldp", (long)h] : CLDL(@"Лучшее");
+                NSString *chip = qs.count < 2 ? nil : i == 0 ? CLDL(@"Лучшее") : i + 1 == qs.count ? CLDL(@"Худшее") : nil;
+                NSString *url = q[@"u"];
+                void (^go)(void) = ^{ [CLDDownloader.shared downloadVideoFromAweme:aweme preferring:url]; };
+                if (i == 0) [p view:CLDDownloadHero(@"film.fill", title, chip, ^{ then(go); }) height:64];
+                else [p item:h >= 720 ? @"film" : @"film.stack" title:title detail:chip tap:go];
+            }];
+            CLDLog(@"download: %lu sizes offered (%@)", (unsigned long)qs.count, [[qs valueForKey:@"h"] componentsJoinedByString:@"/"]);
+        }
+    }
+    [p item:@"music.note" title:CLDL(@"Аудио") detail:nil tap:^{ [CLDDownloader.shared downloadAudioFromAweme:aweme]; }];
+    if (orig) [p item:@"arrow.down.circle" title:CLDL(@"Как в TikTok") detail:CLDL(@"с водяным знаком") tap:^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), orig);
     }];
+    // 22.12 (owner: the sponsor block «полностью» as the reference): there the owner alone marks the adverts, from the video's
+    // actions, and the server takes marks only from the owner — so only the owner sees this (not on a photo post).
+    if (!photos.count && [CLDRegistry.shared isOwnerCurrent]) {
+        __weak AWEAwemeModel *wa = aweme;
+        [p item:@"forward.fill" title:CLDL(@"Отметить рекламу") detail:CLDL(@"Где автор рекламирует что-то в видео") tap:^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                AWEAwemeModel *a = wa;
+                UIViewController *host = [CLDDownloader topViewController];
+                if (a && host) CLDSponsorMark(a, host);
+            });
+        }];
+    }
+    [p quiet:CLDL(@"Закрыть") tap:nil];
+    [p show];
 }
 
 // Share → «Скачать» (video posts: AWEDownloadShareChannel; photo posts:
@@ -337,8 +437,66 @@ static BOOL CLDIsDownloadItem(id it) {
     return NO;
 }
 
+// 19.12 (owner, kit №22): «Моя рамка» from the share panel — no button of its own (there is none on the photo): a long
+// press on the panel's title («Отправить») and a VoiceOver action on it open the choice of one's own frame (№13). The panel,
+// its post, folder, chosen people and draft stay as they were under the sheet; choosing sends nothing.
+void CLDPickMyFrame(UIViewController *host, void (^done)(void));
+static const void *kTitleFrameKey = &kTitleFrameKey;
+@interface CLDShareTitleTarget : NSObject
+@property (nonatomic, weak) UIViewController *panel;
+@end
+@implementation CLDShareTitleTarget
+- (void)held:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan || !self.panel) return;
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+    CLDPickMyFrame(self.panel, nil);
+}
+@end
+static void CLDShareTitleFrame(UIViewController *vc) {
+    UIView *root = vc.view;
+    if (!root.window || objc_getAssociatedObject(vc, kTitleFrameKey)) return;
+    // the title: the highest one-line label near the middle of the panel's top
+    UILabel *best = nil;
+    CGFloat bestY = CGFLOAT_MAX, midX = CGRectGetMidX(root.bounds);
+    NSMutableArray *q = [NSMutableArray arrayWithObject:root];
+    NSMutableOrderedSet<NSString *> *cells = [NSMutableOrderedSet orderedSet];
+    for (NSUInteger n = 0; q.count && n < 1500; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if ([v isKindOfClass:UILabel.class] && !v.hidden && v.alpha > 0.1) {
+            UILabel *l = (UILabel *)v;
+            CGRect f = [l convertRect:l.bounds toView:root];
+            if (l.text.length >= 3 && l.text.length <= 24 && l.font.pointSize >= 15 && fabs(CGRectGetMidX(f) - midX) < 40 && f.origin.y < bestY && f.size.height < 40) {
+                best = l; bestY = f.origin.y;
+            }
+        }
+        if ([v isKindOfClass:UICollectionViewCell.class] && cells.count < 16) [cells addObject:NSStringFromClass(v.class)];
+        [q addObjectsFromArray:v.subviews];
+    }
+    // once per launch: which cells the panel's lists are made of (for the folder chips of №22, which need the people's cells)
+    static BOOL logged;
+    if (!logged && cells.count) { logged = YES; CLDLog(@"share panel cells: %@", [cells.array componentsJoinedByString:@", "]); }
+    if (!best) return;
+    CLDShareTitleTarget *t = [CLDShareTitleTarget new];
+    t.panel = vc;
+    objc_setAssociatedObject(vc, kTitleFrameKey, t, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UILongPressGestureRecognizer *g = [[UILongPressGestureRecognizer alloc] initWithTarget:t action:@selector(held:)];
+    g.minimumPressDuration = 0.45;
+    [best addGestureRecognizer:g];
+    best.userInteractionEnabled = YES;
+    __weak UIViewController *wvc = vc;
+    UIAccessibilityCustomAction *a = [[UIAccessibilityCustomAction alloc] initWithName:CLDL(@"Моя рамка") actionHandler:^BOOL(__unused UIAccessibilityCustomAction *x) {
+        if (!wvc) return NO;
+        CLDPickMyFrame(wvc, nil);
+        return YES;
+    }];
+    best.accessibilityCustomActions = [(best.accessibilityCustomActions ?: @[]) arrayByAddingObject:a];
+    CLDLog(@"share panel: «Моя рамка» on the title «%@»", best.text);
+}
+
 %hook TTKNSharePanelViewController
-- (void)applyActionRowItems:(NSArray *)items {
+// 2.1.138 (outside report on 2.3.1, Saved 321538 №5): TikTok returns a BOOL here and its caller reads it; the hook kept
+// it void and the caller got whatever was left in the register. The original's answer is handed back now.
+- (BOOL)applyActionRowItems:(NSArray *)items {
     if (CLD_DOWNLOADS_ON && [items isKindOfClass:NSArray.class] && items.count > 1) {
         @try {
             NSUInteger at = [items indexOfObjectPassingTest:^BOOL(id it, __unused NSUInteger i, __unused BOOL *stop) { return CLDIsDownloadItem(it); }];
@@ -352,11 +510,12 @@ static BOOL CLDIsDownloadItem(id it) {
             }
         } @catch (__unused NSException *e) {}
     }
-    %orig(items);
+    return %orig(items);
 }
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     @try { CLDAddStoryTile((UIViewController *)self); } @catch (__unused NSException *e) {}
+    @try { CLDShareTitleFrame((UIViewController *)self); } @catch (__unused NSException *e) {}
 }
 - (void)viewDidLayoutSubviews {
     %orig;
@@ -678,7 +837,7 @@ static NSString *CLDPanelName(UIView *panel) {
     id owner = [panel.nextResponder isKindOfClass:UIViewController.class] ? panel.nextResponder : panel;
     return NSStringFromClass([owner class]);
 }
-static void CLDSaveSticker(UIView *panel) {
+void CLDSaveSticker(UIView *panel) {
     NSURL *player = nil, *file = nil;
     NSArray<UIImage *> *frames = nil;
     NSArray<NSNumber *> *delays = nil;
@@ -741,8 +900,133 @@ static void CLDSaveStickerImage(UIView *panel) {
     }];
 }
 
+// 18.12 (owner, Saved 326523: «кнопка скачать стикер должна быть как системная, тот же цвет, такая же форма и размер, и она в
+// ряду системных, типо она их сдвигает чуть-чуть»): the panel's own row («Поделиться», «Сохранить») is found by its shape — two
+// or more buttons side by side in the panel's lower part, one height. «Скачать» joins it at its end in the left button's colour,
+// font and capsule: added to the row's stack view when it is one, otherwise the row is cut into equal parts again after every
+// layout. With no such row the pill at the top stays as before.
+static UIColor *CLDFillOf(UIView *v) {
+    for (UIView *x = v; x; x = x.subviews.firstObject) {
+        if (x.backgroundColor && CGColorGetAlpha(x.backgroundColor.CGColor) > 0.05) return x.backgroundColor;
+        if (x.layer.backgroundColor && CGColorGetAlpha(x.layer.backgroundColor) > 0.05) return [UIColor colorWithCGColor:x.layer.backgroundColor];
+        if (x != v && !CGSizeEqualToSize(x.bounds.size, v.bounds.size)) break;
+    }
+    return nil;
+}
+static UILabel *CLDFirstLabel(UIView *v, int depth) {
+    if ([v isKindOfClass:UILabel.class] && [(UILabel *)v text].length) return (UILabel *)v;
+    if (depth <= 0) return nil;
+    for (UIView *s in v.subviews) { UILabel *l = CLDFirstLabel(s, depth - 1); if (l) return l; }
+    return nil;
+}
+static const void *kStickerRowKey = &kStickerRowKey;
+static NSArray<UIView *> *CLDStickerRow(UIView *panel) {
+    CGFloat H = panel.bounds.size.height;
+    NSMutableArray<UIView *> *found = [NSMutableArray array], *q = [NSMutableArray arrayWithObject:panel];
+    for (int n = 0; q.count && n < 400; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if (v.hidden || v.alpha < 0.05 || v == objc_getAssociatedObject(panel, kStickerBtnKey)) continue;
+        CGRect f = [v convertRect:v.bounds toView:panel];
+        BOOL shape = v != panel && f.size.height >= 34 && f.size.height <= 64 && f.size.width >= 70 && CGRectGetMidY(f) > H * 0.45;
+        if (shape && ([v isKindOfClass:UIControl.class] || v.gestureRecognizers.count) && CLDFirstLabel(v, 3)) { [found addObject:v]; continue; }
+        [q addObjectsFromArray:v.subviews];
+    }
+    for (UIView *a in found) {
+        CGRect fa = [a convertRect:a.bounds toView:panel];
+        NSMutableArray<UIView *> *row = [NSMutableArray arrayWithObject:a];
+        for (UIView *b in found) {
+            if (b == a || b.superview != a.superview) continue;
+            CGRect fb = [b convertRect:b.bounds toView:panel];
+            if (fabs(CGRectGetMidY(fa) - CGRectGetMidY(fb)) < 3 && fabs(fa.size.height - fb.size.height) < 3) [row addObject:b];
+        }
+        if (row.count >= 2) return [row sortedArrayUsingComparator:^NSComparisonResult(UIView *x, UIView *y) { return [@(x.frame.origin.x) compare:@(y.frame.origin.x)]; }];
+    }
+    return nil;
+}
+// The row cut into equal parts with «Скачать» last (a row that is not a stack view; again after each of TikTok's layouts).
+static const void *kStickerGapKey = &kStickerGapKey;
+static void CLDLayStickerRowNow(UIView *panel) {
+    UIButton *b = objc_getAssociatedObject(panel, kStickerBtnKey);
+    NSArray<UIView *> *row = objc_getAssociatedObject(panel, kStickerRowKey);
+    if (!b || row.count < 2 || b.superview != row.firstObject.superview) return;
+    CGFloat x0 = CGRectGetMinX(row.firstObject.frame), x1 = MAX(CGRectGetMaxX(row.lastObject.frame), CGRectGetMaxX(b.frame));
+    NSNumber *g = objc_getAssociatedObject(panel, kStickerGapKey);
+    if (!g) { g = @(MAX(8, CGRectGetMinX(row[1].frame) - CGRectGetMaxX(row[0].frame))); objc_setAssociatedObject(panel, kStickerGapKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    CGFloat gap = g.doubleValue;
+    NSUInteger n = row.count + 1;
+    CGFloat w = floor((x1 - x0 - gap * (n - 1)) / n), y = row.firstObject.frame.origin.y, h = row.firstObject.frame.size.height;
+    if (w < 60) return;
+    for (NSUInteger i = 0; i < row.count; i++) {
+        CGRect f = CGRectMake(x0 + i * (w + gap), y, w, h);
+        if (!CGRectEqualToRect(row[i].frame, f)) row[i].frame = f;
+    }
+    CGRect f = CGRectMake(x0 + row.count * (w + gap), y, x1 - (x0 + row.count * (w + gap)), h);
+    if (!CGRectEqualToRect(b.frame, f)) b.frame = f;
+}
+// The row's own view may lay its buttons out after the panel: once now and once when this layout pass is over.
+static void CLDLayStickerRow(UIView *panel) {
+    if (!objc_getAssociatedObject(panel, kStickerRowKey)) return;
+    CLDLayStickerRowNow(panel);
+    __weak UIView *wp = panel;
+    dispatch_async(dispatch_get_main_queue(), ^{ UIView *p = wp; if (p) CLDLayStickerRowNow(p); });
+}
+static BOOL CLDJoinStickerRow(UIView *panel) {
+    NSArray<UIView *> *row = CLDStickerRow(panel);
+    if (!row) return NO;
+    UIView *src = row.firstObject;
+    // 23.12 (support chat 3924): buttons that constraints hold cannot be moved by frames — the next layout puts them back under
+    // ours. Such a row takes the round button (CLDStickerPanelDownload.x) or none.
+    if (![src.superview isKindOfClass:UIStackView.class])
+        for (UIView *v in row) if (!v.translatesAutoresizingMaskIntoConstraints) return NO;
+    UILabel *sl = CLDFirstLabel(src, 3);
+    CGFloat h = src.bounds.size.height;
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    [b setTitle:CLDL(@"Скачать") forState:UIControlStateNormal];
+    b.titleLabel.font = sl.font ?: [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = 0.75;
+    [b setTitleColor:sl.textColor ?: UIColor.whiteColor forState:UIControlStateNormal];
+    b.backgroundColor = CLDFillOf(src) ?: [UIColor colorWithWhite:0.22 alpha:1];
+    b.layer.cornerRadius = src.layer.cornerRadius > 1 ? src.layer.cornerRadius : h / 2;
+    b.layer.cornerCurve = kCACornerCurveContinuous;
+    b.clipsToBounds = YES;
+    b.contentEdgeInsets = UIEdgeInsetsMake(0, 8, 0, 8);
+    __weak UIView *wp = panel;
+    [b addAction:[UIAction actionWithHandler:^(__unused UIAction *a) { UIView *p = wp; if (p) CLDSaveSticker(p); }] forControlEvents:UIControlEventTouchUpInside];
+    [b addAction:[UIAction actionWithHandler:^(UIAction *a) { [UIView animateWithDuration:0.12 animations:^{ ((UIView *)a.sender).alpha = 0.6; }]; }] forControlEvents:UIControlEventTouchDown];
+    [b addAction:[UIAction actionWithHandler:^(UIAction *a) { [UIView animateWithDuration:0.2 animations:^{ ((UIView *)a.sender).alpha = 1; }]; }]
+        forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    objc_setAssociatedObject(panel, kStickerBtnKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIView *holder = src.superview;
+    if ([holder isKindOfClass:UIStackView.class] && ((UIStackView *)holder).axis == UILayoutConstraintAxisHorizontal) {
+        UIStackView *st = (UIStackView *)holder;
+        if (st.distribution != UIStackViewDistributionFillEqually) st.distribution = UIStackViewDistributionFillEqually;
+        [st addArrangedSubview:b];
+        CLDLog(@"sticker panel: «Скачать» joined TikTok's row (stack of %lu) in %@", (unsigned long)row.count, CLDPanelName(panel));
+        return YES;
+    }
+    [holder addSubview:b];
+    objc_setAssociatedObject(panel, kStickerRowKey, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CLDLayStickerRow(panel);
+    CLDLog(@"sticker panel: «Скачать» joined TikTok's row (%lu buttons, %@) in %@", (unsigned long)row.count, NSStringFromClass(holder.class), CLDPanelName(panel));
+    return YES;
+}
+
+// 23.12 (owner, Saved 336681: «эту кнопку то убери, оставь три эти только»): the round button of CLDStickerPanelDownload.x is the
+// one button of the sheet. It is asked for first, on every kind of sheet; this one comes only where no row took it, and goes
+// if the round one joins later.
+BOOL CLDStickerRoundButton(UIView *panel);   // CLDStickerPanelDownload.x
+void CLDStickerWordButtonGone(UIView *panel) {
+    UIView *b = objc_getAssociatedObject(panel, kStickerBtnKey);
+    if (!b) return;
+    [b removeFromSuperview];
+    objc_setAssociatedObject(panel, kStickerBtnKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, kStickerRowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 static void CLDAddStickerButton(UIView *panel) {
     if (!CLD_DOWNLOADS_ON || !panel.window || objc_getAssociatedObject(panel, kStickerBtnKey)) return;
+    if (CLDStickerRoundButton(panel)) return;
+    @try { if (CLDJoinStickerRow(panel)) return; } @catch (NSException *e) { CLDLog(@"sticker panel: row join failed %@", e.reason); }
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration *c = [UIButtonConfiguration filledButtonConfiguration];
     c.title = CLDL(@"Скачать");
@@ -771,12 +1055,20 @@ static void CLDAddStickerButton(UIView *panel) {
     %orig;
     @try { CLDAddStickerButton(((UIViewController *)self).view); } @catch (__unused NSException *e) {}
 }
+- (void)viewDidLayoutSubviews {
+    %orig;
+    @try { CLDLayStickerRow(((UIViewController *)self).view); } @catch (__unused NSException *e) {}
+}
 %end
 
 %hook AWEIMStickerPreviewPanelViewController
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     @try { CLDAddStickerButton(((UIViewController *)self).view); } @catch (__unused NSException *e) {}
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    @try { CLDLayStickerRow(((UIViewController *)self).view); } @catch (__unused NSException *e) {}
 }
 %end
 
@@ -786,12 +1078,41 @@ static void CLDAddStickerButton(UIView *panel) {
     %orig;
     @try { CLDAddStickerButton(((UIViewController *)self).view); } @catch (__unused NSException *e) {}
 }
+- (void)viewDidLayoutSubviews {
+    %orig;
+    @try { CLDLayStickerRow(((UIViewController *)self).view); } @catch (__unused NSException *e) {}
+}
 %end
 
 %hook _TtC17TikTokCommentImpl30CommentStickerPreviewPanelView
 - (void)didMoveToWindow {
     %orig;
-    @try { CLDAddStickerButton((UIView *)self); } @catch (__unused NSException *e) {}
+    // 18.12: a moment later, once the panel has laid out its buttons (the row is found by their places)
+    __weak UIView *ws = (UIView *)self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        @try { if (ws) CLDAddStickerButton(ws); } @catch (__unused NSException *e) {}
+    });
+}
+- (void)layoutSubviews {
+    %orig;
+    @try { CLDLayStickerRow((UIView *)self); } @catch (__unused NSException *e) {}
+}
+%end
+
+// 18.12 (owner, Saved 327581: «при сохранении своего фото, когда сфоткался в TikTok по этой кнопке, оно без водянки сохраняется»):
+// the editor's «Сохранять публикации с водяными знаками» (ACCVideoSaveLocalPopViewController) runs TTKImageAlbumWaterMarkTask
+// on the photos; when it saves to the phone rather than publishing, TikTok's own mark (the logo and @name) is left off.
+// The AI-content label, if the photo carries one, stays as TikTok puts it.
+%hook TTKImageAlbumWaterMarkTask
+- (id)watermarkImageForImage:(id)image containsCommonWaterMark:(BOOL)mark containsAIGCWatermark:(BOOL)aigc isManualLabelAIGC:(BOOL)manual containsVisualPoet:(BOOL)poet containsAIPortrait:(BOOL)portrait {
+    BOOL publishing = YES;
+    @try { publishing = [(id)self respondsToSelector:@selector(isPublishFlow)] ? ((BOOL (*)(id, SEL))objc_msgSend)(self, @selector(isPublishFlow)) : YES; } @catch (__unused NSException *e) {}
+    if (mark && !publishing) {
+        static int told;
+        if (told++ < 3) CLDLog(@"save photo: TikTok's watermark left off (saved to the phone, not published)");
+        mark = NO;
+    }
+    return %orig(image, mark, aigc, manual, poet, portrait);
 }
 %end
 

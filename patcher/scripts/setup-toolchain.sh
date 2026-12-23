@@ -2,7 +2,7 @@
 # SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 # One-time setup on Linux: installs the Theos Swift toolchain (kabiroberai/swift-toolchain-linux,
 # the toolchain Theos itself recommends for Linux) and builds a static OpenSSL libcrypto for
-# arm64 iOS, which zsign needs. Run: bash $HOME/Claudetok/patcher/scripts/setup-toolchain.sh
+# arm64 iOS, which zsign needs. Run: bash $HOME/SkyTok/patcher/scripts/setup-toolchain.sh
 set -u
 export THEOS="${THEOS:-$HOME/theos}"
 DEPS="$HOME/patcher-deps"

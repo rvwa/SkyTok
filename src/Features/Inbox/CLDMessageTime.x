@@ -18,6 +18,89 @@ static const void *kTimeKey = &kTimeKey;
 
 static BOOL CLDTimeOn(void) { return [CLDSettings.shared boolForKey:@"chat.exactTime"]; }
 
+// 2.1.91 (owner: «текст когда сообщение было отправлено подстраивай под тему TikTok… чтобы на каждой теме смотрелось
+// идеально»): the time was dark or light by the app's appearance only, so on a chat wallpaper of the other kind (a dark
+// photo in the light theme) it was lost. When a chat opens, its background (the messages hidden for that moment) is drawn
+// into a 6×12 picture once; light ground — dark time, dark ground — white time. No ground of its own: the appearance decides.
+static UIColor *gChatInk;
+static UIColor *CLDInkFor(UIView *v) {
+    if (gChatInk) return gChatInk;
+    BOOL dark = v.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    return dark ? UIColor.whiteColor : [UIColor colorWithRed:0x16 / 255.0 green:0x18 / 255.0 blue:0x23 / 255.0 alpha:1];
+}
+static UIScrollView *CLDBiggestList(UIView *root) {
+    UIScrollView *best = nil;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
+    for (int n = 0; q.count && n < 300; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if ([v isKindOfClass:UICollectionView.class] || [v isKindOfClass:UITableView.class]) {
+            if (!best || v.bounds.size.height > best.bounds.size.height) best = (UIScrollView *)v;
+            continue;
+        }
+        [q addObjectsFromArray:v.subviews];
+    }
+    return best;
+}
+static void CLDChatInkSample(UIViewController *vc) {
+    UIView *root = vc.view;
+    CGSize S = root.bounds.size;
+    if (!root.window || S.width < 50 || S.height < 50) return;
+    UIScrollView *list = CLDBiggestList(root);
+    const int W = 6, H = 12;
+    uint8_t px[W * H * 4];
+    memset(px, 0, sizeof px);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(px, W, H, 8, W * 4, cs, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return;
+    CGContextScaleCTM(ctx, W / S.width, H / S.height);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    BOOL was = list.layer.hidden;
+    list.layer.hidden = YES;
+    @try { [root.layer renderInContext:ctx]; } @catch (__unused NSException *e) {}
+    list.layer.hidden = was;
+    [CATransaction commit];
+    CGContextRelease(ctx);
+    double lum = 0, cover = 0;
+    for (int i = 0; i < W * H; i++) {
+        double a = px[i * 4 + 3] / 255.0;
+        if (a < 0.02) continue;
+        double r = px[i * 4] / 255.0 / a, g = px[i * 4 + 1] / 255.0 / a, b = px[i * 4 + 2] / 255.0 / a;   // premultiplied
+        lum += (0.2126 * r + 0.7152 * g + 0.0722 * b) * a;
+        cover += a;
+    }
+    UIColor *ink = nil;
+    if (cover > W * H * 0.5) ink = lum / cover < 0.5 ? UIColor.whiteColor : [UIColor colorWithRed:0x16 / 255.0 green:0x18 / 255.0 blue:0x23 / 255.0 alpha:1];
+    gChatInk = ink;
+    static int logged;
+    if (logged++ < 3) CLDLog(@"message time: chat ground %.2f (cover %.0f%%) → %@", cover > 0 ? lum / cover : -1, cover * 100 / (W * H),
+                             ink ? (ink == UIColor.whiteColor ? @"white" : @"dark") : @"appearance");
+    for (UIView *cell in list.subviews) {
+        NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell];
+        for (int n = 0; q.count && n < 40; n++) {
+            UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+            UILabel *l = objc_getAssociatedObject(v, kTimeKey);
+            if (l) { l.textColor = CLDInkFor(v); continue; }
+            if ([NSStringFromClass(v.class) isEqualToString:@"AWEIMMessageAddedReadStatusView"]) { [v setNeedsLayout]; continue; }
+            [q addObjectsFromArray:v.subviews];
+        }
+    }
+}
+static UIViewController *CLDChatRoot(UIViewController *vc) {
+    UIViewController *top = vc;
+    while (top.parentViewController && ![top.parentViewController isKindOfClass:UINavigationController.class]
+           && ![top.parentViewController isKindOfClass:UITabBarController.class]) top = top.parentViewController;
+    return top;
+}
+static void CLDChatInkSoon(UIViewController *vc, double delay) {
+    __weak UIViewController *w = vc;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIViewController *v = w;
+        if (v.view.window) @try { CLDChatInkSample(CLDChatRoot(v)); } @catch (__unused NSException *e) {}
+    });
+}
+
 // The message's time in seconds since 1970 (TikTok keeps it in seconds or in milliseconds), 0 when it has none.
 static NSTimeInterval CLDMessageTime(id msg) {
     if (!msg) return 0;
@@ -161,9 +244,9 @@ static BOOL CLDSentByMe(id msg, UIView *cell, CGRect bubble) {
         l.hidden = NO;
         NSString *text = CLDTimeText(t);
         if (![l.text isEqualToString:text]) l.text = text;
-        BOOL dark = me.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-        l.textColor = dark ? UIColor.whiteColor : [UIColor colorWithRed:0x16 / 255.0 green:0x18 / 255.0 blue:0x23 / 255.0 alpha:1];
-        l.alpha = 0.65;
+        UIColor *ink = CLDInkFor(me);
+        if (![l.textColor isEqual:ink]) l.textColor = ink;
+        if (fabs(l.alpha - 0.65) > 0.01) l.alpha = 0.65;
         CGFloat W = me.bounds.size.width, H = me.bounds.size.height;
         UIView *bv = CLDMainBubble(me);
         CGRect bubble = bv ? [bv convertRect:bv.bounds toView:me] : CLDBubbleIn(me, l);
@@ -259,6 +342,27 @@ static BOOL CLDSentByMe(id msg, UIView *cell, CGRect bubble) {
 %end
 
 BOOL CLDModDisabled(void);
+// 2.1.95 (owner: «просмотрено в чатах не подстраивается под тему, как время»): TikTok's «Просмотрено» / «Отправлено» under the
+// last message takes the same ink as the time (the chat's ground, else the appearance)
+%hook AWEIMMessageAddedReadStatusView
+- (void)layoutSubviews {
+    %orig;
+    @try {
+        UILabel *l = [(id)self valueForKey:@"statusLabel"];
+        if ([l isKindOfClass:UILabel.class] && l.text.length) {
+            UIColor *c = [CLDInkFor((UIView *)self) colorWithAlphaComponent:0.65];
+            if (![l.textColor isEqual:c]) l.textColor = c;
+        }
+    } @catch (__unused NSException *e) {}
+}
+%end
+
+%hook AWEIMMessageListViewController
+- (void)viewDidAppear:(BOOL)a { %orig; CLDChatInkSoon((UIViewController *)self, 0.05); CLDChatInkSoon((UIViewController *)self, 0.8); }
+- (void)viewWillDisappear:(BOOL)a { %orig; gChatInk = nil; }
+- (void)traitCollectionDidChange:(UITraitCollection *)t { %orig; CLDChatInkSoon((UIViewController *)self, 0.3); }
+%end
+
 %ctor {
     if (CLDModDisabled()) return;
     Class c = objc_getClass("AWEIMMessageBaseCellView");

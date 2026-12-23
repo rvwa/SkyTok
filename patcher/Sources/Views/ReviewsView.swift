@@ -10,8 +10,36 @@ struct ReviewsSection: View {
     @State private var deleting: Review?
     @State private var showAll = false
     @State private var replying: Review?
+    @State private var top = true
+    /// The order is taken when the list loads or the filter changes, not on every vote: a liked row stays where it is.
+    @State private var order: [String: Int] = [:]
 
     private var page: ReviewsPage? { account.reviews[product.id] }
+    /// 1.4.22 (server 19.12): the product's author pins, answers and marks reviews on their own product page too.
+    private var isAuthor: Bool { account.user != nil && account.user?.uid == product.author.uid }
+
+    private func arranged(_ items: [Review]) -> [Review] {
+        guard !order.isEmpty else { return sorted(items) }
+        return items.enumerated().sorted { a, b in
+            (order[a.element.uid] ?? Int.max, a.offset) < (order[b.element.uid] ?? Int.max, b.offset)
+        }.map(\.element)
+    }
+
+    private func takeOrder() {
+        order = Dictionary(uniqueKeysWithValues: sorted(page?.items ?? []).enumerated().map { ($1.uid, $0) })
+    }
+
+    /// «Лучшие» by votes, «Новые» by date; a pinned review stays first in both.
+    private func sorted(_ items: [Review]) -> [Review] {
+        items.sorted { a, b in
+            if (a.pinned ?? false) != (b.pinned ?? false) { return a.pinned ?? false }
+            if top {
+                let sa = (a.likes ?? 0) - (a.dislikes ?? 0), sb = (b.likes ?? 0) - (b.dislikes ?? 0)
+                if sa != sb { return sa > sb }
+            }
+            return (a.edited ?? a.at) > (b.edited ?? b.at)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -19,13 +47,23 @@ struct ReviewsSection: View {
                 .padding(.horizontal, 4)
             summaryCard
             mineCard
-            let items = (page?.items ?? []).filter { $0.uid != account.user?.uid }
+            let items = arranged((page?.items ?? []).filter { $0.uid != account.user?.uid })
+            if items.count > 1 {
+                HStack(spacing: 8) {
+                    FilterChip(title: T("Лучшие"), on: top) { top = true }
+                    FilterChip(title: T("Новые"), on: !top) { top = false }
+                }
+                .animation(Motion.spatialFast, value: top)
+            }
             ForEach(showAll ? items : Array(items.prefix(10))) { r in row(r) }
             if items.count > 10 && !showAll {
                 Button(T("Показать все (%@)", String(items.count))) { withAnimation(.spring()) { showAll = true } }
                     .buttonStyle(SecondaryButtonStyle())
             }
         }
+        .onAppear(perform: takeOrder)
+        .onChange(of: top) { _ in withAnimation(Motion.spatial) { takeOrder() } }
+        .onChange(of: (page?.items ?? []).map { "\($0.uid)|\($0.pinned ?? false)" }) { _ in takeOrder() }
         .sheet(isPresented: $writing) {
             ReviewEditor(product: product, existing: account.myReview(product.id)).environmentObject(account)
         }
@@ -119,7 +157,7 @@ struct ReviewsSection: View {
                     Button { writing = true } label: { Image(systemName: "pencil").frame(width: 44, height: 44) }
                         .foregroundColor(Palette.sky).accessibilityLabel(T("Изменить"))
                 }
-                if account.isOwner {
+                if account.isOwner || isAuthor {
                     ownerMenu(r)
                 } else if own {
                     Button { deleting = r } label: { Image(systemName: "trash").frame(width: 44, height: 44) }
@@ -153,37 +191,22 @@ struct ReviewsSection: View {
                 vote(r, "like", icon: "hand.thumbsup", count: r.likes ?? 0, own: own)
                 vote(r, "dislike", icon: "hand.thumbsdown", count: r.dislikes ?? 0, own: own)
                 if r.liked == true {
-                    Label(T("Небесному понравилось"), systemImage: "heart.fill")
+                    Label(product.community == true ? T("Автору понравилось") : T("Небесному понравилось"), systemImage: "heart.fill")
                         .font(Font2.rounded(12, .semibold)).foregroundColor(Palette.danger)
                         .padding(.leading, 4)
                 }
                 Spacer(minLength: 0)
             }
         }
-        .card(padding: 14, fill: r.pinned == true ? Palette.accent.opacity(0.16) : Palette.surface)
+        .card(padding: 14, fill: r.pinned == true ? Palette.container : Palette.surface)
     }
 
     /// 1.4.1: like / dislike; the selected one is filled. Your own review shows the counts only.
     private func vote(_ r: Review, _ v: String, icon: String, count: Int, own: Bool) -> some View {
-        let on = r.mine == v
-        return Button {
+        VoteButton(on: r.mine == v, icon: icon, count: count, like: v == "like") {
             Task { await account.react(product.id, r, v) }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: on ? icon + ".fill" : icon).font(.system(size: 14, weight: .semibold))
-                if count > 0 { Text("\(count)").font(Font2.rounded(13, .semibold)) }
-            }
-            .foregroundColor(on ? Palette.onSky : Palette.text)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 36)
-            .background(RoundedRectangle(cornerRadius: on ? 18 : 12, style: .continuous).fill(on ? Palette.sky : Palette.surface2))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .frame(minHeight: 44)
         .disabled(own || account.user == nil)
-        .accessibilityLabel(v == "like" ? T("Нравится, %@", String(count)) : T("Не нравится, %@", String(count)))
-        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private func ownerMenu(_ r: Review) -> some View {
@@ -192,15 +215,99 @@ struct ReviewsSection: View {
                 Label(r.pinned == true ? T("Открепить") : T("Закрепить"), systemImage: r.pinned == true ? "pin.slash" : "pin")
             }
             Button { replying = r } label: { Label(r.reply == nil ? T("Ответить") : T("Изменить ответ"), systemImage: "arrowshape.turn.up.left") }
-            Button { Task { await account.ownerAction(product.id, r, ["liked": !(r.liked ?? false)]) } } label: {
-                Label(r.liked == true ? T("Убрать «понравилось»") : T("Небесному понравилось"), systemImage: r.liked == true ? "heart.slash" : "heart")
+            if account.isOwner || r.uid == account.user?.uid {
+                Button(role: .destructive) { deleting = r } label: { Label(T("Удалить"), systemImage: "trash") }
             }
-            Button(role: .destructive) { deleting = r } label: { Label(T("Удалить"), systemImage: "trash") }
         } label: {
             Image(systemName: "ellipsis.circle").font(.system(size: 20, weight: .semibold)).foregroundColor(Palette.sky)
                 .frame(width: 44, height: 44)
         }
-        .accessibilityLabel(T("Действия владельца"))
+        .accessibilityLabel(account.isOwner ? T("Действия владельца") : T("Действия автора"))
+    }
+}
+
+/// 1.4.22 (owner 18.12: «анимация лайка комментария»): a ripple from the finger, the icon grows a little and settles
+/// back, the fill comes in smoothly, the counter rolls with it. The row keeps its height (the button's is fixed).
+struct VoteButton: View {
+    let on: Bool
+    let icon: String
+    let count: Int
+    let like: Bool
+    let action: () -> Void
+    @State private var bump = false
+
+    var body: some View {
+        Button {
+            action()
+            guard !UIAccessibility.isReduceMotionEnabled else { return }
+            withAnimation(.spring(response: 0.2, dampingFraction: 0.5)) { bump = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.6)) { bump = false }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: on ? icon + ".fill" : icon).font(.system(size: 14, weight: .semibold))
+                    .scaleEffect(bump ? 1.3 : 1)
+                    .rotationEffect(.degrees(bump ? (like ? -12 : 12) : 0))
+                if count > 0 { Counter(value: count).transition(.opacity.combined(with: .scale(scale: 0.6))) }
+            }
+            .foregroundColor(on ? Palette.onSky : Palette.text)
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background(RoundedRectangle(cornerRadius: on ? 18 : 12, style: .continuous).fill(on ? Palette.sky : Palette.surface2))
+            .ripple(RoundedRectangle(cornerRadius: on ? 18 : 12, style: .continuous), color: on ? Palette.onSky : Palette.text)
+            .clipShape(RoundedRectangle(cornerRadius: on ? 18 : 12, style: .continuous))   // the rolling number stays inside
+            .animation(Motion.effects, value: on)
+            .animation(Motion.spatialFast, value: count)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(height: 44)
+        .accessibilityLabel(like ? T("Нравится, %@", String(count)) : T("Не нравится, %@", String(count)))
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// A number that slides to its new value: up when it grows, down when it falls.
+struct Counter: View {
+    let value: Int
+    @State private var last: Int?
+
+    var body: some View {
+        let up = value >= (last ?? value)
+        Text("\(value)").font(Font2.rounded(13, .semibold)).monospacedDigit()
+            .id(value)
+            .transition(.asymmetric(insertion: .move(edge: up ? .bottom : .top).combined(with: .opacity),
+                                    removal: .move(edge: up ? .top : .bottom).combined(with: .opacity)))
+            .onChange(of: value) { [value] _ in last = value }
+    }
+}
+
+/// M3 filter chip: outlined, tonal with a check mark when on.
+struct FilterChip: View {
+    let title: String
+    let on: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            guard !on else { return }
+            Haptics.selection()
+            action()
+        } label: {
+            HStack(spacing: 6) {
+                if on { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).transition(.scale.combined(with: .opacity)) }
+                Text(title).font(Font2.rounded(14, .semibold))
+            }
+            .foregroundColor(on ? Palette.onSky : Palette.text)
+            .padding(.horizontal, 14).frame(height: 34)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(on ? Palette.sky : Color.clear))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(on ? Color.clear : Palette.muted.opacity(0.55), lineWidth: 1))
+            .ripple(cornerRadius: 9, color: on ? Palette.onSky : Palette.text)
+        }
+        .buttonStyle(.plain)
+        .frame(minHeight: 44)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -331,6 +438,39 @@ struct ReviewEditor: View {
     }
 }
 
+/// 1.4.3: the sign-in code, for when SkyTok asks for it (the confirmation came from another network).
+struct LoginPinNote: View {
+    @EnvironmentObject var account: AccountStore
+
+    var body: some View {
+        if account.loggingIn, let pin = account.loginPin, pin.count == 6 {
+            if account.manualLogin {
+                // 1.4.7: SkyTok did not open from here: the code is typed in SkyTok by hand
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(T("SkyTok не открылся отсюда. Открой его сам, выбери «Войти по коду» и введи:"))
+                        .font(Font2.rounded(14)).foregroundColor(Palette.muted).fixedSize(horizontal: false, vertical: true)
+                    Text(pin.prefix(3) + " " + pin.suffix(3)).font(Font2.rounded(30, .bold)).monospacedDigit().foregroundColor(Palette.text)
+                        .textSelection(.enabled)
+                        .accessibilityLabel(T("Код: %@", pin.map(String.init).joined(separator: " ")))
+                    Text(T("Код действует 10 минут. Вход завершится здесь сам."))
+                        .font(Font2.rounded(13)).foregroundColor(Palette.muted)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(T("Если SkyTok спросит код:")).font(Font2.rounded(13)).foregroundColor(Palette.muted)
+                        Text(pin.prefix(3) + " " + pin.suffix(3)).font(Font2.rounded(15, .semibold)).monospacedDigit().foregroundColor(Palette.text)
+                            .textSelection(.enabled)
+                    }
+                    Button(T("SkyTok не открылся?")) { account.manualLogin = true }
+                        .font(Font2.rounded(13, .semibold)).foregroundColor(Palette.sky)
+                        .frame(minHeight: 44)
+                }
+            }
+        }
+    }
+}
+
 /// «Войти через TikTok»: opens SkyTok, which asks whether to sign in to the patcher with its account.
 struct LoginButton: View {
     @EnvironmentObject var account: AccountStore
@@ -344,6 +484,7 @@ struct LoginButton: View {
                     Spacer()
                     Button(T("Отмена")) { account.cancelLogin() }.buttonStyle(SecondaryButtonStyle(tint: Palette.muted))
                 }
+                LoginPinNote()
             } else {
                 Button {
                     Haptics.tap()

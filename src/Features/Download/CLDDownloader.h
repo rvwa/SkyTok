@@ -15,6 +15,11 @@
 
 // Download the aweme's video and save to Photos. Shows a themed HUD.
 - (void)downloadVideoFromAweme:(AWEAwemeModel *)aweme;
+// 2.1.135: the sizes this post is really published in, tallest first, one per height (its highest bitrate):
+// [{h: NSNumber (the shorter side: 1080 for 1080×1920; 0 when TikTok does not say), r: bitrate, u: the first https address}]
++ (NSArray<NSDictionary *> *)videoQualitiesForAweme:(AWEAwemeModel *)aweme;
+// the video in the size picked (its address first, then the usual ones if that file fails or has no sound)
+- (void)downloadVideoFromAweme:(AWEAwemeModel *)aweme preferring:(NSString *)url;
 
 // Download the aweme's sound (music.playURL) and offer it in the share sheet.
 - (void)downloadAudioFromAweme:(AWEAwemeModel *)aweme;
@@ -32,4 +37,5 @@
 // Top-most presented view controller of the key window.
 + (UIViewController *)topViewController;
 
++ (void)offerFiles:(NSString *)path;   // 2.1.79: what Photos turned down, to «Файлы»
 @end

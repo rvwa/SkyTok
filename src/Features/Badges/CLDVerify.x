@@ -14,6 +14,7 @@
 //   • against TikTok's spam filters: only on the person's own tap, one wording of several, a random video of the list, at
 //     most one comment a minute and five a day, the comment deleted as soon as the server has seen it.
 // A code written by hand (the «Вручную» way) is noticed as it is posted and checked the same way.
+#import "../../UI/Components/CLDGlyph.h"
 #import <UIKit/UIKit.h>
 #import <Security/Security.h>
 #import <objc/runtime.h>
@@ -34,7 +35,7 @@ NSString * const CLDVerifyChangedNotification = @"CLDVerifyChanged";
 static NSArray<NSString *> *CLDVerifyVideos(void) {
     id v = [CLDSettings.shared objectForKey:@"verify.videos"];
     if ([v isKindOfClass:NSArray.class] && [(NSArray *)v count]) return v;
-    return @[@"7712247526111317270", @"7711112281345543446", @"7710678832746974486", @"7709641738192751894",
+    return @[@"7711112281345543446", @"7710678832746974486", @"7709641738192751894",
              @"7708852990991453462", @"7708323326476782870", @"7707294608442526998", @"7706118036377341206",
              @"7704749705783168278", @"7704718717166325014", @"7704361408892472598", @"7703566683591462166"];
 }
@@ -81,16 +82,36 @@ void CLDVerifyForget(NSString *uid) {
 }
 BOOL CLDVerifyIsVerified(void) { return CLDVerifyToken([CLDRegistry.shared currentUID]) != nil; }
 
+BOOL CLDResponseSigned(NSData *body, NSURLResponse *resp);   // CLDResponseSig.m (2.1.71)
+// 2.1.78: a video of the list for the code, not the one used last time
+static NSString *CLDVerifyPickVideo(void) {
+    NSMutableArray<NSString *> *all = [NSMutableArray array];
+    for (id v in CLDVerifyVideos()) if ([v isKindOfClass:NSString.class] && [v length]) [all addObject:v];
+    NSString *named = [CLDSettings.shared objectForKey:@"verify.aweme"];
+    if ([named isKindOfClass:NSString.class] && named.length && ![all containsObject:named]) [all addObject:named];
+    NSString *last = [CLDSettings.shared objectForKey:@"verify.lastAweme"];
+    if (all.count > 1 && [last isKindOfClass:NSString.class]) [all removeObject:last];
+    NSString *pick = all.count ? all[arc4random_uniform((uint32_t)all.count)] : named;
+    if (pick) [CLDSettings.shared setQuietObject:pick forKey:@"verify.lastAweme"];
+    return pick;
+}
+
 // Whether the badges server verifies accounts at all (GET /verify.json).
 static int gAvail = -1;
 BOOL CLDVerifyAvailable(void) { return gAvail == 1; }
+// 2.1.70 (security audit): a video id from the server is only ever a TikTok id (digits), so it cannot steer the app's link
+// (snssdk1233://aweme/detail/<id>) or the comment anywhere else.
+static BOOL CLDVAwemeOK(id v) {
+    return [v isKindOfClass:NSString.class] && [(NSString *)v length] >= 15 && [(NSString *)v length] <= 22 &&
+           [(NSString *)v rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound;
+}
 static void CLDVerifyTakeConfig(NSDictionary *j) {
-    if ([j[@"aweme"] isKindOfClass:NSString.class]) [CLDSettings.shared setQuietObject:j[@"aweme"] forKey:@"verify.aweme"];
+    if (CLDVAwemeOK(j[@"aweme"])) [CLDSettings.shared setQuietObject:j[@"aweme"] forKey:@"verify.aweme"];
     if ([j[@"author"] isKindOfClass:NSString.class]) [CLDSettings.shared setQuietObject:j[@"author"] forKey:@"verify.author"];
     NSArray *vids = j[@"videos"];
     if ([vids isKindOfClass:NSArray.class] && vids.count) {
         NSMutableArray *ok = [NSMutableArray array];
-        for (id v in vids) if ([v isKindOfClass:NSString.class] && [(NSString *)v length] < 30) [ok addObject:v];
+        for (id v in vids) if (CLDVAwemeOK(v)) [ok addObject:v];
         if (ok.count) [CLDSettings.shared setQuietObject:ok forKey:@"verify.videos"];
     }
 }
@@ -102,10 +123,11 @@ void CLDVerifyProbe(void (^done)(BOOL available)) {
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, __unused NSError *e) {
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
         id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        BOOL signedOK = CLDResponseSigned(d, r);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (code == 200 && [j isKindOfClass:NSDictionary.class] && [j[@"aweme"] isKindOfClass:NSString.class]) {
                 gAvail = 1;
-                CLDVerifyTakeConfig(j);
+                if (signedOK) CLDVerifyTakeConfig(j);   // 2.1.71: which videos to comment under — only from the signed setup
             } else if (code) gAvail = 0;
             if (done) done(gAvail == 1);
         });
@@ -152,14 +174,22 @@ static void CLDVerifyAsk(BOOL fresh, void (^done)(NSString *code, NSString *err)
     if (fresh) body[@"fresh"] = @YES;
     CLDVPost([@"/verify/" stringByAppendingString:uid], body, ^(NSInteger status, NSDictionary *j) {
         NSString *code = j[@"code"];
-        if (status != 200 || ![code isKindOfClass:NSString.class] || ![j[@"holder"] isKindOfClass:NSString.class]) {
+        if (status == 429) {   // 2.1.70: five phones are checking this account at once (server contract 05.12)
+            done(nil, CLDL(@"Этот аккаунт сейчас подтверждают с нескольких телефонов. Подожди пару минут и попробуй снова."));
+            return;
+        }
+        // 2.1.70 (security audit, «враждебный хост»): the code goes into a comment posted from this account, so it may only be
+        // a short code — letters, digits and a dash — never text of the server's choosing.
+        BOOL codeOK = [code isKindOfClass:NSString.class] && code.length >= 4 && code.length <= 16 &&
+                      [code rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-"].invertedSet].location == NSNotFound;
+        if (status != 200 || !codeOK || ![j[@"holder"] isKindOfClass:NSString.class]) {
             done(nil, CLDL(@"Не получилось получить код, проверь интернет и попробуй ещё раз."));
             return;
         }
         CLDVSet(@"holder", uid, j[@"holder"]);
         CLDVSet(@"code", uid, code);
         CLDVSet(@"until", uid, [NSString stringWithFormat:@"%.0f", [j[@"until"] doubleValue]]);
-        CLDVerifyTakeConfig(j);
+        // 2.1.71: this answer is not signed, so it does not choose the videos (only /verify.json, signed, does)
         done(code, nil);
     });
 }
@@ -291,12 +321,43 @@ static void CLDVerifyDeleteOne(NSString *cid, NSString *aweme) {
         @try { ((void (*)(id, SEL, id, id, id))objc_msgSend)(svc, del, @[cid], aweme, after); } @catch (__unused NSException *e) {}
     }
 }
-static void CLDVerifyDeleteComment(NSString *cid, NSString *aweme, NSString *postedCid) {
-    // 2.1.45: only requests; the list on screen is TikTok's own business (taking the comment out of it while TikTok was
-    // still putting it in was the crash after a code written by hand)
-    if (cid.length) CLDVerifyDeleteOne(cid, aweme);
-    if (postedCid.length && ![postedCid isEqualToString:cid]) CLDVerifyDeleteOne(postedCid, aweme);
-    if (!cid.length && !postedCid.length) CLDLog(@"verify: no comment id to remove");
+// 22.12 (owner: «проверь, работает ли удаление, как в эталоне»; 212 comments with codes were still under the author's videos,
+// 142 of them from 18–22.12): the comment was taken back only after a verification that went through, so every attempt that
+// ended otherwise (the checks ran out, the window was closed while it waited, «Повторить» posted a second one, a code
+// written by hand that was never seen) left its code under the video. Every comment with a live code this phone posts or
+// sees posted is now on a list kept on disk, and the whole list is taken back when the attempt ends, whatever the end:
+// verified, given up, or the app killed half way (looked at again on the next launch).
+static NSString * const kPostedKey = @"verify.posted";
+static BOOL CLDVerifyDigits(NSString *s) {
+    return [s isKindOfClass:NSString.class] && s.length >= 5
+        && [s rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound;
+}
+static NSArray<NSDictionary *> *CLDVerifyPosted(void) {
+    id v = [CLDSettings.shared objectForKey:kPostedKey];
+    return [v isKindOfClass:NSArray.class] ? v : @[];
+}
+// TikTok first hands over a placeholder id (12380.578924) and the real one after: only a real id is kept
+static void CLDVerifyRemember(NSString *cid, NSString *aweme) {
+    NSString *uid = [CLDRegistry.shared currentUID];
+    if (!CLDVerifyDigits(cid) || !uid.length) return;
+    NSMutableArray *all = [CLDVerifyPosted() mutableCopy];
+    for (NSDictionary *p in all) if ([p[@"cid"] isEqual:cid]) return;
+    [all addObject:@{ @"cid": cid, @"aweme": CLDVerifyDigits(aweme) ? aweme : @"", @"uid": uid }];
+    [CLDSettings.shared setQuietObject:all forKey:kPostedKey];
+}
+// Only the account that wrote a comment can take it back: entries of another account wait until it is the current one.
+static void CLDVerifyTakeBackAll(NSString *why) {
+    NSString *uid = [CLDRegistry.shared currentUID];
+    NSMutableArray *left = [NSMutableArray array];
+    NSUInteger gone = 0;
+    for (NSDictionary *p in CLDVerifyPosted()) {
+        if (![p isKindOfClass:NSDictionary.class] || !CLDVerifyDigits(p[@"cid"])) continue;
+        if (![p[@"uid"] isEqual:uid]) { [left addObject:p]; continue; }
+        CLDVerifyDeleteOne(p[@"cid"], [p[@"aweme"] length] ? p[@"aweme"] : nil);
+        gone++;
+    }
+    [CLDSettings.shared setQuietObject:left forKey:kPostedKey];
+    if (gone) CLDLog(@"verify: %lu comment(s) with the code taken back (%@)", (unsigned long)gone, why);
 }
 
 // Ask the server to look. done: 1 verified, 0 not there (yet), -1 failed (message for the person).
@@ -308,6 +369,9 @@ static void CLDVerifyCheck(void (^done)(NSInteger result, NSString *msg)) {
     gChecking = YES;
     NSMutableDictionary *body = [NSMutableDictionary dictionaryWithObject:holder forKey:@"holder"];
     if (gCodeAweme.length) body[@"aweme"] = gCodeAweme;
+    // 2.1.79 (owner: «твой комментарий должен искать сам скайток… всё мгновенно верифицируется»): the comment's own id, so the
+    // server reads that one comment at once instead of waiting for its scan of the video
+    if (gCodeCid.length) body[@"cid"] = gCodeCid;
     CLDVPost([NSString stringWithFormat:@"/verify/%@/check", uid], body, ^(NSInteger status, NSDictionary *j) {
         gChecking = NO;
         NSString *token = j[@"token"];
@@ -317,7 +381,8 @@ static void CLDVerifyCheck(void (^done)(NSInteger result, NSString *msg)) {
             CLDVSet(@"until", uid, nil);
             NSString *cid = [j[@"cid"] isKindOfClass:NSString.class] ? j[@"cid"] : gCodeCid;
             NSString *aweme = [j[@"aweme"] isKindOfClass:NSString.class] ? j[@"aweme"] : gCodeAweme;
-            CLDVerifyDeleteComment(cid, aweme, gCodeCid);
+            CLDVerifyRemember(cid, aweme);
+            CLDVerifyTakeBackAll(@"verified");
             gCodeCid = gCodeAweme = nil;
             CLDLog(@"verify: account verified");
             [NSNotificationCenter.defaultCenter postNotificationName:CLDVerifyChangedNotification object:nil];
@@ -333,6 +398,8 @@ static void CLDVerifyCheck(void (^done)(NSInteger result, NSString *msg)) {
         done(-1, CLDL(@"TikTok не ответил серверу, попробуй ещё раз."));
     });
 }
+
+static void CLDVerifyAutoCheck(int attempt);   // below: checks that go on without the window
 
 #pragma mark - the window: each step as it happens
 
@@ -369,9 +436,8 @@ typedef NS_ENUM(NSInteger, CLDStepState) { CLDStepWaiting, CLDStepRunning, CLDSt
 - (void)setState:(CLDStepState)state {
     _state = state;
     CLDTheme *t = CLDTheme.shared;
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
     NSString *sym = state == CLDStepDone ? @"checkmark.circle.fill" : state == CLDStepFailed ? @"xmark.circle.fill" : @"circle";
-    _mark.image = [UIImage systemImageNamed:sym withConfiguration:cfg];
+    _mark.image = [UIImage cld_symbol:sym size:20 weight:UIImageSymbolWeightSemibold];
     _mark.tintColor = state == CLDStepDone ? t.accentBright : state == CLDStepFailed ? UIColor.systemRedColor : [t.textMuted colorWithAlphaComponent:0.5];
     _mark.hidden = state == CLDStepRunning;
     if (state == CLDStepRunning) [_spin startAnimating]; else [_spin stopAnimating];
@@ -409,6 +475,7 @@ typedef NS_ENUM(NSInteger, CLDStepState) { CLDStepWaiting, CLDStepRunning, CLDSt
     CLDVerifyStep *_sCode, *_sPost, *_sSeen, *_sGone;
     UIButton *_primary, *_manual, *_tg, *_close;
     BOOL _running, _verified;
+    NSInteger _gen;   // 2.1.68: a «Проверить сейчас» starts a new round of checks; the old one stops
     int _tries;
 }
 static __weak CLDVerifyWindow *gShown;
@@ -429,7 +496,7 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
 - (instancetype)initWithFrame:(CGRect)f {
     if ((self = [super initWithFrame:f])) {
         CLDTheme *t = CLDTheme.shared;
-        BOOL dark = UITraitCollection.currentTraitCollection.userInterfaceStyle != UIUserInterfaceStyleLight;
+        BOOL dark = CLDThemeTextIsLight();
         _dim = [UIView new];
         _dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
         [_dim addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismiss)]];
@@ -531,6 +598,7 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
 }
 - (void)dismiss {
     if (gShown == self) gShown = nil;
+    if (_running && !_verified && _sSeen.state == CLDStepRunning) { _running = NO; _gen++; CLDVerifyAutoCheck(0); }
     [UIView animateWithDuration:0.3 animations:^{
         self->_dim.alpha = 0;
         self->_card.transform = CGAffineTransformMakeTranslation(0, self->_card.bounds.size.height + 40);
@@ -552,6 +620,7 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
 }
 - (void)fail:(CLDVerifyStep *)step message:(NSString *)msg {
     _running = NO;
+    if (step == _sSeen || step == _sPost) CLDVerifyTakeBackAll(@"the attempt failed");
     step.state = CLDStepFailed;
     if (msg) step.detail.text = msg;
     [_primary setTitle:CLDL(@"Повторить") forState:UIControlStateNormal];
@@ -561,6 +630,9 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
 }
 - (void)primaryTap {
     if (_verified) { [self dismiss]; return; }
+    // 2.1.68 (server reports: the greyed button was tapped again and again while the server looked for the comment): while
+    // it waits, the button asks the server right now
+    if (_running && _sSeen.state == CLDStepRunning) { _gen++; [[UISelectionFeedbackGenerator new] selectionChanged]; [self checkSoon:0]; return; }
     if (_running) return;
     [self run];
 }
@@ -585,38 +657,50 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
         [s post:code];
     });
 }
-- (void)post:(NSString *)code {
-    NSString *why = CLDVerifyPostAllowed();
+- (void)post:(NSString *)code { [self post:code tries:0]; }
+- (void)post:(NSString *)code tries:(NSInteger)tries {
+    NSString *why = tries ? nil : CLDVerifyPostAllowed();
     if (why) { [self fail:_sPost message:why]; return; }
-    // 2.1.62 (the server's advice): always the one video /verify.json names — the server scans that one every 12 s;
-    // each other video was a scan of its own
-    NSString *aweme = [CLDSettings.shared objectForKey:@"verify.aweme"];
-    if (![aweme isKindOfClass:NSString.class] || !aweme.length) aweme = CLDVerifyVideos().firstObject;
+    // 2.1.78 (owner: «комментарии для верифа под разные видео должны отправляться!»): one video for everyone (2.1.62) gave
+    // TikTok the same kind of comment under one post again and again, and it stopped taking them. The code now goes under a
+    // video of the server's signed list picked at random (never the one used last time); the check names that video.
+    NSString *aweme = CLDVerifyPickVideo();
     _sPost.state = CLDStepRunning;
     _sPost.detail.text = CLDL(@"под одним из видео автора SkyTok");
     [self relayout];
     __weak typeof(self) ws = self;
     CLDVerifyPostComment(aweme, CLDVerifyWording(code), ^(BOOL sent, NSString *cid, NSString *err) {
         CLDVerifyWindow *s = ws;
+        if (!sent && s && tries < 2 && CLDVerifyVideos().count > 1) {   // refused here: another video, a moment later
+            CLDLog(@"verify: the comment under %@ was not taken (%@), another video", aweme, err ?: @"");
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws post:code tries:tries + 1]; });
+            return;
+        }
         if (!sent) { if (s) [s fail:s->_sPost message:err]; return; }
         gCodeAweme = aweme;
         gCodeCid = cid;
-        if (!s) return;
+        CLDVerifyRemember(cid, aweme);
+        if (!s) { CLDVerifyAutoCheck(0); return; }   // the window was closed while the comment went out
         s->_sPost.state = CLDStepDone;
         [s setProgress:0.55];
         s->_sSeen.state = CLDStepRunning;
         s->_sSeen.detail.text = CLDL(@"ждём, пока комментарий появится у TikTok");
         [s relayout];
-        [s checkSoon:2.0];
+        [s checkSoon:1.0];
     });
 }
 - (void)checkSoon:(double)after {
     __weak typeof(self) ws = self;
+    NSInteger gen = _gen;
+    if (_running && _sSeen.state == CLDStepRunning) {
+        [_primary setTitle:CLDL(@"Проверить сейчас") forState:UIControlStateNormal];
+        _primary.enabled = YES; _primary.alpha = 1;
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(after * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CLDVerifyWindow *s = ws;
-        if (!s || s->_verified) return;
+        if (!s || s->_verified || s->_gen != gen) return;
         s->_tries++;
-        s->_sSeen.detail.text = [NSString stringWithFormat:CLDL(@"проверка %d из 40"), s->_tries];
+        s->_sSeen.detail.text = [NSString stringWithFormat:CLDL(@"проверка %d из %d"), s->_tries, 24];
         [s relayout];
         CLDVerifyCheck(^(NSInteger result, NSString *msg) {
             CLDVerifyWindow *t = ws;
@@ -634,7 +718,8 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
                 });
                 return;
             }
-            if (result == 0 && t->_tries < 40) { [t checkSoon:2.0]; return; }   // 2.1.62: the server scans every 12 s; up to ~80 s
+            // 2.1.62: the server scans every 12 s; 2.1.77 (server logs: 2800 «not yet» a day, one phone 600): every 5 s, up to 90 s
+            if (result == 0 && t->_tries < 24) { [t checkSoon:t->_tries < 15 ? 2.0 : 5.0]; return; }
             [t fail:t->_sSeen message:msg ?: CLDL(@"Сервер пока не видит комментарий. Если TikTok скрыл его, напиши код вручную.")];
         });
     });
@@ -657,7 +742,12 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
             if (!t) return;
             NSString *link = [j[@"link"] isKindOfClass:NSString.class] ? j[@"link"] : nil;
             if (status != 200 || ![link hasPrefix:@"https://t.me/"]) {
-                NSString *why = status == 409 ? CLDL(@"К твоему аккаунту SkyStore не привязан Telegram. Войди в SkyStore через мод, привяжи Telegram и попробуй снова.")
+                // 2.1.70 (owner: «нажимаешь, а оно пишет „войдите в аккаунт через SkyStore“, хотя я вошёл»; server contract 05.12):
+                // the server says now which of the two it is
+                NSString *e = [j[@"error"] isKindOfClass:NSString.class] ? j[@"error"] : @"";
+                NSString *why = [e isEqualToString:@"tg_unproven"] ? CLDL(@"Telegram привязан ещё до подтверждения аккаунта. Подтверди один раз комментарием, потом перепривяжи Telegram в SkyStore.")
+                              : status == 409 ? CLDL(@"К этому аккаунту не привязан Telegram. Привяжи его в SkyStore → Профиль → Telegram и попробуй снова.")
+                              : status == 429 ? CLDL(@"Слишком много попыток с разных телефонов. Подожди пару минут.")
                                               : CLDL(@"Сервер не дал ссылку. Попробуй ещё раз или подтверди комментарием.");
                 [t fail:t->_sPost message:why];
                 return;
@@ -679,8 +769,7 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
         CLDVerifyWindow *s = ws;
         if (!code) { if (s) [s fail:s->_sCode message:err]; return; }
         UIPasteboard.generalPasteboard.string = code;
-        NSString *aweme = [CLDSettings.shared objectForKey:@"verify.aweme"];
-        if (![aweme isKindOfClass:NSString.class] || !aweme.length) aweme = CLDVerifyVideos().firstObject;
+        NSString *aweme = CLDVerifyPickVideo();
         gCodeAweme = aweme;
         NSURL *url = [NSURL URLWithString:[@"snssdk1233://aweme/detail/" stringByAppendingString:aweme]];
         [s dismiss];
@@ -707,17 +796,27 @@ void CLDVerifyPresent(__unused UIViewController *from, void (^done)(BOOL verifie
 #pragma mark - a code written by hand
 
 // Posted: looked for a few times while the comment reaches TikTok's public list.
+static BOOL gAutoRunning;
 static void CLDVerifyAutoCheck(int attempt) {
     static const double waits[] = { 2, 3, 4, 6, 8, 10, 12, 15, 20, 30 };
-    if (attempt >= (int)(sizeof waits / sizeof waits[0]) || CLDVerifyIsVerified()) return;
+    if (attempt == 0) { if (gAutoRunning) return; gAutoRunning = YES; }
+    if (CLDVerifyIsVerified()) { gAutoRunning = NO; return; }
+    if (attempt >= (int)(sizeof waits / sizeof waits[0])) {
+        gAutoRunning = NO;
+        CLDVerifyTakeBackAll(@"the server never saw it");
+        return;
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(waits[attempt] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (CLDVerifyIsVerified()) return;
+        if (CLDVerifyIsVerified()) { gAutoRunning = NO; return; }
         CLDVerifyCheck(^(NSInteger result, NSString *msg) {
             if (result == 1) {
+                gAutoRunning = NO;
                 [[CLDDownloadHUD showInKeyWindow] finishWithTitle:CLDL(@"Аккаунт подтверждён") subtitle:CLDL(@"комментарий с кодом удалён")];
                 return;
             }
             if (result == 0 || !msg) { CLDVerifyAutoCheck(attempt + 1); return; }
+            gAutoRunning = NO;
+            CLDVerifyTakeBackAll(@"the check failed");
             [[CLDDownloadHUD showInKeyWindow] failWithTitle:msg];
         });
     });
@@ -734,8 +833,10 @@ static void CLDVerifyAutoCheck(int attempt) {
         id text = CLDSafeKV(comment, @"content");
         if (![text isKindOfClass:NSString.class] || [(NSString *)text rangeOfString:code options:NSCaseInsensitiveSearch].location == NSNotFound) return;
         id cid = CLDSafeKV(comment, @"commentID"), aweme = CLDSafeKV(comment, @"awemeID") ?: CLDSafeKV(self, @"awemeId");
-        gCodeCid = [cid isKindOfClass:NSString.class] ? [cid copy] : nil;
+        // the placeholder id comes first and the real one after it: a real id is not replaced by a placeholder
+        if (CLDVerifyDigits(cid) || !CLDVerifyDigits(gCodeCid)) gCodeCid = [cid isKindOfClass:NSString.class] ? [cid copy] : nil;
         gCodeAweme = [aweme isKindOfClass:NSString.class] ? [aweme copy] : nil;
+        CLDVerifyRemember(cid, gCodeAweme);
         CLDLog(@"verify: the code was posted by hand (comment %@ under %@), checking", gCodeCid ?: @"?", gCodeAweme ?: @"?");
         CLDVerifyAutoCheck(0);
     } @catch (__unused NSException *e) {}
@@ -754,4 +855,12 @@ BOOL CLDModDisabled(void);
     if (last) free(last);
     if (fits) %init(HandWritten);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDVerifyProbe(nil); });
+    // comments left by an attempt the app was closed in the middle of: one more look (it may have been seen), then back
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!CLDVerifyPosted().count || [CLDVerifyWindow shown] || gAutoRunning) return;
+        if (CLDVerifyIsVerified()) { CLDVerifyTakeBackAll(@"left from before, already verified"); return; }
+        CLDVerifyCheck(^(NSInteger result, __unused NSString *msg) {
+            if (result != 1) CLDVerifyTakeBackAll(@"left from the last launch");
+        });
+    });
 }

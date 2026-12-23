@@ -19,9 +19,13 @@
 #import "CLDFiles.h"
 #import "CLDSettings.h"
 #import "CLDLogger.h"
+#import "CLDSafeKV.h"
+#import "CLDFontHook.h"
 
 static UIFontDescriptor *gEmojiDesc;
 static NSString *gEmojiPS;   // its PostScript name (0.74)
+static BOOL gAppleRuns;      // 23.12: no emoji font chosen, but the app-wide font is enlarged: Apple's emoji get a size of their own
+static NSString *gRunPS;     // the name of the font the emoji runs carry: the chosen one's, or Apple's in that case
 static __thread BOOL gInEmoji = NO;
 
 NSURL *CLDEmojiDir(void) {
@@ -149,7 +153,7 @@ static void CLDEmojiEnsure(void) {
 }
 
 // 0.74: the emoji font's PostScript name, without loading anything (the global font leaves it alone).
-NSString *CLDEmojiFontNameIfLoaded(void) { return gEmojiPS; }
+NSString *CLDEmojiFontNameIfLoaded(void) { return gEmojiPS ?: gRunPS; }
 
 BOOL CLDEmojiActive(void) {
     CLDEmojiEnsure();
@@ -163,6 +167,7 @@ BOOL CLDEmojiChosenButNotLoaded(void) {
 }
 
 static NSCache<NSString *, UIFont *> *gEmojiCache;
+static BOOL CLDEmojiIsRun(UIFont *f) { return gRunPS && [f isKindOfClass:UIFont.class] && [f.fontName isEqualToString:gRunPS]; }
 
 // Every font the app makes passes here (see the top). Returns the input when nothing changes.
 // 2.1.39: the answer is kept on the font itself (an associated object; the fonts made here answer for themselves), so the
@@ -232,20 +237,94 @@ static BOOL CLDHasEmoji(NSString *s) {
 // 0.70 (owner: «Blobmoji всё так же не отображаются»): the cascade list alone was not enough — iOS
 // sends emoji to Apple Color Emoji before a font's cascade list is asked. Every emoji in a text now
 // gets OUR font set on it explicitly (its own run, the size of the text around it).
+// Apple's own emoji font at a size: the very one iOS falls back to for 😀 in system text.
+static UIFont *CLDAppleEmojiAt(CGFloat size) {
+    CTFontRef sys = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, NULL);
+    if (!sys) return nil;
+    CTFontRef f = CTFontCreateForString(sys, CFSTR("\U0001F600"), CFRangeMake(0, 2));
+    CFRelease(sys);
+    return f ? (UIFont *)CFBridgingRelease(f) : nil;
+}
 static UIFont *CLDEmojiFontAt(CGFloat size) {
     static NSCache<NSNumber *, UIFont *> *cache;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ cache = [NSCache new]; });
-    if (!gEmojiDesc || size <= 0) return nil;
+    if (!(gEmojiDesc || gAppleRuns) || size <= 0) return nil;
     NSNumber *k = @(round(size * 4) / 4);
     UIFont *f = [cache objectForKey:k];
     if (!f) {
         gInEmoji = YES;
-        f = [UIFont fontWithDescriptor:gEmojiDesc size:k.doubleValue];
+        f = gEmojiDesc ? [UIFont fontWithDescriptor:gEmojiDesc size:k.doubleValue] : CLDAppleEmojiAt(k.doubleValue);
         gInEmoji = NO;
         if (f) [cache setObject:f forKey:k];
     }
     return f;
+}
+
+// 23.12 (owner: «смайлики со шрифтами часто обрезаются, везде почти»). A line on TikTok's screens is as high as TikTok's face
+// at TikTok's size needs. The app-wide font fills it with a bigger and taller face (Nunito at 120 % wants 1.64 of the size,
+// the line has about 1.2 to 1.3), and what does not fit is cut at the top: letters end below that edge, an emoji reaches higher
+// and lost its top. Its size now comes from the line: what the line shows over and under the baseline, against how far this
+// emoji font really paints (measured once from a few tall ones; the fonts' own numbers differ from what they paint).
+static void CLDEmojiInk(CGFloat *top, CGFloat *bottom) {
+    static CGFloat up = 0.93, down = 0.18;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const CGFloat size = 64;
+        const size_t W = 160, base = 48;
+        UIFont *f = CLDEmojiFontAt(size);
+        if (!f) return;
+        uint8_t *px = calloc(W * W * 4, 1);
+        CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(px, W, W, 8, W * 4, sp, kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(sp);
+        if (ctx) {
+            for (NSString *s in @[@"😀", @"🔥", @"👑", @"🎉", @"👍", @"💀"]) {
+                CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)
+                    [[NSAttributedString alloc] initWithString:s attributes:@{ (__bridge NSString *)kCTFontAttributeName: f }]);
+                if (!line) continue;
+                CGContextSetTextPosition(ctx, 32, base);
+                CTLineDraw(line, ctx);
+                CFRelease(line);
+            }
+            NSInteger hi = -1, lo = -1;   // rows of the picture, 0 at its top
+            for (size_t y = 0; y < W; y++)
+                for (size_t x = 0; x < W; x++)
+                    if (px[(y * W + x) * 4 + 3] > 24) { if (hi < 0) hi = (NSInteger)y; lo = (NSInteger)y; break; }
+            CGContextRelease(ctx);
+            if (hi >= 0) {
+                CGFloat t = ((CGFloat)(W - base) - hi) / size, b = (lo + 1 - (CGFloat)(W - base)) / size;
+                if (t > 0.4 && t < 1.6) up = t;
+                if (b > -0.3 && b < 0.8) down = MAX(0, b);
+            }
+        }
+        free(px);
+        CLDLog(@"emoji font: %@ paints %.2f over and %.2f under the baseline", f.fontName, up, down);
+    });
+    *top = up;
+    *bottom = down;
+}
+// The size of an emoji among text of `cur`, in a paragraph `ps` raised by `lift`.
+static CGFloat CLDEmojiSizeIn(UIFont *cur, NSParagraphStyle *ps, CGFloat lift) {
+    CGFloat size = cur.pointSize;
+    if (size <= 0) return size;
+    CGFloat plain = CLDFontPlainSize(size), up = cur.ascender, down = -cur.descender, top, bottom;
+    CLDEmojiInk(&top, &bottom);
+    // TikTok's own line (1.17 of its size at the least), with this font's line centred in it, as a label does
+    CGFloat mid = (up - down) / 2, half = plain * 1.17 / 2;
+    CGFloat e = MIN(size, (mid + half) / top);
+    if (bottom > 0.02) e = MIN(e, (half - mid + plain * 0.05) / bottom);   // the few lowest ones may touch the edge
+    // a line with a set height: the font's part under the baseline is kept, the top is what gives way
+    CGFloat most = [ps isKindOfClass:NSParagraphStyle.class] ? ps.maximumLineHeight : 0;
+    if (most > plain * 0.9 && most < up + down) e = MIN(e, (most - down - lift) / top);
+    return MAX(e, size * 0.72);
+}
+// An emoji that stands alone in a place of its own (a reaction, a quick emoji): TikTok's size, and never past the place.
+static UIFont *CLDEmojiAlone(UIFont *f, CGFloat fallback, CGFloat place) {
+    CGFloat size = f.pointSize > 4 ? CLDFontPlainSize(f.pointSize) : fallback, top, bottom;
+    CLDEmojiInk(&top, &bottom);
+    if (place > 4) size = MIN(size, place / (top + bottom));
+    return CLDEmojiFontAt(floor(size * 4) / 4);
 }
 
 // One grapheme (an emoji with its skin tone / ZWJ family / flag is one): drawn as an emoji?
@@ -280,13 +359,20 @@ static NSAttributedString *CLDEmojiRefont(NSAttributedString *t) {
         if (!CLDSeqIsEmoji(seq)) return;
         UIFont *cur = [src attribute:NSFontAttributeName atIndex:r.location effectiveRange:NULL];
         CGFloat size = [cur isKindOfClass:UIFont.class] ? cur.pointSize : 17;
-        if ([cur isKindOfClass:UIFont.class] && [cur.fontName isEqualToString:gEmojiDesc.postscriptName]) return;
+        if (CLDEmojiIsRun(cur) || (gAppleRuns && [cur isKindOfClass:UIFont.class] && [cur.fontName containsString:@"AppleColorEmoji"])) return;
+        if ([cur isKindOfClass:UIFont.class]) {
+            CGFloat was = size;
+            size = CLDEmojiSizeIn(cur, [src attribute:NSParagraphStyleAttributeName atIndex:r.location effectiveRange:NULL],
+                                  [[src attribute:NSBaselineOffsetAttributeName atIndex:r.location effectiveRange:NULL] doubleValue]);
+            if (size < was) size = floor(size * 4) / 4;
+            else if (gAppleRuns) return;   // it fits as it is: left to iOS
+        }
         UIFont *ef = CLDEmojiFontAt(size);
         if (!ef) return;
         // 0.90 (owner: «в ЛС смайлики обрезаются, если это Twemoji»): DM bubbles are sized for the text's own
         // line; an emoji font with a taller line (Twemoji) got its top / bottom cut. The emoji run is never
         // taller than the line it sits in.
-        if ([cur isKindOfClass:UIFont.class] && ef.lineHeight > cur.lineHeight * 1.01 && ef.lineHeight > 0) {
+        if (gEmojiDesc && [cur isKindOfClass:UIFont.class] && ef.lineHeight > cur.lineHeight * 1.01 && ef.lineHeight > 0) {
             UIFont *fit = CLDEmojiFontAt(size * cur.lineHeight / ef.lineHeight);
             if (fit) ef = fit;
         }
@@ -304,7 +390,8 @@ static NSAttributedString *CLDEmojiAttributed(NSString *text, UIFont *font, UICo
     p.lineBreakMode = lb;
     NSMutableDictionary *a = [NSMutableDictionary dictionaryWithObjectsAndKeys:font, NSFontAttributeName, p, NSParagraphStyleAttributeName, nil];
     if (color) a[NSForegroundColorAttributeName] = color;
-    return CLDEmojiRefont([[NSAttributedString alloc] initWithString:text attributes:a]);
+    NSAttributedString *plain = [[NSAttributedString alloc] initWithString:text attributes:a], *made = CLDEmojiRefont(plain);
+    return gAppleRuns && made == plain ? nil : made;   // Apple's emoji that fit: the label keeps its plain text
 }
 
 // 0.71 (owner: «при нажатии «…ещё» в комментарии ничего не происходит»): turning a label's plain
@@ -414,7 +501,7 @@ static void CLDRefreshSingleEmoji(UIView *v) {
         if ([objc_getAssociatedObject(v, kSingleDoneKey) isEqualToString:sig] && (!iv || iv.image == objc_getAssociatedObject(iv, kSingleDoneKey))) return;
         objc_setAssociatedObject(v, kSingleDoneKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
         UILabel *l = [me valueForKey:@"emojiLabel"];
-        if ([l isKindOfClass:UILabel.class]) { UIFont *ef = CLDEmojiFontAt(l.font.pointSize > 4 ? l.font.pointSize : 28); if (ef && l.font != ef) l.font = ef; }
+        if ([l isKindOfClass:UILabel.class]) { UIFont *ef = CLDEmojiIsRun(l.font) ? l.font : CLDEmojiAlone(l.font, 28, v.bounds.size.height); if (ef && l.font != ef) l.font = ef; }
         if ([iv isKindOfClass:UIImageView.class]) {
             CGSize sz = iv.bounds.size.width > 4 ? iv.bounds.size : CGSizeMake(64, 64);
             UIImage *mine = CLDEmojiPicture(e, sz);
@@ -435,7 +522,7 @@ static Class CLDIMEmojiClass(void) {
 static const void *kBaseFontKey = &kBaseFontKey;
 static void CLDUndoEmojiFont(UILabel *l) {
     UIFont *f = l.font;
-    if (!gEmojiDesc || ![f.fontName isEqualToString:gEmojiDesc.postscriptName]) return;
+    if (!CLDEmojiIsRun(f)) return;
     UIFont *base = objc_getAssociatedObject(l, kBaseFontKey);
     l.font = base ?: [UIFont systemFontOfSize:f.pointSize weight:UIFontWeightSemibold];
 }
@@ -445,7 +532,7 @@ static void CLDUndoEmojiFont(UILabel *l) {
 // letter). A nick starting with an emoji made our emoji font the label's own, and every later nick in that reused cell
 // was built in it. The emoji font is never a TUXLabel's own font: only its emoji runs carry it.
 static BOOL CLDIsEmojiFont(UIFont *f) {
-    return gEmojiDesc && [f isKindOfClass:UIFont.class] && [f.fontName isEqualToString:gEmojiDesc.postscriptName];
+    return CLDEmojiIsRun(f);
 }
 static UIFont *CLDLabelBase(id label, UIFont *f) {
     if (!CLDIsEmojiFont(f)) {
@@ -456,7 +543,8 @@ static UIFont *CLDLabelBase(id label, UIFont *f) {
     return base ?: [UIFont systemFontOfSize:f.pointSize weight:UIFontWeightSemibold];
 }
 
-%group EmojiFont
+// The emoji runs of a text: with a chosen emoji font, and with Apple's when the app-wide font leaves it no room (gAppleRuns).
+%group EmojiRuns
 %hook TUXLabel
 + (id)findPrimaryFontForText:(id)text defaultFont:(UIFont *)def {
     id f = %orig;
@@ -499,19 +587,66 @@ static UIFont *CLDLabelBase(id label, UIFont *f) {
     BOOL emoji = f && CLDHasEmoji(l.text);
     if (emoji) f = CLDEmojiApply(f);
     %orig(f);
-    if (emoji && l.attributedText.length && CLDPlainLabel(l)) l.attributedText = CLDEmojiRefont(l.attributedText);
+    if (emoji && CLDPlainLabel(l)) {
+        NSAttributedString *a = l.attributedText, *u = a.length ? CLDEmojiRefont(a) : a;
+        if (u != a) l.attributedText = u;
+    }
 }
 - (void)setAttributedText:(NSAttributedString *)t {
     NSAttributedString *u = CLDEmojiRefont(t);
     if (u != t && t.length) {
         UIFont *f0 = [t attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
-        if ([f0 isKindOfClass:UIFont.class] && ![f0.fontName isEqualToString:gEmojiDesc.postscriptName])
+        if ([f0 isKindOfClass:UIFont.class] && !CLDEmojiIsRun(f0))
             objc_setAssociatedObject(self, kBaseFontKey, f0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     %orig(u);
     if (u == t && t.length && !CLDHasEmoji(t.string)) { @try { CLDUndoEmojiFont((UILabel *)self); } @catch (__unused NSException *e) {} }
 }
 %end
+%hook UIButton
+- (void)setTitle:(NSString *)t forState:(UIControlState)state {
+    %orig;
+    if (!CLDHasEmoji(t)) return;
+    UILabel *l = ((UIButton *)self).titleLabel;
+    UIFont *f = l.font, *g = CLDEmojiApply(f);
+    if (g && g != f) l.font = g;
+}
+- (void)setAttributedTitle:(NSAttributedString *)t forState:(UIControlState)state {
+    NSAttributedString *u = CLDEmojiRefont(t);
+    %orig(u, state);
+}
+%end
+%hook YYLabel
+- (void)setAttributedText:(NSAttributedString *)t {
+    NSAttributedString *u = CLDEmojiRefont(t);
+    %orig(u);
+}
+- (void)setText:(NSString *)t {
+    %orig;
+    if (!CLDHasEmoji(t)) return;
+    id me = (id)self;
+    NSAttributedString *a = [me respondsToSelector:@selector(attributedText)] ? [me attributedText] : nil;
+    NSAttributedString *u = CLDEmojiRefont(a);
+    if (u && u != a) [me setAttributedText:u];
+}
+- (void)setFont:(UIFont *)f {
+    UIFont *g = CLDEmojiApply(f);
+    %orig(g);
+}
+%end
+// Comments are laid out ahead of time into a YYTextLayout and handed to the label as is
+// (-setTextLayout:), past every label hook: the text is refonted when the layout is made.
+%hook YYTextLayout
++ (id)layoutWithContainer:(id)container text:(NSAttributedString *)text range:(NSRange)range {
+    return %orig(container, CLDEmojiRefont(text), range);
+}
++ (id)layoutWithContainers:(NSArray *)containers text:(NSAttributedString *)text range:(NSRange)range {
+    return %orig(containers, CLDEmojiRefont(text), range);
+}
+%end
+%end
+
+%group EmojiFont
 %hook UITextView
 - (void)setFont:(UIFont *)f {
     if (f && CLDHasEmoji(((UITextView *)self).text)) f = CLDEmojiApply(f);
@@ -528,38 +663,7 @@ static UIFont *CLDLabelBase(id label, UIFont *f) {
     %orig(u);
 }
 %end
-%hook UIButton
-- (void)setTitle:(NSString *)t forState:(UIControlState)state {
-    %orig;
-    if (!CLDHasEmoji(t)) return;
-    UILabel *l = ((UIButton *)self).titleLabel;
-    UIFont *f = l.font, *g = CLDEmojiApply(f);
-    if (g && g != f) l.font = g;
-}
-- (void)setAttributedTitle:(NSAttributedString *)t forState:(UIControlState)state {
-    NSAttributedString *u = CLDEmojiRefont(t);
-    %orig(u, state);
-}
-%end
 %hook UITextField
-- (void)setFont:(UIFont *)f {
-    UIFont *g = CLDEmojiApply(f);
-    %orig(g);
-}
-%end
-%hook YYLabel
-- (void)setAttributedText:(NSAttributedString *)t {
-    NSAttributedString *u = CLDEmojiRefont(t);
-    %orig(u);
-}
-- (void)setText:(NSString *)t {
-    %orig;
-    if (!CLDHasEmoji(t)) return;
-    id me = (id)self;
-    NSAttributedString *a = [me respondsToSelector:@selector(attributedText)] ? [me attributedText] : nil;
-    NSAttributedString *u = CLDEmojiRefont(a);
-    if (u && u != a) [me setAttributedText:u];
-}
 - (void)setFont:(UIFont *)f {
     UIFont *g = CLDEmojiApply(f);
     %orig(g);
@@ -641,7 +745,7 @@ static UIFont *CLDLabelBase(id label, UIFont *f) {
     if (e.length) {
         CGFloat h = ((UIView *)self).bounds.size.height;
         ((void (*)(id, SEL, id, id, BOOL))objc_msgSend)(self, @selector(configureWithSystemEmoji:font:officialEmojiEnabled:), e,
-                                                       [UIFont systemFontOfSize:h > 4 ? h * 0.8 : 17], NO);
+                                                       CLDEmojiFontAt(h > 4 ? h * 0.8 : 17), NO);
         return;
     }
     %orig;
@@ -652,7 +756,7 @@ static UIFont *CLDLabelBase(id label, UIFont *f) {
     if (e.length) {
         CGFloat h = ((UIView *)self).bounds.size.height;
         ((void (*)(id, SEL, id, id, BOOL))objc_msgSend)(self, @selector(configureWithSystemEmoji:font:officialEmojiEnabled:), e,
-                                                       [UIFont systemFontOfSize:h > 4 ? h * 0.8 : 17], NO);
+                                                       CLDEmojiFontAt(h > 4 ? h * 0.8 : 17), NO);
         return;
     }
     %orig;
@@ -660,14 +764,16 @@ static UIFont *CLDLabelBase(id label, UIFont *f) {
 - (void)configureWithSystemEmoji:(id)emoji font:(UIFont *)font officialEmojiEnabled:(BOOL)on {
     // 0.84 (owner: «когда реакции ставишь, шрифт эмодзи не применяется»): a cascade alone loses to
     // Apple Color Emoji — a pure emoji gets OUR font as its primary font.
-    UIFont *ef = [emoji isKindOfClass:NSString.class] && CLDSeqIsEmoji(emoji) ? CLDEmojiFontAt(font.pointSize > 4 ? font.pointSize : 20) : nil;
+    UIFont *ef = [emoji isKindOfClass:NSString.class] && CLDSeqIsEmoji(emoji) ? CLDEmojiAlone(font, 20, ((UIView *)self).bounds.size.height) : nil;
     %orig(emoji, ef ?: CLDEmojiApply(font), NO);
 }
 - (void)configureWithQuickEmoji:(id)emoji font:(UIFont *)font officialEmojiEnabled:(BOOL)on {
-    %orig(emoji, CLDEmojiApply(font), NO);
+    UIFont *ef = [emoji isKindOfClass:NSString.class] && CLDSeqIsEmoji(emoji) ? CLDEmojiAlone(font, 20, ((UIView *)self).bounds.size.height) : nil;
+    %orig(emoji, ef ?: CLDEmojiApply(font), NO);
 }
 - (void)configureWithSystemEmoji:(id)emoji font:(UIFont *)font {
-    %orig(emoji, CLDEmojiApply(font));
+    UIFont *ef = [emoji isKindOfClass:NSString.class] && CLDSeqIsEmoji(emoji) ? CLDEmojiAlone(font, 20, ((UIView *)self).bounds.size.height) : nil;
+    %orig(emoji, ef ?: CLDEmojiApply(font));
 }
 %end
 // The reaction bar (long press on a message): each cell knows its emoji AND its picture's URL.
@@ -794,13 +900,15 @@ static void CLDRefontField(id fr) {
     if (CLDSeqIsEmoji(e)) return NO;   // shown as text — in our font
     return %orig;
 }
-+ (void)loadRecommendImageIntoImageView:(UIImageView *)iv forEmojiId:(id)emojiId systemEmoji:(NSString *)e placeholder:(UIImage *)ph completion:(id)done {
+// 2.1.138 (outside report on 2.3.1, Saved 321538 №5): returns a BOOL that TikTok uses to pick the picture or the text; the
+// hook kept it void. YES when the font's picture was put in, else the original's answer.
++ (BOOL)loadRecommendImageIntoImageView:(UIImageView *)iv forEmojiId:(id)emojiId systemEmoji:(NSString *)e placeholder:(UIImage *)ph completion:(id)done {
     if ([iv isKindOfClass:UIImageView.class] && CLDSeqIsEmoji(e)) {
         CGSize sz = iv.bounds.size.width > 4 ? iv.bounds.size : CGSizeMake(64, 64);
         UIImage *mine = CLDEmojiPicture(e, sz);
-        if (mine) { iv.image = mine; return; }
+        if (mine) { iv.image = mine; return YES; }
     }
-    %orig;
+    return %orig;
 }
 %end
 // 2.1.23 (owner: «в комментах таббар эмодзи вставляет эмодзи тиктоковские, а не эмодзи шрифта»): the emoji bar over the
@@ -885,7 +993,7 @@ static void CLDBarRepaint(id bar) {
         for (int n = 0; q.count && n < 40; n++) {
             UIView *x = q.firstObject; [q removeObjectAtIndex:0];
             if ([x isKindOfClass:UILabel.class] && CLDHasEmoji(((UILabel *)x).text)) {
-                UIFont *ef = CLDEmojiFontAt(((UILabel *)x).font.pointSize ?: 24);
+                UIFont *ef = CLDEmojiIsRun(((UILabel *)x).font) ? nil : CLDEmojiAlone(((UILabel *)x).font, 24, x.bounds.size.height);
                 if (ef) ((UILabel *)x).font = ef;
             }
             [q addObjectsFromArray:x.subviews];
@@ -901,16 +1009,6 @@ static void CLDBarRepaint(id bar) {
 }
 %end
 
-// Comments are laid out ahead of time into a YYTextLayout and handed to the label as is
-// (-setTextLayout:), past every label hook: the text is refonted when the layout is made.
-%hook YYTextLayout
-+ (id)layoutWithContainer:(id)container text:(NSAttributedString *)text range:(NSRange)range {
-    return %orig(container, CLDEmojiRefont(text), range);
-}
-+ (id)layoutWithContainers:(NSArray *)containers text:(NSAttributedString *)text range:(NSRange)range {
-    return %orig(containers, CLDEmojiRefont(text), range);
-}
-%end
 
 %hook UIFont
 + (UIFont *)systemFontOfSize:(CGFloat)size {
@@ -942,6 +1040,73 @@ static void CLDBarRepaint(id bar) {
     return CLDEmojiApply(f);
 }
 %end
+
+// 19.12, 2.1.164 (owner, Saved 331762: «иногда так обрезаются эмодзи», photo: a lone 🔥 in Twemoji cut flat on the top,
+// the right and the bottom): a message of emoji only is drawn big without a bubble (AWEIMTextMessageCellView,
+// shouldShowBigEmojisWithoutBubble). Its YYLabel paints into a picture exactly its own size, and TikTok sizes that label
+// for Apple's emoji; a chosen emoji font paints a little past the glyph's box, and that part was cut off. Such a label
+// gets room where it does not move the text: on the right (YYLabel draws from its left edge) and, for the vertical
+// alignment it has, above / below (centred text: both, by the same amount). Its holders stop clipping it — given back
+// when the cell shows an ordinary message again.
+// 22.12 (owner: «зависание в лс, при попытке ответить, напечатать, нажать на стикеры»): the label was grown after TikTok had
+// laid the cell out, so every pass wrote two sizes one after the other (TikTok's, then ours), and a changed size asks for the
+// next pass: with such a message on screen the chat's layout never settled. The room now goes into the numbers TikTok itself
+// lays the label out from (p_contentLabelFrame…, only while p_updateLayout runs): one size, the same on every pass.
+static const void *kEmojiUnclipKey = &kEmojiUnclipKey;
+static __unsafe_unretained id gEmojiRoomCell;   // the cell being laid out now, compared only
+static CGFloat gEmojiRoom;
+static NSInteger gEmojiRoomAlign;               // YYTextVerticalAlignment: 0 top, 1 centre, 2 bottom
+static BOOL CLDEmojiIsBig(UIView *cell) {
+    NSNumber *big = CLDSafeKV(CLDSafeKV(cell, @"textCellViewModel"), @"shouldShowBigEmojisWithoutBubble");
+    return [big respondsToSelector:@selector(boolValue)] && [big boolValue];
+}
+static void CLDEmojiUnclip(UIView *cell) {
+    UIView *label = CLDSafeKV(cell, @"contentLabel");
+    if (![label isKindOfClass:UIView.class]) return;
+    NSHashTable *unclipped = objc_getAssociatedObject(cell, kEmojiUnclipKey);
+    if (!CLDEmojiIsBig(cell)) {
+        for (UIView *v in unclipped.allObjects) v.clipsToBounds = YES;
+        [unclipped removeAllObjects];
+        return;
+    }
+    if (!unclipped) {
+        unclipped = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(cell, kEmojiUnclipKey, unclipped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    for (UIView *v = label.superview; v && v != cell.superview; v = v.superview)
+        if (v.clipsToBounds) { v.clipsToBounds = NO; [unclipped addObject:v]; }
+}
+@interface AWEIMTextMessageCellView : UIView
+- (CGFloat)p_contentLabelFrameH;
+@end
+%hook AWEIMTextMessageCellView
+- (void)p_updateLayout {
+    CGFloat room = 0;
+    @try {
+        if (CLDEmojiIsBig((UIView *)self)) {
+            CGFloat h = [(AWEIMTextMessageCellView *)self p_contentLabelFrameH];
+            if (h >= 8) {
+                room = ceil(h * 0.2);
+                NSNumber *va = CLDSafeKV(CLDSafeKV(self, @"contentLabel"), @"textVerticalAlignment");
+                gEmojiRoomAlign = [va respondsToSelector:@selector(integerValue)] ? va.integerValue : 1;
+                static int told;
+                if (told++ < 2) CLDLog(@"emoji font: room %.0f for a big-emoji message (%.0f high, align %ld)", room, h, (long)gEmojiRoomAlign);
+            }
+        }
+    } @catch (__unused NSException *e) { room = 0; }
+    if (room <= 0) { %orig; return; }
+    gEmojiRoom = room;
+    gEmojiRoomCell = self;
+    @try { %orig; } @finally { gEmojiRoomCell = nil; }
+}
+- (CGFloat)p_contentLabelFrameW { CGFloat w = %orig; return gEmojiRoomCell == self ? w + gEmojiRoom : w; }
+- (CGFloat)p_contentLabelFrameY { CGFloat y = %orig; return gEmojiRoomCell == self && gEmojiRoomAlign ? y - gEmojiRoom : y; }
+- (CGFloat)p_contentLabelFrameH { CGFloat h = %orig; return gEmojiRoomCell == self ? h + gEmojiRoom * (gEmojiRoomAlign == 1 ? 2 : 1) : h; }
+- (void)layoutSubviews {
+    %orig;
+    @try { CLDEmojiUnclip((UIView *)self); } @catch (__unused NSException *e) {}
+}
+%end
 %end
 
 BOOL CLDModDisabled(void);
@@ -950,6 +1115,14 @@ BOOL CLDModDisabled(void);
     @autoreleasepool {
         gEmojiCache = [NSCache new];
         CLDEmojiEnsure();
+        if (gEmojiDesc) gRunPS = gEmojiDesc.postscriptName;
+        else {
+            CLDSettings *s = CLDSettings.shared;
+            BOOL own = [s boolForKey:@"feature.globalFont"] && ([s integerForKey:@"font.scalePct"] > 102 || [s integerForKey:@"font.family"] == 4);
+            if (own) gRunPS = [CLDAppleEmojiAt(17).fontName copy];
+            gAppleRuns = gRunPS != nil;
+        }
+        if (gRunPS) %init(EmojiRuns);
         if (gEmojiDesc) %init(EmojiFont, CLDIMEmojiView = CLDIMEmojiClass());
     }
 }

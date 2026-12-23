@@ -136,13 +136,15 @@ BOOL CLDInVideoEditor(UIView *v) {
     UIView *input = n.object;
     if (![input isKindOfClass:UIView.class] || !input.window) return;
     if (CLDInVideoEditor(input)) return;
+    // 21.12 (Saved 332797, the DM hang while typing): with the effect off nothing is kept — the DM field's whole attributed
+    // text (mentions, stickers) was copied twice on every letter for nothing
+    NSInteger style = [self style];
+    if (style <= 0) return;
     NSString *now = [self textOf:input];
     NSString *was = objc_getAssociatedObject(input, kPrevTextKey) ?: @"";
     NSAttributedString *wasAttr = objc_getAssociatedObject(input, kPrevAttrKey);
     objc_setAssociatedObject(input, kPrevTextKey, now, OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(input, kPrevAttrKey, [self attributedOf:input], OBJC_ASSOCIATION_COPY_NONATOMIC);
-    NSInteger style = [self style];
-    if (style <= 0) return;
     id<UITextInput> ti = (id<UITextInput>)input;
     BOOL secure = [input respondsToSelector:@selector(isSecureTextEntry)] && [(id)input isSecureTextEntry];
     NSUInteger gone = now.length < was.length ? was.length - now.length : 0;
@@ -407,15 +409,31 @@ BOOL CLDInVideoEditor(UIView *v) {
     return g;
 }
 
+// The comment box and the live chat's field: their view or a view controller above them says so in its class name.
++ (BOOL)wantsTextKit1:(UIView *)input {
+    int depth = 0;
+    for (UIResponder *r = input; r && depth < 40; r = r.nextResponder, depth++) {
+        NSString *cn = NSStringFromClass(r.class);
+        if ([cn containsString:@"IM"] || [cn containsString:@"Chat"] || [cn containsString:@"Message"] || [cn containsString:@"Conversation"]) return NO;
+        if ([cn containsString:@"Comment"] || [cn containsString:@"Live"]) return YES;
+    }
+    return NO;
+}
+
 + (void)began:(NSNotification *)n {
     UIView *input = n.object;
     if (![input isKindOfClass:UIView.class]) return;
     // 2.1.52 (owner's video 3): a text view on TextKit 2 draws its letters in fragment views the effect's mask cannot
     // reach (the comment box: plain letters; the live chat's field: animated). Asking for its layout manager puts it on
     // TextKit 1 (Apple's own switch), whose text container view the effect works with.
-    if ([self style] > 0 && [input isKindOfClass:UITextView.class] && !CLDInVideoEditor(input)) {
+    // 2.1.107 (owner: «зависает всё при печати в ЛС»; support chat: «зависания, когда пытаюсь сделать ответ другу в чате»):
+    // that switch, made while a field is already being edited, is what Apple warns can stall a text view — the direct-message
+    // field (it grows with the text and holds mentions and stickers) was switched each time it got the focus. Only the two
+    // fields it was made for are switched now; any other TextKit 2 field types without the effect.
+    if ([self style] > 0 && [input isKindOfClass:UITextView.class] && !CLDInVideoEditor(input) && [self wantsTextKit1:input]) {
         @try { (void)((UITextView *)input).layoutManager; } @catch (__unused NSException *e) {}
     }
+    if ([self style] <= 0) return;
     objc_setAssociatedObject(input, kPrevTextKey, [self textOf:input], OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(input, kPrevAttrKey, [self attributedOf:input], OBJC_ASSOCIATION_COPY_NONATOMIC);
 }

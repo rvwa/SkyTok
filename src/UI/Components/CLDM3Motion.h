@@ -1,0 +1,33 @@
+// SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+// The menu's motion in one place: the reference's curves (Motion.java, DisclosureBody.java), its springs (M3Type.java) and
+// a clock that stops by itself.
+#pragma once
+#import <UIKit/UIKit.h>
+
+// y of cubic-bezier(x1, y1, x2, y2) at the time x (0…1)
+CGFloat CLDCurveAt(CGFloat x1, CGFloat y1, CGFloat x2, CGFloat y2, CGFloat x);
+
+typedef NS_ENUM(NSInteger, CLDCurve) {
+    CLDCurveOut,      // .25, 1, .5, 1
+    CLDCurveIn,       // .3, 0, .8, .15
+    CLDCurveBoth,     // .4, 0, .2, 1
+    CLDCurveEM,       // .05, .7, .1, 1    emphasized-decelerate
+    CLDCurveE,        // .2, 0, 0, 1       emphasized
+    CLDCurveExit,     // .4, 0, 1, 1
+};
+CGFloat CLDCurveValue(CLDCurve curve, CGFloat x);
+UICubicTimingParameters *CLDCurveTiming(CLDCurve curve);
+CAMediaTimingFunction *CLDCurveFunction(CLDCurve curve);
+
+// the reference's spatial spring over its 0…1 time: 1 − e^(−6.2t)(cos 8.8t + 0.7045 sin 8.8t)
+CGFloat CLDSpatial(CGFloat t);
+// Android's OvershootInterpolator, O(s): 1 + (t − 1)²((s + 1)(t − 1) + s)
+CGFloat CLDOver(CGFloat s, CGFloat t);
+
+// Reduce Motion: the Material 3 menu shows the final state at once (the other designs keep the owner's rule of 2.1.31)
+BOOL CLDMenuCalm(void);
+
+// Runs `step` with 0…1 once a frame for `seconds`, then `done`. A run started for the same owner and key replaces the one
+// before it; it ends with its owner.
+void CLDMotionRun(NSObject *owner, NSString *key, CFTimeInterval seconds, void (^step)(CGFloat x), void (^done)(void));
+void CLDMotionStop(NSObject *owner, NSString *key);

@@ -9,7 +9,8 @@ public:
 	~ZMachO();
 
 public:
-	bool Init(const char* szFile);
+	// bReadOnly (SkyTok 1.4.17): map the file read-only; only for a binary nothing is injected into.
+	bool Init(const char* szFile, bool bReadOnly = false);
 	bool InitV(const char* szPath, ...);
 	bool Free();
 	void PrintInfo();
@@ -24,10 +25,11 @@ public:
 	void RemoveDylibs(const set<string>& setDylibs);
 
 private:
-	bool OpenFile(const char* szPath);
+	bool OpenFile(const char* szPath, bool bReadOnly = false);
+	bool RemapWritable();
 	bool CloseFile();
 
-	bool NewArchO(uint8_t* pBase, uint32_t uLength);
+	bool NewArchO(uint8_t* pBase, uint32_t uLength, uint32_t uFileOffset);
 	void FreeArchOes();
 	bool ReallocCodeSignSpace();
 
@@ -36,5 +38,6 @@ private:
 	string			m_strFile;
 	uint8_t*		m_pBase;
 	bool			m_bCSRealloced;
+	bool			m_bReadOnly;
 	vector<ZArchO*> m_arrArchOes;
 };

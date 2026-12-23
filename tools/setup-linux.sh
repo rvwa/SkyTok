@@ -3,7 +3,7 @@
 # One-time environment for SkyTok/Claudetok on CachyOS (or any Linux with podman + distrobox).
 # Recreates the old WSL Ubuntu 24.04 setup as a distrobox container "skytok" (shared $HOME, same paths).
 #   host:      sudo pacman -S --needed podman distrobox zip
-#   then:      bash ~/Claudetok/tools/setup-linux.sh            (creates the box, runs itself inside)
+#   then:      bash ~/SkyTok/tools/setup-linux.sh            (creates the box, runs itself inside)
 # Expects SDKs unpacked from the backup in $SKYTOK_EXTRAS/sdks (default ~/.skytok-extract/extras/sdks).
 set -u
 BOX=skytok
@@ -73,7 +73,7 @@ if [ ! -x "$HOME/.local/bin/cyan" ]; then
 fi
 
 echo "== Swift toolchain for the patcher"
-bash "$HOME/Claudetok/patcher/scripts/setup-toolchain.sh" || exit 1
+bash "$HOME/SkyTok/patcher/scripts/setup-toolchain.sh" || exit 1
 
 echo "== versions"
 "$THEOS/toolchain/linux/iphone/bin/clang" --version | head -1

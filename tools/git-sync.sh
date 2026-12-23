@@ -60,7 +60,7 @@ rsync -a --exclude '.theos' --exclude '*.o' --exclude '*.dylib' --exclude '*.ipa
       --exclude 'release/repo/' --exclude 'node_modules' --exclude '*.p12' --exclude '*.mobileprovision' --exclude '*.a2s' \
       --exclude '.write-token*' --exclude '*token*' --exclude '.wrangler' --exclude '.env' --exclude '.env.*' --exclude '*.pem' \
       --exclude '*.key' --exclude '.dev.vars' --exclude 'wrangler-account.json' --exclude '.last-release' \
-      --exclude '__pycache__' --exclude '*.pyc' \
+      --exclude '__pycache__' --exclude '*.pyc' --exclude '.build' \
       "$ROOT/src" "$ROOT/patcher" "$ROOT/server" "$ROOT/tools" "$E/"
 # 2.1.8 (security report: two badge write tokens and Cloudflare / Apple data were in the public repo): no dot-files of
 # the server folders at all, whatever their name.

@@ -15,6 +15,8 @@ struct ProvisionInfo: Equatable {
     let deviceCount: Int?        // nil = ProvisionsAllDevices (enterprise)
     let isDevelopment: Bool
     let developerCertificates: [Data]
+    /// 1.4.3: the App Groups the profile carries (com.apple.security.application-groups).
+    var appGroups: [String] = []
 
     /// Bundle-id part of application-identifier.
     var appIDPattern: String {
@@ -27,6 +29,17 @@ struct ProvisionInfo: Equatable {
         if p == "*" { return true }
         if p.hasSuffix(".*") { return bundleID.hasPrefix(String(p.dropLast(1))) }
         return p == bundleID
+    }
+
+    /// 1.4.13 (support chat 06.12: SkyClient «Профиль не подходит к app.giraffe8913.agate4338»): the bundle ID an app is
+    /// signed with when its own does not fit this profile. Only a wildcard profile of another prefix (TEAM.com.me.*) can
+    /// take it, as <prefix>.<the app's last part>; its extensions follow (zsign renames them). A profile made for one app
+    /// fits no other (nil): taking its ID would put this app in place of that one.
+    func fittingBundleID(for wanted: String) -> String? {
+        if allows(bundleID: wanted) { return wanted }
+        let p = appIDPattern
+        guard p.hasSuffix(".*"), p.count > 2 else { return nil }
+        return String(p.dropLast(1)) + (wanted.split(separator: ".").last.map(String.init) ?? "app")
     }
 
     static func parse(_ data: Data) throws -> ProvisionInfo {
@@ -51,7 +64,8 @@ struct ProvisionInfo: Equatable {
             expires: exp,
             deviceCount: all ? nil : (dict["ProvisionedDevices"] as? [String])?.count ?? 0,
             isDevelopment: ent["get-task-allow"] as? Bool ?? false,
-            developerCertificates: dict["DeveloperCertificates"] as? [Data] ?? []
+            developerCertificates: dict["DeveloperCertificates"] as? [Data] ?? [],
+            appGroups: ent["com.apple.security.application-groups"] as? [String] ?? []
         )
     }
 }
@@ -142,6 +156,15 @@ enum CertificateStore {
         try write(.password, Data(password.utf8))
         try write(.provision, provision)
         return identity
+    }
+
+    /// 1.4.9 (owner 07.12: «если у тебя добавлен сертификат, ты прям внутри приложения его обновить можешь»): a new profile
+    /// alone (a new expiry date, new devices) or a new .p12 alone; what is not given comes from the Keychain.
+    static func update(p12 newP12: Data?, password newPassword: String, provision newProvision: Data?) throws -> SigningIdentity {
+        guard let oldP12 = read(.p12), let oldPw = read(.password), let oldProv = read(.provision) else { throw SigningError.notConfigured }
+        let p12 = newP12 ?? oldP12
+        let password = newP12 != nil ? newPassword : String(decoding: oldPw, as: UTF8.self)
+        return try save(p12: p12, password: password, provision: newProvision ?? oldProv)
     }
 
     static func load() -> SigningIdentity? {

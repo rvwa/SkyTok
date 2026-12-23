@@ -98,7 +98,7 @@ struct Review: Codable, Equatable, Identifiable {
 
 struct ReviewsPage: Codable, Equatable {
     let summary: Rating
-    let items: [Review]
+    var items: [Review]
 }
 
 struct Product: Codable, Equatable, Identifiable {
@@ -113,10 +113,32 @@ struct Product: Codable, Equatable, Identifiable {
     let description: [String: String]
     var verified: Bool? = nil
     var rating: Rating?
+    /// 1.4.22 (server store.mjs): the author's banner, a site link, and whether it came from a submission.
+    var banner: String? = nil
+    var site: String? = nil
+    var community: Bool? = nil
+    /// 1.4.23: «Sky» (the first tab: our own and what the owner put there), a short line, the licence, the bundle
+    /// (for apps from requests), and the author's buttons on the page.
+    var official: Bool? = nil
+    var summary: [String: String]? = nil
+    var license: String? = nil
+    var bundle: String? = nil
+    var buttons: [PageButton]? = nil
+    /// In «Непроверенные» (/store/unreviewed.json): nobody has reviewed it yet.
+    var unreviewed: Bool? = nil
 
     var localizedDescription: String {
         description[L10n.language.rawValue] ?? description["ru"] ?? description.values.first ?? ""
     }
+    /// The line under the name in a list: the summary when there is one, else the description.
+    var localizedSummary: String {
+        let s = summary?[L10n.language.rawValue] ?? summary?["ru"] ?? summary?.values.first ?? ""
+        return s.isEmpty ? localizedDescription : s
+    }
+    /// In the «Sky» tab: the built-in ones and those the owner put there.
+    var isSky: Bool { official == true || community != true }
+    /// «Все» is ordered by reviews: the average, then how many there are.
+    var reviewScore: (Double, Int) { (rating.map { $0.count > 0 ? $0.avg : 0 } ?? 0, rating?.count ?? 0) }
 
     /// Shown before the catalog comes from the server, and when it can't be reached.
     static let skytok = Product(
@@ -171,7 +193,8 @@ enum AccountAPI {
             guard let s = session else { throw AccountError.loginRequired }
             req.setValue("Bearer \(s)", forHTTPHeaderField: "authorization")
         }
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        // 1.4.21 (review P1): the session goes only to the server's own origin, never through a redirect elsewhere
+        let (data, resp) = try await SecureHTTP.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 && auth { throw AccountError.loginRequired }
         if code >= 400 && code != 410 && code != 404 {
@@ -228,6 +251,11 @@ final class AccountStore: ObservableObject {
     @Published var user: AccountUser?
     @Published var isOwner = false
     @Published var loggingIn = false
+    /// 1.4.3 (server 2.1.63): the code SkyTok asks for when the sign-in is confirmed from another network.
+    @Published var loginPin: String?
+    /// 1.4.7 (owner 06.12: «если патчер не может открыть SkyTok, например он в LiveContainer»): the sign-in waits for
+    /// the code to be typed in SkyTok («Войти по коду», server login/manual) instead of failing.
+    @Published var manualLogin = false
     @Published var error: String?
     @Published var products: [Product] = [.skytok]
     @Published var reviews: [String: ReviewsPage] = [:]
@@ -237,14 +265,51 @@ final class AccountStore: ObservableObject {
     /// 1.3.4: the account was verified in SkyTok when it signed in (the beta needs that).
     @Published var verified = UserDefaults.standard.bool(forKey: "account.verified")
 
-    private var pending: (code: String, secret: String)?
+    private var pending: (code: String, secret: String)? { didSet { savePending() } }
     private var pollTask: Task<Void, Never>?
+    /// 1.4.16 (owner 10.12: «не работает вход по коду в скайстор, код каждый раз меняется»): one sign-in, and so one code, for
+    /// its whole 10 minutes. It is kept on disk (iOS may close SkyStore while the code is typed in SkyTok), a new tap on
+    /// «Войти» reuses it, and SkyTok answering «cancel» no longer ends it: the code can still be typed in SkyTok by hand.
+    private struct SavedLogin: Codable { let code: String; let secret: String; let pin: String?; let at: Date }
+    private static let savedKey = "account.pendingLogin"
+    private static let loginLife: TimeInterval = 9.5 * 60   // the server keeps a sign-in 10 minutes
+    private var pendingAt = Date()
+    /// 1.4.21 (review P2): the sign-in's secret and PIN live in this device's Keychain (ThisDeviceOnly), not in UserDefaults,
+    /// and only while the sign-in lives: cancelled, expired or finished, the entry is gone.
+    private static let keychainService = "com.skytok.patcher.account"
+    private func savePending() {
+        guard let p = pending, let data = try? JSONEncoder().encode(SavedLogin(code: p.code, secret: p.secret, pin: loginPin, at: pendingAt))
+        else { Keychain.delete(Self.keychainService, Self.savedKey); return }
+        Keychain.write(Self.keychainService, Self.savedKey, data)
+    }
+    private static func savedLogin() -> SavedLogin? {
+        UserDefaults.standard.removeObject(forKey: savedKey)   // 1.4.20 and older kept it here
+        guard let d = Keychain.read(keychainService, savedKey), let s = try? JSONDecoder().decode(SavedLogin.self, from: d) else { return nil }
+        let age = Date().timeIntervalSince(s.at)
+        guard age >= -60, age < loginLife else { Keychain.delete(keychainService, savedKey); return nil }
+        return s
+    }
     private var people: [String: PublicUser] = [:]
 
+    static let sessionCheck = Notification.Name("skystore.sessionCheck")
+    private var sessionObserver: NSObjectProtocol?
+
     init() {
+        sessionObserver = NotificationCenter.default.addObserver(forName: Self.sessionCheck, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.refresh() }
+        }
         if let d = UserDefaults.standard.data(forKey: "account.user") { user = try? JSONDecoder().decode(AccountUser.self, from: d) }
         isOwner = UserDefaults.standard.bool(forKey: "account.owner")
         if AccountAPI.session == nil { user = nil }
+        // a sign-in still running when SkyStore was closed goes on with the same code
+        if let s = Self.savedLogin() {
+            pendingAt = s.at
+            loginPin = s.pin
+            pending = (s.code, s.secret)
+            loggingIn = true
+            manualLogin = s.pin != nil
+            poll()
+        }
     }
 
     var loggedIn: Bool { user != nil }
@@ -284,15 +349,42 @@ final class AccountStore: ObservableObject {
     }
 
     /// 1.4.1: like / dislike someone's review (the same tap again takes the vote back).
+    /// 1.4.22 (owner 18.12): the vote and the counts change at once; the server's answer sets the exact counts, and an
+    /// error puts the row back as it was.
     func react(_ product: String, _ r: Review, _ vote: String) async {
         guard user != nil else { return fail(AccountError.loginRequired) }
-        let next: Any = r.mine == vote ? NSNull() : vote
+        guard let i = reviews[product]?.items.firstIndex(where: { $0.uid == r.uid }), let before = reviews[product]?.items[i] else { return }
+        let next: String? = before.mine == vote ? nil : vote
+        var after = before
+        if before.mine == "like" { after.likes = max(0, (after.likes ?? 0) - 1) }
+        if before.mine == "dislike" { after.dislikes = max(0, (after.dislikes ?? 0) - 1) }
+        if next == "like" { after.likes = (after.likes ?? 0) + 1 }
+        if next == "dislike" { after.dislikes = (after.dislikes ?? 0) + 1 }
+        after.mine = next
+        // 1.4.26 (owner 20.12): the owner's like on Sky products (the author's on an app from requests) is the
+        // «понравилось» mark; the server confirms it below
+        if let p = products.first(where: { $0.id == product }) {
+            let marker: String? = p.community == true ? p.author.uid : (isOwner ? user?.uid : nil)
+            if let marker, marker == user?.uid { after.liked = next == "like" }
+        }
+        withAnimation(Motion.spatialFast) { reviews[product]?.items[i] = after }
+        Haptics.selection()
+        let at = { self.reviews[product]?.items.firstIndex(where: { $0.uid == r.uid }) }
         do {
-            try await AccountAPI.call("POST", "/reviews/\(product)/react", body: ["uid": r.uid, "vote": next], auth: true)
-            Haptics.selection()
-            await loadReviews(product)
-        } catch { fail(error) }
+            let (d, _) = try await AccountAPI.call("POST", "/reviews/\(product)/react", body: ["uid": r.uid, "vote": next ?? NSNull()], auth: true)
+            if let j = try? JSONDecoder().decode(ReactResult.self, from: d), let k = at() {
+                reviews[product]?.items[k].likes = j.likes
+                reviews[product]?.items[k].dislikes = j.dislikes
+                reviews[product]?.items[k].mine = j.mine
+                if let liked = j.liked { withAnimation(Motion.spatialFast) { reviews[product]?.items[k].liked = liked } }
+            }
+        } catch {
+            if let k = at() { withAnimation(Motion.spatialFast) { reviews[product]?.items[k] = before } }
+            fail(error)
+        }
     }
+
+    private struct ReactResult: Codable { let likes: Int; let dislikes: Int; let mine: String?; let liked: Bool? }
 
     /// 1.4.1: the owner pins a review, answers it or marks «небесному понравилось».
     func ownerAction(_ product: String, _ r: Review, _ body: [String: Any]) async {
@@ -323,15 +415,29 @@ final class AccountStore: ObservableObject {
     func login() async {
         error = nil
         loggingIn = true
+        // the same sign-in while it lives: its code does not change
+        if let p = pending, Date().timeIntervalSince(pendingAt) < Self.loginLife,
+           let url = URL(string: "skytok://patcher-login?code=\(p.code)") {
+            if !(await UIApplication.shared.open(url)), loginPin != nil { manualLogin = true }
+            poll()
+            return
+        }
         let secret = Data((0..<32).map { _ in UInt8.random(in: 0...255) }).map { String(format: "%02x", $0) }.joined()
         let h = SHA256.hash(data: Data(secret.utf8)).map { String(format: "%02x", $0) }.joined()
         do {
             let (d, _) = try await AccountAPI.call("POST", "/account/login/start", body: ["h": h])
-            guard let code = (try JSONSerialization.jsonObject(with: d) as? [String: Any])?["code"] as? String,
+            let obj = try JSONSerialization.jsonObject(with: d) as? [String: Any]
+            guard let code = obj?["code"] as? String,
                   let url = URL(string: "skytok://patcher-login?code=\(code)") else { throw AccountError.server("code") }
+            loginPin = obj?["pin"] as? String
+            pendingAt = Date()
             pending = (code, secret)
+            manualLogin = false
             let opened = await UIApplication.shared.open(url)
-            if !opened { pending = nil; throw AccountError.noSkyTok }
+            if !opened {
+                guard loginPin != nil else { pending = nil; throw AccountError.noSkyTok }
+                manualLogin = true
+            }
             poll()
         } catch {
             loggingIn = false
@@ -341,9 +447,12 @@ final class AccountStore: ObservableObject {
 
     func cancelLogin() {
         pollTask?.cancel()
-        if let p = pending { Task { try? await AccountAPI.call("POST", "/account/login/cancel", body: ["code": p.code]) } }
+        // 1.4.21: the secret proves this SkyStore started the sign-in (server 18.12 cancels only with it)
+        if let p = pending { Task { try? await AccountAPI.call("POST", "/account/login/cancel", body: ["code": p.code, "secret": p.secret]) } }
         pending = nil
         loggingIn = false
+        loginPin = nil
+        manualLogin = false
     }
 
     /// skytokpatcher://login?code=… (the mod sends the user back), skytokpatcher://account (back from Telegram).
@@ -352,9 +461,16 @@ final class AccountStore: ObservableObject {
         switch url.host {
         case "login":
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            // 1.4.4 (own audit): only the link for this sign-in counts; a foreign link neither cancels nor claims it
+            let code = items.first(where: { $0.name == "code" })?.value
+            guard let p = pending, code == nil || code == p.code else { return true }
             if items.contains(where: { $0.name == "cancel" }) {
-                cancelLogin()
-                error = AccountError.cancelled.localizedDescription
+                // SkyTok said no here (not verified yet, or «Нет» in its question): with a code the sign-in waits for it
+                // to be typed in SkyTok by hand, instead of ending and making a new code at the next tap
+                if loginPin != nil { manualLogin = true; error = nil } else {
+                    cancelLogin()
+                    error = AccountError.cancelled.localizedDescription
+                }
             } else if pending != nil {
                 Task { await claim() }
             }
@@ -380,7 +496,8 @@ final class AccountStore: ObservableObject {
     private func poll() {
         pollTask?.cancel()
         pollTask = Task {
-            for _ in 0..<24 {
+            // 1.4.7: as long as the code lives (a sign-in by hand takes longer); 1.4.16: counted from when it was made
+            while Date().timeIntervalSince(pendingAt) < Self.loginLife + 30 {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 if Task.isCancelled || pending == nil { return }
                 if UIApplication.shared.applicationState == .active { await claim() }
@@ -398,6 +515,8 @@ final class AccountStore: ObservableObject {
             let (d, code) = try await AccountAPI.call("POST", "/account/login/claim", body: ["code": p.code, "secret": p.secret])
             if code == 202 { return }
             pending = nil
+            loginPin = nil
+            manualLogin = false
             pollTask?.cancel()
             loggingIn = false
             if code == 410 {

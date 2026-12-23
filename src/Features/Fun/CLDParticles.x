@@ -4,7 +4,9 @@
 // мелкие, и просто падают»). particles.kind: 0 off, 1 snow, 2 leaves, 3 rain, 4 own picture (Documents/skytok/particles/
 // own.png); particles.where: 0 profile and chats, 1 profile, 2 chats. A Core Animation emitter over the screen that takes
 // no touches: the render server moves the flakes, nothing runs per frame in the app.
+#import "CLDPicture.h"
 #import <UIKit/UIKit.h>
+#import <PhotosUI/PhotosUI.h>
 #import <objc/runtime.h>
 #import "CLDSettings.h"
 #import "CLDFiles.h"
@@ -39,7 +41,7 @@ static UIImage *CLDDraw(CGSize s, void (^draw)(CGContextRef c)) {
     f.opaque = NO;
     return [[[UIGraphicsImageRenderer alloc] initWithSize:s format:f] imageWithActions:^(UIGraphicsImageRendererContext *rc) { draw(rc.CGContext); }];
 }
-static UIImage *CLDFlake(void) {
+__attribute__((unused)) static UIImage *CLDFlake(void) {   // the snow before 18.12
     return CLDDraw(CGSizeMake(10, 10), ^(CGContextRef c) {
         CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
         CGFloat comps[] = { 1, 1, 1, 0.95,   1, 1, 1, 0 };
@@ -47,6 +49,36 @@ static UIImage *CLDFlake(void) {
         CGGradientRef g = CGGradientCreateWithColorComponents(sp, comps, locs, 2);
         CGContextDrawRadialGradient(c, g, CGPointMake(5, 5), 0, CGPointMake(5, 5), 5, 0);
         CGGradientRelease(g); CGColorSpaceRelease(sp);
+    });
+}
+// 18.12 (owner, Saved 330951: «частицы — минималистичные, но прикольные, а снег возьми с какого-нибудь твика на iOS»): the
+// snow of the classic iOS snowfall tweaks — three depths (far: small, slow and dim; near: big, soft and quicker), a light
+// wind to one side, and now and then a six-armed crystal close by. Soft round flakes of one picture at three scales.
+static UIImage *CLDSoftFlake(void) {
+    return CLDDraw(CGSizeMake(24, 24), ^(CGContextRef c) {
+        CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[] = { 1, 1, 1, 1,   1, 1, 1, 0.55,   1, 1, 1, 0 };
+        CGFloat locs[] = { 0, 0.45, 1 };
+        CGGradientRef g = CGGradientCreateWithColorComponents(sp, comps, locs, 3);
+        CGContextDrawRadialGradient(c, g, CGPointMake(12, 12), 0, CGPointMake(12, 12), 12, 0);
+        CGGradientRelease(g); CGColorSpaceRelease(sp);
+    });
+}
+static UIImage *CLDCrystal(void) {
+    return CLDDraw(CGSizeMake(22, 22), ^(CGContextRef c) {
+        CGContextSetStrokeColorWithColor(c, [UIColor colorWithWhite:1 alpha:0.95].CGColor);
+        CGContextSetLineWidth(c, 1.3);
+        CGContextSetLineCap(c, kCGLineCapRound);
+        for (int i = 0; i < 6; i++) {
+            CGFloat a = i * M_PI / 3, ca = cos(a), sa = sin(a);
+            CGPoint o = CGPointMake(11, 11), tip = CGPointMake(11 + ca * 9, 11 + sa * 9), mid = CGPointMake(11 + ca * 5.5, 11 + sa * 5.5);
+            CGContextMoveToPoint(c, o.x, o.y); CGContextAddLineToPoint(c, tip.x, tip.y);
+            for (int s = -1; s <= 1; s += 2) {   // the two little branches
+                CGFloat b = a + s * M_PI / 4;
+                CGContextMoveToPoint(c, mid.x, mid.y); CGContextAddLineToPoint(c, mid.x + cos(b) * 3, mid.y + sin(b) * 3);
+            }
+        }
+        CGContextStrokePath(c);
     });
 }
 static UIImage *CLDLeaf(UIColor *col) {
@@ -78,7 +110,7 @@ static UIImage *CLDOwnParticle(void) {
     NSDate *m = [[NSFileManager.defaultManager attributesOfItemAtPath:u.path error:nil] fileModificationDate];
     if (img && [m isEqual:seen]) return img;
     seen = m;
-    img = m ? [UIImage imageWithContentsOfFile:u.path] : nil;
+    img = m ? CLDPictureFile(u.path, 256) : nil;
     return img;
 }
 
@@ -99,15 +131,32 @@ static NSArray<CAEmitterCell *> *CLDCells(NSInteger kind) {
         return e;
     };
     switch (kind) {
-        case 1: [out addObject:cell(CLDFlake(), 4.5, 34, 0.55, 0)]; break;
-        case 2:
-            [out addObject:cell(CLDLeaf([UIColor colorWithRed:0.95 green:0.55 blue:0.2 alpha:1]), 0.9, 40, 0.85, 1.2)];
-            [out addObject:cell(CLDLeaf([UIColor colorWithRed:0.86 green:0.32 blue:0.18 alpha:1]), 0.6, 44, 0.8, 1.4)];
-            [out addObject:cell(CLDLeaf([UIColor colorWithRed:0.62 green:0.7 blue:0.25 alpha:1]), 0.5, 38, 0.8, 1.0)];
+        case 1: {
+            UIImage *soft = CLDSoftFlake();
+            CAEmitterCell *far = cell(soft, 5.5, 22, 0.16, 0), *mid = cell(soft, 2.8, 36, 0.28, 0), *near = cell(soft, 1.0, 58, 0.48, 0);
+            far.alphaRange = 0.2; far.color = [UIColor colorWithWhite:1 alpha:0.55].CGColor; far.lifetime = 22;
+            mid.color = [UIColor colorWithWhite:1 alpha:0.8].CGColor; mid.lifetime = 16;
+            near.color = [UIColor colorWithWhite:1 alpha:0.7].CGColor; near.lifetime = 11;
+            for (CAEmitterCell *e in @[far, mid, near]) { e.xAcceleration = 3.5; e.emissionRange = M_PI / 10; e.yAcceleration = 1.5; }
+            CAEmitterCell *crystal = cell(CLDCrystal(), 0.18, 46, 0.62, 0.5);
+            crystal.xAcceleration = 3.5; crystal.lifetime = 13; crystal.alphaSpeed = -0.02; crystal.scaleRange = 0.15;
+            [out addObjectsFromArray:@[far, mid, near, crystal]];
             break;
+        }
+        // 19.12 (owner, Saved 331607: «убери визуальный шум, настрой размер, прозрачность, плавное затухание»): fewer, a
+        // little smaller and not all equally bright, so the few that fall read as depth rather than clutter
+        case 2: {
+            CAEmitterCell *a = cell(CLDLeaf([UIColor colorWithRed:0.95 green:0.55 blue:0.2 alpha:1]), 0.55, 36, 0.7, 0.8);
+            CAEmitterCell *b = cell(CLDLeaf([UIColor colorWithRed:0.86 green:0.32 blue:0.18 alpha:1]), 0.4, 40, 0.66, 0.9);
+            CAEmitterCell *c = cell(CLDLeaf([UIColor colorWithRed:0.62 green:0.7 blue:0.25 alpha:1]), 0.3, 34, 0.66, 0.7);
+            for (CAEmitterCell *e in @[a, b, c]) { e.color = [UIColor colorWithWhite:1 alpha:0.9].CGColor; e.alphaRange = 0.25; e.xAcceleration = 2.5; }
+            [out addObjectsFromArray:@[a, b, c]];
+            break;
+        }
         case 3: {
-            CAEmitterCell *r = cell(CLDDrop(), 22, 420, 1, 0);
-            r.emissionRange = 0; r.velocityRange = 60; r.lifetime = 3; r.alphaSpeed = 0; r.scaleRange = 0.2;
+            CAEmitterCell *r = cell(CLDDrop(), 14, 420, 0.85, 0);
+            r.emissionRange = 0; r.velocityRange = 70; r.lifetime = 3; r.alphaSpeed = -0.12; r.scaleRange = 0.25;
+            r.color = [UIColor colorWithWhite:1 alpha:0.6].CGColor; r.alphaRange = 0.25;
             [out addObject:r];
             break;
         }
@@ -115,7 +164,9 @@ static NSArray<CAEmitterCell *> *CLDCells(NSInteger kind) {
             UIImage *own = CLDOwnParticle();
             if (!own) break;
             CGFloat s = 16 / MAX(own.size.width, own.size.height);   // small: about 16 pt
-            [out addObject:cell(own, 1.6, 40, s, 0.6)];
+            CAEmitterCell *o = cell(own, 1.1, 36, s, 0.5);
+            o.alphaRange = 0.2; o.scaleRange = s * 0.3;
+            [out addObject:o];
             break;
         }
     }
@@ -148,6 +199,8 @@ static NSArray<CAEmitterCell *> *CLDCells(NSInteger kind) {
     CAEmitterLayer *e = (CAEmitterLayer *)self.layer;
     double density = CLDParticleMul(@"particles.density", 0.25, 3), speed = CLDParticleMul(@"particles.speed", 0.3, 3);
     e.birthRate = (float)(density * ([CLDSettings.shared perfMode] ? 0.5 : 1));   // «Режим производительности»: half as many
+    // 19.12 (Saved 331607): with Reduce Motion they stay (the owner's choice) but fewer and slower
+    if (UIAccessibilityIsReduceMotionEnabled()) { e.birthRate *= 0.4f; speed *= 0.6; }
     e.velocity = (float)speed;
     e.lifetime = (float)(1.0 / speed);   // slower ones live longer, so they still cross the screen
 }
@@ -184,6 +237,10 @@ static void CLDParticlesOn(UIViewController *vc, BOOL chat) {
 // TikTok then put its sheets and menus on it: they showed, but the window passes every touch through, so nothing on them
 // could be pressed. Now it is a plain view on top of the app's window (zPosition, no window, no screen).
 static __weak UIView *gParticleEverywhere;
+// 2.1.91 (#баг «невозможно листать выбор фото когда включены частицы»): the photo picker is drawn by another process, and
+// iOS drops touches on it while anything of the app lies over it, even a view that takes no touch. While a picker is up the
+// particles «везде» are hidden.
+static NSInteger gPickersUp;
 static UIWindow *CLDParticleHostWindow(void) {
     UIWindow *best = nil;
     for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
@@ -213,6 +270,7 @@ static void CLDParticlesEverywhere(void) {
     }
     if (p.superview != host) { p.frame = host.bounds; [host addSubview:p]; }
     if (p.kind != kind || kind == 4) p.kind = kind; else [p applyTuning];
+    p.hidden = gPickersUp > 0;
 }
 static void CLDParticlesOff(UIViewController *vc) {
     CLDParticleView *p = objc_getAssociatedObject(vc, kParticlesKey);
@@ -226,6 +284,15 @@ static UIViewController *CLDChatTop(UIViewController *vc) {
            && ![top.parentViewController isKindOfClass:UITabBarController.class]) top = top.parentViewController;
     return top;
 }
+
+%hook PHPickerViewController
+- (void)viewWillAppear:(BOOL)a { %orig; gPickersUp++; gParticleEverywhere.hidden = YES; }
+- (void)viewDidDisappear:(BOOL)a { %orig; gPickersUp = MAX(0, gPickersUp - 1); gParticleEverywhere.hidden = gPickersUp > 0; }
+%end
+%hook UIImagePickerController
+- (void)viewWillAppear:(BOOL)a { %orig; gPickersUp++; gParticleEverywhere.hidden = YES; }
+- (void)viewDidDisappear:(BOOL)a { %orig; gPickersUp = MAX(0, gPickersUp - 1); gParticleEverywhere.hidden = gPickersUp > 0; }
+%end
 
 %hook TTKProfileHomeViewController
 - (void)viewDidAppear:(BOOL)a { %orig; @try { CLDParticlesOn((UIViewController *)self, NO); } @catch (__unused NSException *e) {} }

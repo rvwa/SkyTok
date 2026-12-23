@@ -58,7 +58,8 @@ NSArray<NSNumber *> *CLDPeerGradient(NSString *uid);   // 2.1.7: the reference's
 @property (nonatomic) uint32_t nickHex2;      // second gradient stop
 @property (nonatomic) BOOL nickGradient;      // YES → horizontal nickHex→nickHex2 gradient
 @property (nonatomic, copy) NSArray<NSNumber *> *nickStops;   // 2.1.7: 3+ stops (the reference), nickHex/nickHex2 = first/last
-@property (nonatomic) double nickFlow;        // 2.1.54: seconds of one colour pass; 0 = still, <0 = the default
+@property (nonatomic) double nickFlow;
+@property (nonatomic, copy) NSString *nickFont;   // 2.1.78: me.json "font" (supporters), CLDNickFont.m        // 2.1.54: seconds of one colour pass; 0 = still, <0 = the default
 @property (nonatomic, copy) NSString *uid;
 @end
 
@@ -90,8 +91,10 @@ extern NSString * const CLDBadgesFeedURL;       // default badges server URL; em
 // 2.1.4: frames given through the bot / admin panel (badges.json entry "frame", e.g. "rays").
 - (NSArray<NSString *> *)framesForUID:(NSString *)uid;   // 2.1.48: frames the account holds ("rays", "catears", "catears2")
 - (NSString *)frameIDForUID:(NSString *)uid;               // the one it wears
+- (NSArray<NSString *> *)fontsForUID:(NSString *)uid;      // 2.1.79: nick fonts given by a promo code
 - (NSDictionary *)frameInfoForUID:(NSString *)uid;   // {frame, at?, by?}
 - (BOOL)anyFrames;
+- (NSString *)framesSignature;   // 19.12: who holds which frame, as one string (a changed list redraws the avatars)
 - (BOOL)setFrame:(NSString *)frameID forUID:(NSString *)uid name:(NSString *)name;   // nil = take it away
 - (NSString *)nameForUID:(NSString *)uid;       // last known @handle, for display
 - (NSString *)nickForUID:(NSString *)uid;
@@ -111,7 +114,9 @@ extern NSString * const CLDBadgesFeedURL;       // default badges server URL; em
 - (NSString *)exportJSON;                       // the shared-list file
 - (void)refreshShared;                          // re-download CLDBadgesFeedURL
 - (void)noteViewedUser:(id)user;                // remembers the last opened profile (for granting)
-@property (nonatomic, readonly) NSDictionary *lastViewed;   // {"uid","name","nick"} or nil
+@property (nonatomic, readonly) NSDictionary *lastViewed;   // {"uid","name","nick","avatar"} or nil
+// 19.12: the picture of a profile opened in this launch (its TikTok address), for the admin's sheet; nil if not seen
+- (NSString *)avatarURLForUID:(NSString *)uid;
 
 // Display-name → uid for styled users, so any label showing a styled user's name
 // (likes list, followers, reposts…) can be decorated. Learned as users are seen.
@@ -125,6 +130,7 @@ extern NSString * const CLDBadgesFeedURL;       // default badges server URL; em
 
 // Auto-publish (granting device only)
 - (BOOL)hasPublishToken;
+- (NSString *)adminTokenNow;                    // 22.12: the write token for admin calls (the stand-in while this phone is approved)
 - (void)setPublishToken:(NSString *)token;      // empty → forget
 - (NSString *)publishStatus;                    // last result, for the panel
 - (void)publishNow;

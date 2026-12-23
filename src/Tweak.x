@@ -1,6 +1,18 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 // skytok entry point.
 #import "CLDFiles.h"
+#import "CLDRes.h"
+#include <sys/sysctl.h>
+#include <sys/time.h>
+#include <unistd.h>
+// 15.12 (owner, Saved 324996: «сделай более быстрый запуск»): how long after the process began the mod is set up and TikTok
+// is on screen, in the log of every run — the first measure before anything is cut.
+static double CLDProcessAge(void) {
+    struct kinfo_proc kp; size_t len = sizeof kp; int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() };
+    if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0) return -1;
+    struct timeval now; gettimeofday(&now, NULL);
+    return (now.tv_sec - kp.kp_proc.p_starttime.tv_sec) + (now.tv_usec - kp.kp_proc.p_starttime.tv_usec) / 1e6;
+}
 #import "CLDVersion.h"
 #import "CLDSettings.h"
 #import "CLDLogger.h"
@@ -18,7 +30,9 @@ void CLDBundleIdentityInit(void);
 BOOL CLDModDisabled(void);
 
 %ctor {
+    double modStart = CLDProcessAge();
     @autoreleasepool {
+        if (CLDResSpareCopy()) return;   // a .deb over an IPA with the mod: the copy inside the app works
         CLDBundleIdentityInit();
         // 2.1.1 version gate: a revoked version keeps only what TikTok itself needs on a re-signed install
         // (keychain / app-group fallbacks) and installs no feature at all; CLDVersionGate shows the card.
@@ -39,19 +53,23 @@ BOOL CLDModDisabled(void);
             @"fun.zeroG"          : @NO,
             @"video.ambient"       : @YES,   // 2.1.5: Ambient on by default (as in YouTube)
             @"feature.keepDeleted" : @YES,   // 2.1.1 (owner): unsent messages stay in the chat by default
+            @"music.soundPage"    : @YES,   // 2.1.133: the player on TikTok's sound page
             @"typing.style"       : @1,
             @"typing.speed"       : @1.0,
             @"typing.caret"       : @YES,   // 2.1.9 (owner, video 3): the thick caret
             @"topTabs.new"        : @YES,   // 2.1.9: the feed's top tabs on the capsule (a switch again)
             @"nick.shimmer"       : @YES,   // 2.1.10: a slow sheen over gradient nicknames
             @"nick.particles"     : @YES,   // 2.1.10: badge glyphs float up from the badge row
-            @"profile.avatarSide" : @1,     // 2.1.13: avatar on the left, as in the model look (0 as in TikTok, 2 right)
+            @"tabbar.musicTab"   : @YES,   // 2.1.74 (owner): the music button instead of «Друзья»
+            // 19.12 (owner, kit №01 «на этом фото аватар именно СЛЕВА, исправь возврат на правую сторону»): left by default; an
+            // explicit «Справа» stays (2.1.95 had right as the default)
+            @"profile.avatarSide" : @1,     // 0 as in TikTok, 1 left, 2 right
             @"typing.delete"      : @1,     // 2.1.9: deleted text turns to dust
             @"feature.profileBanner" : @YES,
             @"feature.fillVideo"  : @YES,
             @"feature.loader"     : @YES,
             @"feature.accentTint" : @YES,
-            @"feature.seekWave"   : @YES,   // 0.84: the custom seek bar can be switched off
+            @"feature.seekWave"   : @NO,    // 2.1.135 (Saved 320536: «полоса перемотки как у эталона — обычная, простая»); 0.84: a switch
             @"design.style"       : @0,   // 0.85: 0 Material 3, 1 Liquid Glass, 2 Nothing UI
             @"feature.mood"       : @NO,
             @"feature.adaptiveUI" : @NO,
@@ -71,6 +89,8 @@ BOOL CLDModDisabled(void);
             @"feature.accentText" : @YES,
             @"fun.motionBlur"     : @NO,
             @"feature.videoMeta"  : @YES,
+            @"camera.highFPS"     : @YES,   // 2.1.78
+            @"feed.fullScreen"    : @YES,   // 2.1.84
             @"feature.roundCovers" : @YES,
             @"covers.radius"      : @12,
             @"feature.readAll"    : @YES,
@@ -107,6 +127,8 @@ BOOL CLDModDisabled(void);
             @"comments.copyNoAt"  : @YES,
             @"feature.m3TabBar"   : @YES,
             @"feature.exactDates" : @YES,
+            @"vstats.share" : @YES,
+            @"reports.stutters" : @YES,   // 19.12: «Записывать подвисания» in «Диагностика»   // 18.12: the public totals of watched posts go to the shared «Динамика» chart
             @"feature.m3Profile"  : @YES,
             @"feature.oledShift"  : @NO,
             @"oled.intensity"     : @2,
@@ -118,7 +140,6 @@ BOOL CLDModDisabled(void);
             @"avatar.shape"        : @0,
             @"avatar.border"       : @NO,    // 2.1.4: the outline is removed
             @"avatar.borderColor"  : @"000000",
-            @"avatar.banners"      : @NO,
             @"feature.badges"      : @YES,
             // 2.1.1 (owner, ТЗ 6.14): region change on for everyone by default, Kazakhstan by default
             // (kCountries index 25). Whoever switched it off or picked a country keeps their choice.
@@ -174,11 +195,18 @@ BOOL CLDModDisabled(void);
             [CLDSettings.shared setBool:YES forKey:@"app.languageFollows"];
         }
         // 2.1.19: «Цвет акцента на все фоны» (feature.accentSurfaces) has its switch again, so it is no longer forced on.
-        for (NSString *k in @[@"feature.accentTint", @"feature.accentText", @"feature.seekWave",
+        // 2.1.89: the seek wave has its switch again (default on, Tweak defaults above), so it is no longer forced.
+        for (NSString *k in @[@"feature.accentTint", @"feature.accentText",
                               @"feature.feedTopTabs", @"avatar.hideThoughts"])
             if (![CLDSettings.shared boolForKey:k]) [CLDSettings.shared setBool:YES forKey:k];
-        CLDLog(@"skytok %@ (сборка %d) loaded (mode=%ld accent=%ld custom=%@)", CLDVersionString(), CLD_BUILD,
-               (long)CLDSettings.shared.mode, (long)CLDSettings.shared.accent, [CLDSettings.shared objectForKey:@"accent.custom"] ?: @"-");
+        CLDLog(@"skytok %@ (сборка %d) loaded (mode=%ld accent=%ld custom=%@) %.2f s after start", CLDVersionString(), CLD_BUILD,
+               (long)CLDSettings.shared.mode, (long)CLDSettings.shared.accent, [CLDSettings.shared objectForKey:@"accent.custom"] ?: @"-", modStart);
+        __block id launchObs = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
+                                                                                queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+            CLDLog(@"launch: on screen %.2f s after start (the mod's setup began at %.2f s)", CLDProcessAge(), modStart);
+            [NSNotificationCenter.defaultCenter removeObserver:launchObs];
+            launchObs = nil;
+        }];
 
         CLDFilesDir(nil);      // tidy Documents/skytok once (before fonts / konata read their files)
 

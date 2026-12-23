@@ -27,10 +27,18 @@ extern NSString * const CLDAdaptiveDidChangeNotification;
 extern const NSTimeInterval CLDAdaptiveFlowDuration;
 static NSHashTable<UIViewController *> *gPanels;   // comment panels we painted (weak)
 
-typedef NS_ENUM(NSInteger, CLDPanelMode) { CLDPanelNone = 0, CLDPanelGlass, CLDPanelAdaptive };
+typedef NS_ENUM(NSInteger, CLDPanelMode) { CLDPanelNone = 0, CLDPanelGlass, CLDPanelAdaptive, CLDPanelM3 };
+// 19.12 (owner's photo of the reference, Saved 331892: «красивый фон под акцент»): under Material 3 the sheet is the
+// reference's surface — surfaceContainerLow toned from the accent (dark: tone 12, chroma 6; light: tone 96, chroma 5),
+// replies get a thread line. «comments.m3Sheet» = NO keeps TikTok's own sheet.
+static BOOL CLDM3SheetOn(void) {
+    id v = [CLDSettings.shared objectForKey:@"comments.m3Sheet"];
+    return CLDTheme.shared.design == CLDDesignMaterial && (!v || [v boolValue]);
+}
 static CLDPanelMode CLDPanelModeNow(void) {
     if (CLDGlassOn()) return CLDPanelGlass;
     if (CLDAdaptiveColor()) return CLDPanelAdaptive;
+    if (CLDM3SheetOn()) return CLDPanelM3;
     return CLDPanelNone;
 }
 
@@ -49,6 +57,9 @@ static void CLDPanelPaint(UIView *bg, CLDPanelMode mode, BOOL light) {
     if (mode == CLDPanelAdaptive) {
         UIColor *c = CLDPanelTone(light);
         if (c) bg.backgroundColor = c;
+    } else if (mode == CLDPanelM3) {
+        UIColor *seed = [CLDTheme m3Seed];
+        bg.backgroundColor = light ? [CLDTheme m3Tone:seed chroma:5 turn:0 tone:96] : [CLDTheme m3Tone:seed chroma:6 turn:0 tone:12];
     } else if (mode == CLDPanelGlass && [bg isKindOfClass:UIVisualEffectView.class]) {
         UIColor *ad = CLDAdaptiveColor();
         UIColor *tint = ad ? [ad colorWithAlphaComponent:light ? 0.22 : 0.3] : [UIColor colorWithWhite:light ? 1 : 0 alpha:light ? 0.35 : 0.28];
@@ -101,6 +112,7 @@ static UIView *CLDPanelSheet(UIView *root) {
     return nil;
 }
 
+static void CLDSheetHandle(UIView *g, UIView *sheet, BOOL on, BOOL light);
 static void CLDGlassPanel(UIViewController *vc) {
     if (!vc.isViewLoaded) return;
     UIView *root = vc.view;
@@ -133,16 +145,17 @@ static void CLDGlassPanel(UIViewController *vc) {
         objc_setAssociatedObject(g, kGlassBGKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(root, kGlassBGKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CLDPanelPaint(g, mode, light);
-    } else if (mode == CLDPanelAdaptive) {
+    } else if (mode != CLDPanelGlass) {
         CLDPanelPaint(g, mode, light);   // the theme may have changed; same colour = no change
     }
     if (g.superview != sheet) [sheet insertSubview:g atIndex:0];
     else if (sheet.subviews.firstObject != g) [sheet sendSubviewToBack:g];
     g.frame = sheet.bounds;
-    g.layer.cornerRadius = MAX(sheet.layer.cornerRadius, 14);
+    g.layer.cornerRadius = mode == CLDPanelM3 ? 28 : MAX(sheet.layer.cornerRadius, 14);
     g.layer.cornerCurve = kCACornerCurveContinuous;
     g.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     CLDClearFills(sheet, root.bounds.size, 9, YES);
+    CLDSheetHandle(g, sheet, mode == CLDPanelM3, light);
     if (!gPanels) gPanels = [NSHashTable weakObjectsHashTable];
     [gPanels addObject:vc];
 }
@@ -155,6 +168,137 @@ static void CLDGlassPanel(UIViewController *vc) {
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     @try { CLDGlassPanel((UIViewController *)self); } @catch (__unused NSException *e) {}
+}
+%end
+
+// 23.12 (owner, Saved 336668: «комментарии … по гайдлайнам Google»): the rest of the reference's sheet. The top corners are
+// 28 pt; a 32 × 4 handle 8 pt below the top edge, in onSurfaceVariant at 40 %, unless TikTok shows a handle of its own.
+// «Посмотреть ответы» and «Скрыть» stay plain words: the owner does not want a capsule there.
+static UIView *CLDCommentHeader(UIView *root) {
+    static Class cls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cls = NSClassFromString(@"AWECommentListHeaderView"); });
+    if (!cls) return nil;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
+    for (int n = 0; q.count && n < 120; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if ([v isKindOfClass:cls]) return v;
+        if (![v isKindOfClass:UITableView.class]) [q addObjectsFromArray:v.subviews];
+    }
+    return nil;
+}
+static BOOL CLDSheetHasHandle(UIView *sheet) {
+    UIView *head = CLDCommentHeader(sheet);
+    Ivar iv = head ? class_getInstanceVariable(head.class, "_grabber") : NULL;   // the getter would make one
+    UIView *own = iv ? object_getIvar(head, iv) : nil;
+    if (![own isKindOfClass:UIView.class] || own.bounds.size.width < 8) return NO;
+    for (UIView *v = own; v; v = v.superview) {
+        if (v.hidden || v.alpha < 0.05) return NO;
+        if (v == sheet) return YES;
+    }
+    return NO;
+}
+static void CLDSheetHandle(UIView *g, UIView *sheet, BOOL on, BOOL light) {
+    CALayer *h = nil;
+    for (CALayer *l in g.layer.sublayers) if ([l.name isEqualToString:@"cld.sheetHandle"]) { h = l; break; }
+    if (!on || CLDSheetHasHandle(sheet)) { [h removeFromSuperlayer]; return; }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!h) {
+        h = [CALayer layer];
+        h.name = @"cld.sheetHandle";
+        h.cornerRadius = 2;
+        [g.layer addSublayer:h];
+    }
+    h.backgroundColor = [[CLDTheme m3Tone:[CLDTheme m3Seed] chroma:10 turn:0 tone:light ? 34 : 74] colorWithAlphaComponent:0.4].CGColor;
+    h.frame = CGRectMake(round(g.bounds.size.width / 2 - 16), 8, 32, 4);
+    [CATransaction commit];
+}
+
+// The field a comment is written in: surfaceContainerHighest, round to 24 pt. TikTok's own colour and corner are kept and
+// come back with another design or with «comments.m3Sheet» off.
+static const void *kFieldWasKey = &kFieldWasKey;   // {colour, corner} before ours
+static BOOL gFieldPaint = NO;
+static void CLDCommentField(UIView *field) {
+    if (![field isKindOfClass:UIView.class]) return;
+    NSArray *was = objc_getAssociatedObject(field, kFieldWasKey);
+    BOOL on = CLDPanelModeNow() == CLDPanelM3;
+    if (!on && !was) return;
+    gFieldPaint = YES;
+    if (!on) {
+        field.backgroundColor = was[0] == NSNull.null ? nil : was[0];
+        field.layer.cornerRadius = [was[1] doubleValue];
+        objc_setAssociatedObject(field, kFieldWasKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        if (!was) objc_setAssociatedObject(field, kFieldWasKey, @[field.backgroundColor ?: NSNull.null, @(field.layer.cornerRadius)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        BOOL light = field.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight;
+        field.backgroundColor = [CLDTheme m3Tone:[CLDTheme m3Seed] chroma:light ? 7 : 9 turn:0 tone:light ? 87 : 24];
+        field.layer.cornerCurve = kCACornerCurveContinuous;
+        if (field.bounds.size.height > 8) field.layer.cornerRadius = MIN(24, field.bounds.size.height / 2);
+    }
+    gFieldPaint = NO;
+}
+
+%hook _TtC17TikTokCommentImpl10TextBgView
+- (void)layoutSubviews {
+    %orig;
+    CLDCommentField((UIView *)self);
+}
+- (void)setBackgroundColor:(UIColor *)color {
+    NSArray *was = gFieldPaint ? nil : objc_getAssociatedObject(self, kFieldWasKey);
+    if (was) {   // TikTok paints it again (a new theme, a new state): remembered, ours stays
+        objc_setAssociatedObject(self, kFieldWasKey, @[color ?: (id)NSNull.null, was[1]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CLDCommentField((UIView *)self);
+        return;
+    }
+    %orig;
+}
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    %orig;
+    CLDCommentField((UIView *)self);
+}
+%end
+
+%hook TTKCommentPanelFakeInputBarView
+- (void)layoutSubviews {
+    %orig;
+    Ivar iv = class_getInstanceVariable(object_getClass(self), "_textBgView");
+    if (iv) CLDCommentField(object_getIvar(self, iv));
+}
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    %orig;
+    [(UIView *)self setNeedsLayout];
+}
+%end
+
+// The reference's thread line: a reply row (its avatar indented) gets a 1 pt line 42 pt from the sheet's left edge, the
+// row's height less 2 pt at each end, in outlineVariant (dark: tone 30, light: tone 80, chroma 8).
+static void CLDThreadLine(UIView *item) {
+    UIView *cell = item;
+    while (cell && ![cell isKindOfClass:UITableViewCell.class] && ![cell isKindOfClass:UICollectionViewCell.class]) cell = cell.superview;
+    if (!cell) return;
+    CALayer *line = nil;
+    for (CALayer *l in cell.layer.sublayers) if ([l.name isEqualToString:@"cld.thread"]) { line = l; break; }
+    UIView *avatar = nil;
+    @try { id a = [item valueForKey:@"avatarView"]; if ([a isKindOfClass:UIView.class]) avatar = a; } @catch (__unused NSException *e) {}
+    CGRect af = avatar && avatar.window ? [avatar convertRect:avatar.bounds toView:cell] : CGRectNull;
+    BOOL reply = !CGRectIsNull(af) && CGRectGetMinX(af) >= 44 && af.size.width > 4 && CLDPanelModeNow() == CLDPanelM3;
+    if (!reply) { [line removeFromSuperlayer]; return; }
+    if (!line) { line = [CALayer layer]; line.name = @"cld.thread"; [cell.layer addSublayer:line]; }
+    BOOL light = cell.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    line.backgroundColor = [CLDTheme m3Tone:[CLDTheme m3Seed] chroma:8 turn:0 tone:light ? 80 : 30].CGColor;
+    CGFloat h = cell.bounds.size.height;
+    line.frame = CGRectMake(42, 2, 1, MAX(2, h - 4));
+    line.zPosition = 1;
+    [CATransaction commit];
+}
+
+%hook _TtC17TikTokCommentImpl18TTKCommentItemView
+- (void)layoutSubviews {
+    %orig;
+    @try { CLDThreadLine((UIView *)self); } @catch (__unused NSException *e) {}
 }
 %end
 

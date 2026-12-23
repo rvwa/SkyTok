@@ -7,4 +7,7 @@
 @interface CLDNickGradEditor : UIView
 - (instancetype)initWithNick:(NSString *)nick gradient:(NSDictionary *)g;   // g: {"c": ["#RRGGBB"…], "s": seconds}
 @property (nonatomic, copy) void (^onSave)(NSDictionary *gradient);          // nil = reset to the badge's own
+@property (nonatomic, copy) void (^onCancel)(void);                          // 23.12, Material 3: the page's «Отмена»
+- (void)say:(NSString *)text;                                                // the line above the buttons: how the saving goes
+@property (nonatomic, copy) NSString *fontID;   // 22.12: the nick font worn — the preview shows the name in it, as everyone sees it
 @end

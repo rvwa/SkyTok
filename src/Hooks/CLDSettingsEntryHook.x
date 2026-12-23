@@ -12,10 +12,10 @@
 // re-applied every layout pass), classic cellType 26.
 #import <objc/runtime.h>
 #import "CLDLoc.h"
+#import "CLDRes.h"
 #import "Claudetok.h"
 #import "CLDSettings.h"
 #import "CLDLogger.h"
-#import "CLDBurnInGuard.h"
 #import "CLDTheme.h"
 #import "CLDSurfaceView.h"
 #import "CLDSettingsViewController.h"
@@ -38,7 +38,8 @@ static void CLDPresentModSettings(void) {
     if ([top isKindOfClass:UINavigationController.class] &&
         [((UINavigationController *)top).viewControllers.firstObject isKindOfClass:CLDSettingsViewController.class]) return; // already open
     CLDSettingsViewController *vc = [CLDSettingsViewController new];
-    @try { vc.uiSnapshot = CLDUIDump(); } @catch (__unused NSException *e) {}
+    // 22.12: the dump of TikTok's screen (up to 1500 views) is taken when a report asks for it, not on every opening: the menu is
+    // presented over the full screen, so what is behind it stays in the window, and the dump leaves the mod's own views out.
     // The video on screen behind the menu: downloadable from the menu even when TikTok
     // hides its own Share / Download buttons for it.
     if ([CLDSettings.shared boolForKey:@"feature.downloads"]) {
@@ -133,7 +134,7 @@ static char kCLDBaseInsetKey;                // TikTok's own inset.top under our
         _card.layer.cornerCurve = kCACornerCurveContinuous;
         [self addSubview:_card];
 
-        _logo = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"cld_logo"]];
+        _logo = [[UIImageView alloc] initWithImage:CLDResImage(@"cld_logo")];
         _logo.contentMode = UIViewContentModeScaleAspectFill;
         _logo.translatesAutoresizingMaskIntoConstraints = NO;
         _logoMask = [CAShapeLayer layer];
@@ -143,7 +144,7 @@ static char kCLDBaseInsetKey;                // TikTok's own inset.top under our
         _title.text = CLDL(@"Настройки мода");
         _title.font = [t displayFontOfSize:17 weight:UIFontWeightSemibold];
         _sub = [UILabel new];
-        _sub.text = [NSString stringWithFormat:@"SkyTok %@", CLDVersionString()];
+        _sub.text = [NSString stringWithFormat:@"SkyTok %@", CLDUpdateLabel()];   // 18.12: with the update's name
         _sub.font = [t bodyFontOfSize:13 weight:UIFontWeightRegular];
         UIStackView *texts = [[UIStackView alloc] initWithArrangedSubviews:@[_title, _sub]];
         texts.axis = UILayoutConstraintAxisVertical;
@@ -438,7 +439,6 @@ static void CLDWatchKeyboard(void) {
 
 static void CLDTrackTwoFinger(UIEvent *event, UIWindow *w) {
     if (event.type != UIEventTypeTouches) return;
-    CLDBurnInTouched();
     CLDWatchKeyboard();
     NSString *wc = NSStringFromClass(w.class);
     if (gKeyboardUp || [wc containsString:@"Keyboard"] || [wc containsString:@"TextEffects"]) { gTapActive = NO; gLastTapAt = 0; return; }

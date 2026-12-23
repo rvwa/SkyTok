@@ -7,15 +7,18 @@
 #import <UIKit/UIKit.h>
 #import "CLDSettings.h"
 #import "CLDTheme.h"
+#import "CLDPanel.h"
+#import "Components/CLDM3Table.h"
 #import "CLDLoc.h"
 #import "CLDSheet.h"
 
 NSDictionary<NSString *, id> *CLDFlagsSeen(void);
 BOOL CLDFlagFresh(NSString *key);
 
-@interface CLDFlagsEditor : UITableViewController <UISearchResultsUpdating>
+@interface CLDFlagsEditor : CLDM3List <UISearchResultsUpdating>
 @property (nonatomic, copy) NSArray<NSString *> *keys, *shown;
 @property (nonatomic, strong) UISearchController *search;
+@property (nonatomic, strong) CLDM3Search *find;   // Material 3
 @end
 
 @implementation CLDFlagsEditor
@@ -26,6 +29,7 @@ static NSDictionary *CLDOverrides(void) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = CLDL(@"Флаги TikTok");
+    if (self.m3) { [self reload]; return; }
     self.tableView.backgroundColor = CLDTheme.shared.bg;
     self.search = [[UISearchController alloc] initWithSearchResultsController:nil];
     self.search.searchResultsUpdater = self;
@@ -41,6 +45,27 @@ static NSDictionary *CLDOverrides(void) {
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
     [self reload];
 }
+// 23.12 (frame 31): the page of the menu's long lists
+- (NSString *)pageCaption {
+    NSUInteger n = CLDOverrides().count;
+    return n ? [NSString stringWithFormat:CLDL(@"Изменено: %lu"), (unsigned long)n] : CLDL(@"Как в TikTok");
+}
+- (NSArray<CLDM3Round *> *)pageButtons {
+    __weak typeof(self) ws = self;
+    CLDM3Round *add = [CLDM3Round glyph:@"plus" label:CLDL(@"Новый флаг") tap:^{ [ws addKey]; }];
+    if (!CLDOverrides().count) return @[add];
+    return @[[CLDM3Round glyph:@"arrow.counterclockwise" label:CLDL(@"Сбросить всё") tap:^{ [ws resetAll]; }], add];
+}
+- (UIView *)pageTop {
+    __weak typeof(self) ws = self;
+    self.find = [[CLDM3Search alloc] initWithPlaceholder:CLDL(@"Ключ флага")];
+    self.find.onText = ^(__unused NSString *t) { [ws filter]; };
+    UIView *box = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 360, self.find.bounds.size.height)];
+    self.find.frame = CGRectInset(box.bounds, 15, 0);
+    self.find.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [box addSubview:self.find];
+    return box;
+}
 - (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)reload {
     NSMutableSet *all = [NSMutableSet setWithArray:CLDFlagsSeen().allKeys];
@@ -51,10 +76,12 @@ static NSDictionary *CLDOverrides(void) {
         if (oa != ob) return oa ? NSOrderedAscending : NSOrderedDescending;
         return [a compare:b];
     }];
-    [self updateSearchResultsForSearchController:self.search];
+    [self filter];
+    [self pageChanged];
 }
-- (void)updateSearchResultsForSearchController:(UISearchController *)sc {
-    NSString *q = sc.searchBar.text.lowercaseString;
+- (void)updateSearchResultsForSearchController:(__unused UISearchController *)sc { [self filter]; }
+- (void)filter {
+    NSString *q = (self.m3 ? self.find.field.text : self.search.searchBar.text).lowercaseString;
     self.shown = q.length ? [self.keys filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF CONTAINS[c] %@", q]] : self.keys;
     [self.tableView reloadData];
 }
@@ -63,8 +90,28 @@ static NSDictionary *CLDOverrides(void) {
     return self.keys.count ? CLDL(@"Ключи, которые TikTok запрашивал: «·» значит в этом запуске, остальные из прошлых. Большинство флагов применяется после перезапуска. Неосторожное значение может сломать часть TikTok, «Как в TikTok» возвращает всё.")
                            : CLDL(@"Пока пусто: полистай TikTok и открой этот экран снова.");
 }
+- (UITextField *)valueField:(UITextField *)f {
+    f.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    f.autocorrectionType = UITextAutocorrectionTypeNo;
+    return f;
+}
 - (void)addKey {
     __weak typeof(self) ws = self;
+    if (self.m3) {
+        CLDPanel *p = [[CLDPanel withTitle:CLDL(@"Новый флаг")] subtitle:CLDL(@"ключ и значение: число, текст или JSON")];
+        UITextField *key = [self valueField:[p field:CLDL(@"ключ") text:nil]], *val = [self valueField:[p field:CLDL(@"значение") text:nil]];
+        __weak CLDPanel *wp = p;
+        [p primary:CLDL(@"Сохранить") keepOpen:YES tap:^{
+            NSCharacterSet *blank = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+            NSString *k = [key.text stringByTrimmingCharactersInSet:blank], *v = [val.text stringByTrimmingCharactersInSet:blank];
+            if (!k.length || !v.length) { [wp setError:CLDL(@"Нужны и ключ, и значение.")]; return; }
+            [ws setOverride:CLDParseValue(v) forKey:k];
+            [wp close];
+        }];
+        [p quiet:CLDL(@"Отмена") tap:nil];
+        [p show];
+        return;
+    }
     UIAlertController *in = [UIAlertController alertControllerWithTitle:CLDL(@"Новый флаг") message:CLDL(@"ключ и значение: число, текст или JSON") preferredStyle:UIAlertControllerStyleAlert];
     [in addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.placeholder = CLDL(@"ключ"); tf.autocapitalizationType = UITextAutocapitalizationTypeNone; tf.autocorrectionType = UITextAutocorrectionTypeNo; }];
     [in addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.placeholder = CLDL(@"значение"); tf.autocapitalizationType = UITextAutocapitalizationTypeNone; tf.autocorrectionType = UITextAutocorrectionTypeNo; }];
@@ -90,6 +137,13 @@ static id CLDParseValue(NSString *t) {
     }
     return t;
 }
+// A value to start typing from (JSON for objects and lists).
+static NSString *CLDText(id v) {
+    if ([v isKindOfClass:NSString.class]) return v;
+    if ([v isKindOfClass:NSNumber.class]) return [v stringValue];
+    if (!v || v == NSNull.null || ![NSJSONSerialization isValidJSONObject:v]) return nil;
+    return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:v options:0 error:nil] encoding:NSUTF8StringEncoding];
+}
 static NSString *CLDShow(id v) {
     if (!v || v == NSNull.null) return @"—";
     if ([v isKindOfClass:NSString.class]) return v;
@@ -99,9 +153,19 @@ static NSString *CLDShow(id v) {
     return s.length > 80 ? [[s substringToIndex:80] stringByAppendingString:@"…"] : s;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"f"] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"f"];
+    UITableViewCell *c = CLDListCell(tv, UITableViewCellStyleSubtitle, @"f");
     NSString *k = self.shown[(NSUInteger)ip.row];
     id o = CLDOverrides()[k], v = CLDFlagsSeen()[k];
+    if (self.m3) {   // a changed one is marked by its picture and the colour of its name
+        c.textLabel.text = k;
+        c.textLabel.font = [CLDTheme.shared m3FontOfSize:14 wght:600];
+        c.textLabel.lineBreakMode = NSLineBreakByCharWrapping;
+        c.detailTextLabel.text = o ? [NSString stringWithFormat:CLDL(@"SkyTok: %@ · TikTok: %@"), CLDShow(o), CLDShow(v)] : CLDShow(v);
+        ((CLDM3Cell *)c).strong = o != nil;
+        CLDListSymbol(c, o ? @"pencil" : CLDFlagFresh(k) ? @"flag.2.crossed" : @"clock");
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return c;
+    }
     c.backgroundColor = CLDTheme.shared.surface;
     c.textLabel.text = o ? [@"● " stringByAppendingString:k] : CLDFlagFresh(k) ? [@"· " stringByAppendingString:k] : k;
     c.textLabel.textColor = o ? CLDTheme.shared.accentBright : CLDTheme.shared.textPrimary;
@@ -121,6 +185,19 @@ static NSString *CLDShow(id v) {
     [tv deselectRowAtIndexPath:ip animated:YES];
     NSString *k = self.shown[(NSUInteger)ip.row];
     __weak typeof(self) ws = self;
+    if (self.m3) {
+        CLDPanel *p = [[CLDPanel withTitle:k] subtitle:[CLDL(@"Сейчас: ") stringByAppendingString:CLDShow(CLDOverrides()[k] ?: CLDFlagsSeen()[k])]];
+        [p item:@"checkmark.circle" title:CLDL(@"Включить (1)") detail:nil tap:^{ [ws setOverride:@1 forKey:k]; }];
+        [p item:@"xmark.circle" title:CLDL(@"Выключить (0)") detail:nil tap:^{ [ws setOverride:@0 forKey:k]; }];
+        [p item:@"pencil" title:CLDL(@"Своё значение…") detail:nil tap:^{
+            CLDM3Ask(k, CLDL(@"число, текст или JSON"), CLDL(@"значение"), CLDText(CLDOverrides()[k] ?: CLDFlagsSeen()[k]), ^(UITextField *f) { [ws valueField:f]; },
+                     CLDL(@"Сохранить"), CLDL(@"Отмена"), ^(NSString *t) { if (t.length) [ws setOverride:CLDParseValue(t) forKey:k]; });
+        }];
+        if (CLDOverrides()[k]) [p danger:@"arrow.uturn.backward" title:CLDL(@"Как в TikTok") detail:nil tap:^{ [ws setOverride:nil forKey:k]; }];
+        [p quiet:CLDL(@"Отмена") tap:nil];
+        [p show];
+        return;
+    }
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:k message:[CLDL(@"Сейчас: ") stringByAppendingString:CLDShow(CLDFlagsSeen()[k])]
                                                          preferredStyle:UIAlertControllerStyleActionSheet];
     [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Включить (1)") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) { [ws setOverride:@1 forKey:k]; }]];
@@ -129,10 +206,7 @@ static NSString *CLDShow(id v) {
         UIAlertController *in = [UIAlertController alertControllerWithTitle:k message:CLDL(@"число, текст или JSON") preferredStyle:UIAlertControllerStyleAlert];
         // 2.1.7: the current value is in the field to start from (JSON for objects and lists).
         id cur = CLDOverrides()[k] ?: CLDFlagsSeen()[k];
-        NSString *curText = nil;
-        if ([cur isKindOfClass:NSString.class]) curText = cur;
-        else if ([cur isKindOfClass:NSNumber.class]) curText = [cur stringValue];
-        else if (cur && cur != NSNull.null && [NSJSONSerialization isValidJSONObject:cur]) curText = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:cur options:0 error:nil] encoding:NSUTF8StringEncoding];
+        NSString *curText = CLDText(cur);
         [in addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.text = curText; tf.autocapitalizationType = UITextAutocapitalizationTypeNone; tf.autocorrectionType = UITextAutocorrectionTypeNo; }];
         [in addAction:[UIAlertAction actionWithTitle:CLDL(@"Отмена") style:UIAlertActionStyleCancel handler:nil]];
         [in addAction:[UIAlertAction actionWithTitle:CLDL(@"Сохранить") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *b) {
@@ -155,7 +229,8 @@ static NSString *CLDShow(id v) {
 @end
 
 void CLDShowFlagsEditor(UIViewController *from) {
-    CLDFlagsEditor *e = [[CLDFlagsEditor alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:e];
+    CLDFlagsEditor *e = [CLDFlagsEditor new];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:CLDM3Paged(e)];
+    if (e.m3) nav.navigationBarHidden = YES;
     [from presentViewController:nav animated:YES completion:nil];
 }

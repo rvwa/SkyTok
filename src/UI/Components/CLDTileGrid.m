@@ -1,4 +1,6 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+#import "CLDTouch.h"
+#import "CLDGlyph.h"
 #import "CLDTileGrid.h"
 #import "CLDSettings.h"
 #import "CLDTheme.h"
@@ -119,7 +121,7 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
     }
     NSInteger s = [self sizeOfKey:key];
     NSString *sym = s == 2 ? @"arrow.down.right.and.arrow.up.left" : @"arrow.up.left.and.arrow.down.right";
-    [b setImage:[UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold]]
+    [b setImage:[UIImage cld_symbol:sym size:11 weight:UIImageSymbolWeightBold]
        forState:UIControlStateNormal];
     b.accessibilityLabel = s == 0 ? @"S" : s == 1 ? @"M" : @"L";
     return b;
@@ -282,7 +284,7 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
     NSInteger s = ([self sizeOfKey:k] + 1) % 3;   // small → medium → wide → small
     _sizes[k] = @(s);
     [CLDSettings.shared setObject:[_sizes copy] forKey:kSizesKey];
-    [[UISelectionFeedbackGenerator new] selectionChanged];
+    CLDHapticSelect();
     UIView *old = _tiles[k];
     CGRect from = old.frame;
     [old removeFromSuperview];
@@ -314,7 +316,7 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
             [t.layer removeAnimationForKey:@"cld.jiggle"];
             [self bringSubviewToFront:t];
             scroll.scrollEnabled = NO;
-            [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+            CLDHapticLight();
             [UIView animateWithDuration:0.2 animations:^{
                 t.transform = CGAffineTransformMakeScale(1.06, 1.06);
                 t.alpha = 0.92;
@@ -343,7 +345,7 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
                 if (from != NSNotFound && to != NSNotFound && from != to) {
                     [_keys removeObjectAtIndex:from];
                     [_keys insertObject:_dragKey atIndex:to];
-                    [[UISelectionFeedbackGenerator new] selectionChanged];
+                    CLDHapticSelect();
                     [self place:YES];
                 }
             }

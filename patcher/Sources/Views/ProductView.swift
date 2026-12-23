@@ -8,7 +8,7 @@ struct ProductIcon: View {
 
     var body: some View {
         Group {
-            if product.kind == "skytok" {
+            if product.kind == "skytok" && !(product.icon ?? "").hasPrefix("/store/media/") {
                 Brand.logo.resizable().scaledToFill()
             } else if let url = AccountAPI.absolute(product.icon) {
                 AsyncImage(url: url) { phase in
@@ -25,20 +25,65 @@ struct ProductIcon: View {
 }
 
 struct PatcherUpdateBanner: View {
+    @EnvironmentObject var model: PatcherModel
+    @ObservedObject private var updater = SelfUpdater.shared
     let release: GHRelease
 
     var body: some View {
-        Link(destination: release.patcherIPA?.browserDownloadUrl ?? release.htmlUrl) {
+        // 1.4.19: with a certificate of this SkyStore's team it updates itself; otherwise the IPA to re-sign by hand
+        if SelfUpdater.blocker(model.identity) == nil, release.patcherIPA != nil {
+            selfUpdate
+        } else {
+            Link(destination: release.patcherIPA?.browserDownloadUrl ?? release.htmlUrl) {
+                HStack(spacing: 12) {
+                    SparkIcon(systemName: "arrow.up.circle.fill", size: 34)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(T("Новый SkyStore %@", release.patcherVersion ?? "")).font(Font2.rounded(16, .semibold)).foregroundColor(Palette.text)
+                        Text(T("Скачай IPA и переподпиши")).font(Font2.rounded(13)).foregroundColor(Palette.muted)
+                    }
+                    Spacer()
+                    Image(systemName: "arrow.up.right").foregroundColor(Palette.sky)
+                }
+                .card(padding: 14, fill: Palette.container)
+            }
+        }
+    }
+
+    private var selfUpdate: some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 SparkIcon(systemName: "arrow.up.circle.fill", size: 34)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(T("Новый SkyStore %@", release.patcherVersion ?? "")).font(Font2.rounded(16, .semibold)).foregroundColor(Palette.text)
-                    Text(T("Скачай IPA и переподпиши")).font(Font2.rounded(13)).foregroundColor(Palette.muted)
+                    Text(status).font(Font2.rounded(13))
+                        .foregroundColor(isFailed ? Palette.warning : Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
-                Image(systemName: "arrow.up.right").foregroundColor(Palette.sky)
+                if updater.phase.isBusy { ProgressView().tint(Palette.sky) }
             }
-            .card(padding: 14, fill: Palette.accent.opacity(0.18))
+            if !updater.phase.isBusy && updater.phase != .waitingForInstaller {
+                Button {
+                    updater.start(release)
+                } label: {
+                    Label(isFailed ? T("Повторить") : T("Обновить сейчас"), systemImage: "arrow.down.circle.fill")
+                }
+                .buttonStyle(PrimaryButtonStyle())
+            }
+        }
+        .card(padding: 14, fill: Palette.container)
+    }
+
+    private var isFailed: Bool { if case .failed = updater.phase { return true } else { return false } }
+
+    private var status: String {
+        switch updater.phase {
+        case .idle: return T("Обновится сам и подпишется твоим сертификатом. Данные и вход останутся.")
+        case .downloading(let got, let total):
+            return total > 0 ? T("Загрузка %@ из %@", Format.bytes(got), Format.bytes(total)) : T("Загрузка…")
+        case .signing: return T("Подписываю сертификатом…")
+        case .waitingForInstaller: return T("Подтверди установку в окне iOS. SkyStore закроется и обновится.")
+        case .failed(let why): return why
         }
     }
 }
@@ -59,6 +104,13 @@ struct ProductView: View {
     @State private var inputError: String?
     @State private var author: PublicUser?
     @State private var showAuthor = false
+    @State private var aboutOpen = false
+    @State private var snack: String?
+    @State private var editing = false
+    @State private var popup: PageButton?
+
+    /// 1.4.22 (server 19.12): the author of a product (and the owner) changes its icon and banner; the server checks it.
+    private var canDecorate: Bool { account.user != nil && (account.user?.uid == product.author.uid || account.isOwner) }
 
     private var isSkyTok: Bool { product.kind == "skytok" }
 
@@ -66,19 +118,40 @@ struct ProductView: View {
         VStack(spacing: 0) {
         ScreenHeader(title: product.name) {
             if model.isLoadingFeed { ProgressView().tint(Palette.sky).padding(.trailing, 12) }
+            // 1.4.23: as in the reference, the author (and the owner) edit an app from a request with the pencil
+            if canDecorate && product.community == true {
+                Button { editing = true } label: {
+                    Image(systemName: "pencil").font(.system(size: 20, weight: .semibold)).foregroundColor(Palette.text).frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(T("Изменить"))
+            }
         }
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 16) {
                     Color.clear.frame(height: 0).id("top")
+                    Group {
                     if let upd = model.patcherUpdate { PatcherUpdateBanner(release: upd) }
+                    if product.banner != nil {
+                        RemoteImage(path: product.banner)
+                            .frame(maxWidth: .infinity).aspectRatio(16 / 9, contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: Shape3.large, style: .continuous))
+                            .accessibilityHidden(true)
+                            .transition(.opacity)
+                    }
                     hero
+                    if product.unreviewed == true { UnreviewedNotice() }
+                    }
                     if isSkyTok {
                         if model.phase != .idle {
                             ProgressCard().transition(.scale(scale: 0.96).combined(with: .opacity))
                         }
-                        downloadButton
-                        notices
+                        // 1.4.22: the install action in its own container, like the reference product page
+                        VStack(alignment: .leading, spacing: 12) {
+                            downloadButton
+                            notices
+                        }
+                        .card(padding: 14)
                     }
                     if product.kind == "app" { appSection }
                     aboutCard
@@ -106,6 +179,7 @@ struct ProductView: View {
         }
         }
         .background(Backdrop())
+        .snackbar($snack)
         .task {
             await account.loadReviews(product.id)
             if let uid = product.author.uid { author = await account.person(uid) }
@@ -122,6 +196,8 @@ struct ProductView: View {
             ExportMethodSheet().environmentObject(model)
         }
         .sheet(isPresented: $showAuthor) { if let author { ProfileSheet(user: author) } }
+        .sheet(item: Binding(get: { popup.map { Popup(button: $0) } }, set: { if $0 == nil { popup = nil } })) { p in TextPopup(button: p.button) }
+        .background(NavigationLink(isActive: $editing) { EditAppView(id: product.id) } label: { EmptyView() }.hidden())
         .sheet(isPresented: $pickingPhoto) {
             PhotoPicker { data in
                 pickingPhoto = false
@@ -135,7 +211,10 @@ struct ProductView: View {
         HStack(alignment: .top, spacing: 16) {
             ProductIcon(product: product, size: 96)
             VStack(alignment: .leading, spacing: 6) {
-                Text(product.name).font(Font2.rounded(28, .bold)).foregroundColor(Palette.text)
+                HStack(spacing: 6) {
+                    Text(product.name).font(Font2.rounded(28, .bold)).foregroundColor(Palette.text)
+                    if product.verified == true { VerifiedMark(size: 20) }
+                }
                 Button {
                     if author != nil { Haptics.selection(); showAuthor = true }
                 } label: {
@@ -157,9 +236,10 @@ struct ProductView: View {
                         Image(systemName: "star.fill").font(.system(size: 12)).foregroundColor(Palette.warning)
                         Text("\(Format.rating(r.avg)) · \(r.count)").font(Font2.rounded(14, .medium)).foregroundColor(Palette.muted)
                     }
-                    if isSkyTok, let v = model.selectedRelease?.baseVersion {
-                        Text(v).font(Font2.rounded(14, .medium)).foregroundColor(Palette.muted)
-                    }
+                }
+                HStack(spacing: 6) {
+                    if isSkyTok, let v = model.selectedRelease?.baseVersion { TonalChip(text: v) }
+                    if let l = product.license, !l.isEmpty { TonalChip(text: l, tint: Palette.muted) }
                 }
             }
             Spacer(minLength: 0)
@@ -248,25 +328,42 @@ struct ProductView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(T("Описание")).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
             Text(product.localizedDescription).font(Font2.rounded(15)).foregroundColor(Palette.muted)
+                .lineLimit(aboutOpen ? nil : 4)
                 .fixedSize(horizontal: false, vertical: true)
+            if product.localizedDescription.count > 180 {
+                Button(aboutOpen ? T("Свернуть") : T("Подробнее")) {
+                    Haptics.selection()
+                    withAnimation(Motion.spatial) { aboutOpen.toggle() }
+                }
+                .font(Font2.rounded(15, .semibold)).foregroundColor(Palette.sky)
+                .frame(minHeight: 36)
+                .buttonStyle(.plain)
+            }
         }
         .card()
     }
 
     private var links: some View {
-        HStack(spacing: 10) {
-            if let s = product.telegram, let url = URL(string: s) { linkButton("Telegram", icon: "paperplane.fill", url) }
-            if let s = product.source, let url = URL(string: s) { linkButton(T("Исходный код"), icon: "chevron.left.forwardslash.chevron.right", url) }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func linkButton(_ title: String, icon: String, _ url: URL) -> some View {
-        Link(destination: url) {
-            Label(title, systemImage: icon)
-                .font(Font2.rounded(15, .semibold)).foregroundColor(Palette.sky)
-                .padding(.horizontal, 16).frame(minHeight: 44)
-                .overlay(Capsule().strokeBorder(Palette.sky.opacity(0.5), lineWidth: 1.2))
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if let s = product.source, let url = URL(string: s) { LinkChip(title: T("Исходный код"), icon: "chevron.left.forwardslash.chevron.right", url: url) }
+                if let s = product.telegram, let url = URL(string: s) { LinkChip(title: "Telegram", icon: "paperplane", url: url) }
+                if let s = product.site, let url = URL(string: s) { LinkChip(title: T("Сайт"), icon: "globe", url: url) }
+                ForEach(product.buttons ?? [], id: \.self) { b in
+                    if let s = b.url, let url = URL(string: s), url.scheme == "https" {
+                        LinkChip(title: b.title, icon: "arrow.up.right", url: url)
+                    } else if b.text != nil {
+                        Button { popup = b } label: {
+                            Label(b.title, systemImage: "text.alignleft").font(Font2.rounded(15, .semibold)).foregroundColor(Palette.text)
+                                .padding(.horizontal, 14).frame(height: 40)
+                                .background(Capsule().fill(Palette.surface2))
+                                .ripple(cornerRadius: 20)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
         }
     }
 
@@ -378,6 +475,7 @@ struct DownloadSheet: View {
                            detail: T("Для AltStore, SideStore, eSign, Feather или TrollStore."), blocker: model.exportBlocker)
                     method(.jailbreak, icon: "terminal.fill", title: T("Джейлбрейк"),
                            detail: T("Для Dopamine: SkyStore ставит мод сам, без TrollStore и без ошибки 175."), blocker: model.jailbreakBlocker)
+                    if let r = model.selectedRelease, let deb = r.debPackage { DebRow(release: r, asset: deb) }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 30)
@@ -421,6 +519,81 @@ struct DownloadSheet: View {
     }
 }
 
+/// 1.4.29: «Файл .deb» — the same row as the install methods, but it only saves a file: the download, its error and the
+/// result stay in the row, and the sheet stays open under the system picker.
+struct DebRow: View {
+    @StateObject private var deb = DebDownload()
+    let release: GHRelease
+    let asset: GHAsset
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button { deb.tap(release, asset) } label: {
+                HStack(spacing: 14) {
+                    SparkIcon(systemName: "shippingbox.fill", size: 40)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(T("Файл .deb")).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
+                        Text(status).font(Font2.rounded(13)).foregroundColor(isFailed ? Palette.warning : Palette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Spacer(minLength: 0)
+                    if !deb.isBusy {
+                        Image(systemName: trailingIcon).foregroundColor(isSaved ? Palette.success : Palette.muted)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(deb.isBusy)
+            .accessibilityHint(isFailed ? T("Повторить") : "")
+            if deb.isBusy {
+                HStack(spacing: 12) {
+                    progress.tint(Palette.sky)
+                    Button(T("Отмена")) { deb.cancel() }
+                        .buttonStyle(SecondaryButtonStyle())
+                }
+                .transition(.opacity)
+            }
+        }
+        .card(padding: 14)
+        .animation(Motion.effects, value: deb.isBusy)
+        .onDisappear { deb.cancel() }
+    }
+
+    @ViewBuilder private var progress: some View {
+        if case .downloading(let got, let total) = deb.state, total > 0 {
+            ProgressView(value: Double(min(got, total)), total: Double(total)).progressViewStyle(.linear)
+        } else {
+            ProgressView().frame(maxWidth: .infinity)
+        }
+    }
+
+    private var isFailed: Bool { if case .failed = deb.state { return true } else { return false } }
+    private var isSaved: Bool { if case .saved = deb.state { return true } else { return false } }
+
+    private var trailingIcon: String {
+        switch deb.state {
+        case .failed: return "arrow.clockwise"
+        case .saved: return "checkmark"
+        case .ready: return "folder"
+        default: return "arrow.down.to.line"
+        }
+    }
+
+    private var status: String {
+        switch deb.state {
+        case .idle: return T("Для джейлбрейка, %@. Выбери, куда сохранить.", Format.bytes(asset.size))
+        case .downloading(let got, let total): return T("Загрузка %@ из %@", Format.bytes(got), Format.bytes(total))
+        case .verifying: return T("Проверяю SHA-256…")
+        case .ready: return T("Скачан. Нажми, чтобы выбрать, куда сохранить.")
+        case .saved(let folder): return T("Сохранено в «%@»", folder)
+        case .failed(let why): return why
+        }
+    }
+}
+
 /// «Копировать чендж-лог» (1.2.0): the notes as shown (in the patcher's language) to the clipboard.
 struct CopyNotesButton: View {
     let text: String
@@ -446,5 +619,55 @@ enum Markdown {
     static func attributed(_ s: String) -> AttributedString {
         (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(s)
+    }
+}
+
+private struct Popup: Identifiable { let button: PageButton; var id: String { button.title } }
+
+/// The text behind a page button that is not a link.
+struct TextPopup: View {
+    @Environment(\.dismiss) private var dismiss
+    let button: PageButton
+
+    var body: some View {
+        ZStack {
+            Palette.bg.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Text(button.title).font(Font2.rounded(22, .bold)).foregroundColor(Palette.text)
+                        Spacer()
+                        Button { dismiss() } label: {
+                            Image(systemName: "xmark.circle.fill").font(.system(size: 26)).foregroundColor(Palette.muted).frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel(T("Закрыть"))
+                    }
+                    .padding(.top, 16)
+                    Text(button.text ?? "").font(Font2.rounded(16)).foregroundColor(Palette.text).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+/// The check mark of an app the owner vouches for: only the mark, as in the reference.
+struct VerifiedMark: View {
+    var size: CGFloat = 18
+    var body: some View {
+        Image(systemName: "checkmark.seal.fill").font(.system(size: size)).foregroundColor(Palette.sky)
+            .accessibilityLabel(T("Проверено"))
+    }
+}
+
+/// On the page of an app nobody has reviewed yet.
+struct UnreviewedNotice: View {
+    var body: some View {
+        Text(T("Это приложение ещё никто не проверял. В нём может быть что угодно, вплоть до вирусов."))
+            .font(Font2.rounded(15)).foregroundColor(Palette.text).fixedSize(horizontal: false, vertical: true)
+            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Palette.danger.opacity(0.18)))
     }
 }

@@ -149,11 +149,19 @@ static void CLDReadAllNow(void) {
         if (n) [done addObject:[NSString stringWithFormat:CLDL(@"разделы входящих (%d)"), n]];
     }
     // The cached «new followers» / activity notices TikTok preloads for those rows.
+    // 19.12 (owner, Saved 332564: «прочитать все должен читать и «активность» и «новые подписчики»»): «IfNeeded» reads only what
+    // TikTok had already marked to read. 48.2's activity manager reads its cached notices per source on the server — the
+    // multi-notice inbox, the new one (Janus) and the creator's — as TikTok does when those lists are opened.
     for (NSString *cn in @[@"TTKInboxNewFollowersPreloadManager", @"TTKInboxActivityPreloadManager"]) {
         Class c = NSClassFromString(cn);
         id pm = [c respondsToSelector:@selector(sharedManager)] ? ((id (*)(id, SEL))objc_msgSend)(c, @selector(sharedManager)) : nil;
-        SEL mr = NSSelectorFromString(@"markReadForCachedNoticeIfNeeded");
-        if ([pm respondsToSelector:mr]) @try { ((void (*)(id, SEL))objc_msgSend)(pm, mr); } @catch (__unused NSException *e) {}
+        int n = 0;
+        for (NSString *sel in @[@"markReadForCachedNoticeIfNeeded", @"markReadForCachedNoticeOfMulti", @"markReadForCachedNoticeOfJanus",
+                                @"markReadForCachedNoticeOfCreator"]) {
+            SEL mr = NSSelectorFromString(sel);
+            if ([pm respondsToSelector:mr]) @try { ((void (*)(id, SEL))objc_msgSend)(pm, mr); n++; } @catch (__unused NSException *e) {}
+        }
+        CLDLog(@"read all: %@ %d calls", cn, n);
     }
 
     // 2.1.17 (owner: «прочитать всё не работает, не читает чаты»): the chats were read only through TikTok's read operator,

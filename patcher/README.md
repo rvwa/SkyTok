@@ -78,11 +78,11 @@ iPhone вшивает мод Skytok в **твой** расшифрованный
 ## Сборка (Linux, distrobox `skytok`)
 
 ```bash
-bash ~/Claudetok/patcher/scripts/setup-toolchain.sh   # один раз: Swift 5.8 для Theos + OpenSSL iOS
-bash ~/Claudetok/patcher/scripts/build-patcher.sh     # → packages/com.skytok.patcher_<ver>.ipa
-bash ~/Claudetok/patcher/scripts/verify-patcher.sh    # статическая проверка IPA
-bash ~/Claudetok/patcher/release/make-mod-package.sh  # → release/out/skytok-mod-<ver>.zip
-bash ~/Claudetok/patcher/tests/run-tests.sh           # e2e-тест патча на настоящем IPA TikTok
+bash ~/SkyTok/patcher/scripts/setup-toolchain.sh   # один раз: Swift 5.8 для Theos + OpenSSL iOS
+bash ~/SkyTok/patcher/scripts/build-patcher.sh     # → packages/com.skytok.patcher_<ver>.ipa
+bash ~/SkyTok/patcher/scripts/verify-patcher.sh    # статическая проверка IPA
+bash ~/SkyTok/patcher/release/make-mod-package.sh  # → release/out/skytok-mod-<ver>.zip
+bash ~/SkyTok/patcher/tests/run-tests.sh           # e2e-тест патча на настоящем IPA TikTok
 ```
 
 IPA патчера подписан ldid-заглушкой — ставится через SideStore / AltStore / eSign.

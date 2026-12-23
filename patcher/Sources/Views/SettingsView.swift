@@ -1,7 +1,8 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 import SwiftUI
+import UIKit
 
-/// 1.3.0 (owner 26.11, Margy Store's settings): groups of rows with a round icon, a title, a line under it and a
+/// 1.3.0 (owner 26.11, the reference store's settings): groups of rows with a round icon, a title, a line under it and a
 /// switch or an arrow. Language, the certificate, updates, storage, the account, the beta channel, the log, about.
 struct SettingsView: View {
     @EnvironmentObject var model: PatcherModel
@@ -12,6 +13,8 @@ struct SettingsView: View {
     @State private var confirmClear = false
     @State private var open: Tab?
     @State private var languageOpen = false
+    @State private var font = Typeface.chosen
+    @State private var snack: String?
 
     var body: some View {
         Pushed(title: T("Настройки")) {
@@ -19,8 +22,24 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Group {
                     SettingsSection(T("Внешний вид"))
-                    SettingsRow(icon: "character.bubble", title: T("Язык"), subtitle: model.language.nativeName, first: true, last: true) {
+                    SettingsRow(icon: "character.bubble", title: T("Язык"), subtitle: model.language.nativeName, first: true) {
                         languageOpen = true
+                    }
+                    // 1.4.22 (owner 18.12): Nunito by default, the user's choice kept; it applies on the next launch
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 14) {
+                            RowIcon(name: "textformat")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(T("Шрифт")).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
+                                Text(T("Nunito или системный SF Rounded")).font(Font2.rounded(14)).foregroundColor(Palette.muted)
+                            }
+                        }
+                        SegmentedButtons(items: Typeface.allCases.map { .init(value: $0, title: $0.title) }, selection: $font)
+                    }
+                    .settingsRowBackground(first: false, last: true)
+                    .onChange(of: font) { f in
+                        Typeface.chosen = f
+                        snack = f == Typeface.current ? nil : T("Шрифт сменится, когда SkyStore откроется снова.")
                     }
 
                     SettingsSection(T("Подпись"))
@@ -36,6 +55,15 @@ struct SettingsView: View {
                     SettingsRow(icon: "arrow.clockwise", title: model.isLoadingFeed ? T("Ищу…") : T("Проверить сейчас"),
                                 subtitle: model.updateCheckResult, last: true, chevron: false) {
                         Task { await model.checkForUpdates() }
+                    }
+                    SelfUpdateSection()
+
+                    Group {
+                    SettingsSection(T("Бета"))
+                    SettingsRow(icon: "flask", title: T("Бета-версии"),
+                                subtitle: model.betaRole != nil ? T("Сборки до выхода в открытый доступ") : T("Закрыта"), first: true, last: true) {
+                        open = .beta
+                    }
                     }
 
                     }
@@ -75,6 +103,13 @@ struct SettingsView: View {
                         if FileManager.default.fileExists(atPath: BuildLog.url.path) { sharingLog = true }
                     }
 
+                    if let d = StoreSettings.shared.config.donate?.url, let url = URL(string: d), url.scheme == "https" {
+                        SettingsSection(T("Поддержка"))
+                        SettingsRow(icon: "heart", title: T("Поддержать проект"), subtitle: T("Сбор на ЮMoney"), first: true, last: true) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+
                     SettingsSection(T("О приложении"))
                     HStack(spacing: 14) {
                         RowIcon(name: "info.circle")
@@ -94,6 +129,7 @@ struct SettingsView: View {
         .background(
             ZStack {
                 NavigationLink(isActive: $languageOpen) { LanguageView() } label: { EmptyView() }
+                NavigationLink(tag: Tab.beta, selection: $open) { Pushed(title: T("Бета")) { BetaHomeView(route: $open) } } label: { EmptyView() }
                 NavigationLink(tag: Tab.signing, selection: $open) { Pushed(title: T("Сертификат")) { SigningView() } } label: { EmptyView() }
                 NavigationLink(tag: Tab.account, selection: $open) { AccountView() } label: { EmptyView() }
             }
@@ -101,6 +137,7 @@ struct SettingsView: View {
         )
         .onAppear { used = model.downloadedSize() }
         .onChange(of: model.phase.kind) { _ in used = model.downloadedSize() }
+        .snackbar($snack)
         .sheet(isPresented: $sharingLog) { ShareSheet(items: [BuildLog.url]) }
         .confirmationDialog(T("Удалить скачанный TikTok и мод?"), isPresented: $confirmClear, titleVisibility: .visible) {
             Button(T("Очистить"), role: .destructive) {
@@ -202,6 +239,7 @@ struct SettingsRow: View {
                 }
             }
             .settingsRowBackground(first: first, last: last)
+            .ripple(UnevenRect(top: first ? 26 : 8, bottom: last ? 26 : 8))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -267,13 +305,18 @@ struct LanguageView: View {
     }
 }
 
-/// The account page (owner 26.11, Margy Store's «Аккаунт»): signed out, what it is for and «Войти через TikTok»;
+/// The account page (owner 26.11, the reference store's «Аккаунт»): signed out, what it is for and «Войти через TikTok»;
 /// signed in, the profile, Telegram and «Выйти».
 struct AccountView: View {
     @EnvironmentObject var account: AccountStore
     @EnvironmentObject var model: PatcherModel
     @State private var confirmLogout = false
     @State private var confirmUnlink = false
+    @StateObject private var extras = ProfileExtras()   // 1.4.6: music and stickers, changed in SkyTok
+    @State private var appsOpen = false
+    @State private var moderationOpen = false
+    @State private var moderator: String?
+    @State private var waiting = 0
 
     var body: some View {
         Pushed(title: T("Аккаунт")) {
@@ -281,7 +324,11 @@ struct AccountView: View {
                 if let u = account.user { signedIn(u) } else { signedOut }
             }
         }
-        .task { await account.refresh() }
+        .task {
+            await account.refresh()
+            if let uid = account.user?.uid { await extras.load(uid) }
+            if account.user != nil, let m = try? await StoreAPI.mine() { moderator = m.moderator; waiting = m.waiting ?? 0 }
+        }
     }
 
     private var signedOut: some View {
@@ -305,9 +352,14 @@ struct AccountView: View {
 
     private func signedIn(_ u: AccountUser) -> some View {
         VStack(spacing: 12) {
-            AvatarView(path: u.avatar, size: 104, fallback: u.handle).padding(.top, 24)
-            NickText(text: u.nick, style: u.style, size: 26)
-            Text("@\(u.handle)").font(Font2.rounded(16)).foregroundColor(Palette.muted)
+            VStack(spacing: 12) {
+                AvatarView(path: u.avatar, size: 104, fallback: u.handle)
+                NickText(text: u.nick, style: u.style, size: 26)
+                Text("@\(u.handle)").font(Font2.rounded(16)).foregroundColor(Palette.muted)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 24).padding(.bottom, 6)
+            .overlay(StickerLayer(stickers: extras.stickers))
             if let b = u.style?.badges, !b.isEmpty { BadgeRow(badges: b, size: 26) }
             // 1.3.4: the beta opens by itself for a supporter / developer / the owner (a verified account).
             if model.betaRole != nil {
@@ -320,6 +372,12 @@ struct AccountView: View {
             }
 
             BioEditor(current: u.bio ?? "")
+            MusicCard(tracks: extras.tracks)
+            if extras.tracks.isEmpty && extras.stickers.isEmpty {
+                Text(T("Музыку и стикеры профиля меняют в SkyTok. Стикеры выдаются промокодами."))
+                    .font(Font2.rounded(13)).foregroundColor(Palette.muted)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }
 
             VStack(alignment: .leading, spacing: 6) {
                 SettingsSection("Telegram")
@@ -354,6 +412,21 @@ struct AccountView: View {
                     Text(e).font(Font2.rounded(13)).foregroundColor(Palette.warning).padding(.horizontal, 8)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            // 1.4.23: the apps of this account, and for the owner and developers the moderation (as in the reference)
+            Group {
+            VStack(alignment: .leading, spacing: 6) {
+                SettingsSection(T("Приложения"))
+                SettingsRow(icon: "square.grid.2x2", title: T("Мои приложения"), subtitle: T("опубликовать своё приложение или мод"),
+                            first: true, last: moderator == nil) { appsOpen = true }
+                if moderator != nil {
+                    SettingsRow(icon: "checkmark.shield", title: T("Модерация"),
+                                subtitle: waiting > 0 ? T("ждут проверки: %@", String(waiting)) : T("заявки, выпуски, приложения"),
+                                last: true) { moderationOpen = true }
+                }
+            }
+            NavigationLink(isActive: $appsOpen) { MyAppsView() } label: { EmptyView() }.hidden()
+            NavigationLink(isActive: $moderationOpen) { ModerationView() } label: { EmptyView() }.hidden()
             }
             Button(T("Выйти")) { confirmLogout = true }
                 .buttonStyle(SecondaryButtonStyle(tint: Palette.muted))
@@ -401,5 +474,79 @@ struct BioEditor: View {
             }
         }
         .onAppear { text = current }
+    }
+}
+
+/// 1.4.22 (owner 18.12: «самообновление SkyStore в настройках»): the installed and the available version, the download
+/// with progress, cancel and retry. The file is checked against the SHA-256 of the signed feed before anything else.
+/// It installs over itself only with a certificate of the team that signed this SkyStore (iOS allows nothing else);
+/// otherwise it says why and links the IPA for the usual way.
+struct SelfUpdateSection: View {
+    @EnvironmentObject var model: PatcherModel
+    @ObservedObject private var updater = SelfUpdater.shared
+
+    var body: some View {
+        SettingsSection("SkyStore")
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
+                RowIcon(name: "arrow.down.app")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(T("Установлена %@", SettingsView.appVersion)).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
+                    Text(model.patcherUpdate.map { T("Доступна %@", $0.patcherVersion ?? "") } ?? T("Это последняя версия"))
+                        .font(Font2.rounded(14)).foregroundColor(model.patcherUpdate == nil ? Palette.muted : Palette.sky)
+                }
+                Spacer(minLength: 0)
+            }
+            if let upd = model.patcherUpdate { update(upd) }
+        }
+        .settingsRowBackground(first: true, last: true)
+        .animation(Motion.effects, value: updater.phase)
+    }
+
+    @ViewBuilder private func update(_ upd: GHRelease) -> some View {
+        let blocker = SelfUpdater.blocker(model.identity)
+        switch updater.phase {
+        case .downloading(let got, let total):
+            ProgressView(value: Double(got), total: Double(max(total, 1))).tint(Palette.sky)
+            HStack {
+                Text(total > 0 ? T("Загрузка %@ из %@", Format.bytes(got), Format.bytes(total)) : T("Загрузка…"))
+                    .font(Font2.rounded(14)).foregroundColor(Palette.muted)
+                Spacer()
+                Button(T("Отменить")) { updater.cancel() }.buttonStyle(SecondaryButtonStyle(tint: Palette.danger))
+            }
+        case .signing:
+            HStack {
+                ProgressView().tint(Palette.sky)
+                Text(T("Подписываю сертификатом…")).font(Font2.rounded(14)).foregroundColor(Palette.muted)
+                Spacer()
+                Button(T("Отменить")) { updater.cancel() }.buttonStyle(SecondaryButtonStyle(tint: Palette.danger))
+            }
+        case .waitingForInstaller:
+            Text(T("Подтверди установку в окне iOS. SkyStore закроется и обновится.")).font(Font2.rounded(14)).foregroundColor(Palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(T("Отменить")) { updater.cancel() }.buttonStyle(SecondaryButtonStyle(tint: Palette.muted))
+        case .idle, .failed:
+            if case .failed(let why) = updater.phase {
+                Label(why, systemImage: "exclamationmark.triangle.fill").font(Font2.rounded(14)).foregroundColor(Palette.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let blocker {
+                Text(T("Поверх себя SkyStore ставится только сертификатом той команды, что его подписала. %@ Скачай файл и поставь его так же, как ставил SkyStore.", blocker))
+                    .font(Font2.rounded(14)).foregroundColor(Palette.muted).fixedSize(horizontal: false, vertical: true)
+                if let url = upd.patcherIPA?.browserDownloadUrl {
+                    Link(destination: url) { Label(T("Скачать IPA"), systemImage: "arrow.down.circle") }
+                        .buttonStyle(SecondaryButtonStyle())
+                }
+            } else if upd.patcherIPA != nil {
+                Text(T("Скачается, сверится с подписанной лентой (SHA-256), подпишется твоим сертификатом. Данные и вход останутся."))
+                    .font(Font2.rounded(14)).foregroundColor(Palette.muted).fixedSize(horizontal: false, vertical: true)
+                Button {
+                    updater.start(upd)
+                } label: {
+                    Label(updater.phase == .idle ? T("Обновить сейчас") : T("Повторить"), systemImage: "arrow.down.circle.fill")
+                }
+                .buttonStyle(PrimaryButtonStyle())
+            }
+        }
     }
 }

@@ -57,6 +57,8 @@ int main(int argc, char **argv) {
     cfg.displayVersion = getenv("DISPLAY_VERSION");
     cfg.betaTicket = getenv("BETA_TICKET");   // 1.2.5
     cfg.updateName = getenv("UPDATE_NAME");
+    const char *pre = getenv("PRE_SIGNED");   // 1.4.13: the jailbreak build (TrollStore / AppSync)
+    cfg.preSigned = (pre && strcmp(pre, "1") == 0) ? 1 : 0;
     CTPatchReport rep;
     char err[4096];
     int rc = ct_patch_ipa(&cfg, stage, nullptr, &rep, err, sizeof(err));

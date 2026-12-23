@@ -83,7 +83,7 @@ struct ExportMethodSheet: View {
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").foregroundColor(Palette.sky).padding(.top, 10)
             }
-            .card(padding: 14, fill: recommended ? Palette.accent.opacity(0.22) : Palette.surface)
+            .card(padding: 14, fill: recommended ? Palette.container : Palette.surface)
             .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .strokeBorder(recommended ? Palette.sky : .clear, lineWidth: 1.5))
         }
@@ -128,7 +128,7 @@ struct ExportMethodSheet: View {
                     Button(T("Назад")) { helping = false }
                         .buttonStyle(SecondaryButtonStyle(tint: Palette.muted))
                 }
-                .card(fill: Palette.accent.opacity(0.18))
+                .card(fill: Palette.container)
                 .transition(.opacity)
             } else {
                 Button(T("Назад")) { helping = false }

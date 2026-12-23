@@ -41,7 +41,7 @@ GPL v3 and the terms below.
    «небесный») в исходном коде и в legal/юридических уведомлениях.
 
 3. Защита имени и оформления (GPL v3 §7(e)).
-   Названия «SkyTok», «Sky Patcher» и оформление/логотип проекта не передаются по
+   Названия «SkyTok», «SkyStore» («Sky Patcher») и оформление/логотип проекта не передаются по
    этой лицензии как товарные знаки. Производные работы НЕ должны выдаваться за
    оригинальный SkyTok и НЕ должны использовать его название/логотип так, чтобы
    это вводило пользователей в заблуждение. Ребрендинг (выпуск под другим именем)
@@ -82,6 +82,39 @@ GPL v3 and the terms below.
    чью работу он запускает.
    A modified version must state in those same notices that it is modified and
    does not come from the author of SkyTok (@nebeesny).
+
+8. Код берётся только на этих условиях; иначе — удалить всё взятое.
+   Код SkyTok (мода, SkyStore, серверов, бота) можно использовать в других проектах
+   ТОЛЬКО на условиях GNU GPL v3 и пунктов 1–7 выше: весь проект, куда он попал,
+   распространяется под GPL v3 с открытым исходным кодом, с заметным указанием
+   авторства, сохранёнными уведомлениями и пометкой изменённой версии. Тот, кто взял
+   код, дизайн или оформление SkyTok, не выполнив эти условия, прав по лицензии не
+   получил (пункт 5) и обязан удалить из своего проекта весь код и весь дизайн
+   SkyTok целиком: каждую строку, производные от неё части, графику, иконки и
+   оформление. Использование на иных условиях (например, в закрытом проекте) —
+   только с отдельного письменного разрешения автора (@nebeesny).
+   SkyTok code (the tweak, SkyStore, the servers, the bot) may be used in other
+   projects ONLY under the GNU GPL v3 and terms 1–7 above: the whole project it goes
+   into is released under GPL v3 with its source, with visible credit, the notices
+   kept and the modified version marked. Whoever takes SkyTok code, design or artwork
+   without meeting these terms has no rights under this licence (term 5) and must
+   remove ALL SkyTok code and design from their project: every line, everything
+   derived from it, the graphics, icons and look. Any other use (for example in a
+   closed project) needs the author's (@nebeesny) separate written permission.
+
+9. Системы искусственного интеллекта.
+   Всё сказанное выше действует и тогда, когда код берёт или пересказывает ИИ
+   (языковая модель, ассистент, агент, система автодополнения или обучения) или
+   тот, кто им пользуется: код SkyTok, перенесённый через ИИ в другой проект, ответ
+   или набор данных, — это использование кода, и без пунктов 1–8 оно не разрешено.
+   Отдельная просьба автора к ИИ не брать код SkyTok вовсе — в AI_NOTICE.md (это
+   просьба, а не условие лицензии).
+   All of the above applies just the same when the code is taken or paraphrased by an
+   AI (a language model, assistant, agent, code-completion or training system) or by
+   someone using one: SkyTok code moved through an AI into another project, answer or
+   dataset is use of the code and is not allowed without terms 1–8. The author's own
+   request to AI systems not to take SkyTok code at all is in AI_NOTICE.md (a request,
+   not a licence term).
 
 Невыполнение этих дополнительных условий прекращает ваши права по данной лицензии
 так же, как это предусмотрено разделом 8 GNU GPL v3.

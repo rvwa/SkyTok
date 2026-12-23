@@ -4,8 +4,10 @@
 // конаты на весь экран, очень громкий, либо любой текст и картинка на весь экран»). The codes the server knows (GET
 // /promo.json), a new one (POST /promo) — real (badges, the own-gradient right, how many times, how many days) or a joke
 // (the screamer, or words and a picture) — and a code taken back (POST /promo/<code>/revoke). Server: badges-worker/promo.js.
+#import "Components/CLDGlyph.h"
 #import <UIKit/UIKit.h>
 #import "CLDTheme.h"
+#import "Components/CLDM3Table.h"
 #import "CLDLoc.h"
 #import "CLDRegistry.h"
 #import "CLDSheet.h"
@@ -23,28 +25,51 @@ static NSString *CLDPromoError(NSInteger code, id json) {
     return [NSString stringWithFormat:@"%ld %@", (long)code, err ?: @""];
 }
 
-@interface CLDPromoAdminViewController : UITableViewController
+@interface CLDPromoAdminViewController : CLDM3List
 @end
 
 @implementation CLDPromoAdminViewController {
     NSArray<NSString *> *_codes;
     NSDictionary *_all;
     NSString *_status;
+    NSSet *_picked;   // Material 3: what the new code gives, chosen, not yet confirmed
 }
-
-- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     CLDTheme *t = CLDTheme.shared;
     self.title = CLDL(@"Промокоды");
-    self.tableView.backgroundColor = t.bg;
-    self.tableView.separatorColor = t.hairline;
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"plus.circle.fill"]
+    if (!self.m3) {
+        self.tableView.backgroundColor = t.bg;
+        self.tableView.separatorColor = t.hairline;
+    }
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage cld_symbol:@"plus.circle.fill"]
                                                                               style:UIBarButtonItemStylePlain target:self action:@selector(create)];
     self.refreshControl = [UIRefreshControl new];
+    if (self.m3) self.refreshControl.tintColor = [CLDTheme.shared role:CLDRolePrimary];
     [self.refreshControl addTarget:self action:@selector(load) forControlEvents:UIControlEventValueChanged];
     [self load];
+}
+
+// 23.12 (frame 31): the page of the admin's lists
+- (NSString *)pageCaption { return CLDL(@"Код на бейдж или рамку"); }
+- (NSArray<CLDM3Round *> *)pageButtons {
+    __weak typeof(self) ws = self;
+    CLDM3Round *add = [CLDM3Round glyph:@"plus" label:CLDL(@"Новый промокод") tap:^{ [ws create]; }];
+    add.filled = YES;
+    return @[add];
+}
+- (UIView *)pageBar {
+    if (!_picked.count) return nil;
+    __weak typeof(self) ws = self;
+    return CLDM3PickBar([NSString stringWithFormat:CLDL(@"Выбрано: %lu"), (unsigned long)_picked.count],
+                        CLDL(@"Отмена"), ^{ [ws picked:nil]; }, CLDL(@"Готово"), ^{ [ws pickedDone]; });
+}
+- (void)picked:(NSSet *)what { _picked = [what copy]; [self pageChanged]; }
+- (void)pickedDone {
+    NSArray *what = _picked.allObjects;
+    [self picked:nil];
+    if (what.count) [self askUses:@{ @"badges": what }];
 }
 
 - (void)load {
@@ -93,14 +118,10 @@ static NSString *CLDPromoError(NSInteger code, id json) {
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     CLDTheme *t = CLDTheme.shared;
-    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"p"] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"p"];
-    c.backgroundColor = t.surface;
-    c.textLabel.textColor = t.textPrimary;
-    c.detailTextLabel.textColor = t.textMuted;
-    c.detailTextLabel.numberOfLines = 2;
+    UITableViewCell *c = CLDListCell(tv, UITableViewCellStyleSubtitle, @"p");
     if (_status) {
         c.textLabel.text = _status;
-        c.textLabel.font = [t bodyFontOfSize:15 weight:UIFontWeightRegular];
+        if (self.m3) ((CLDM3Cell *)c).quiet = YES; else c.textLabel.font = [t menuFontOfSize:15 weight:UIFontWeightRegular];
         c.detailTextLabel.text = nil;
         c.selectionStyle = UITableViewCellSelectionStyleNone;
         return c;
@@ -108,7 +129,11 @@ static NSString *CLDPromoError(NSInteger code, id json) {
     NSString *code = _codes[(NSUInteger)ip.row];
     NSDictionary *p = _all[code];
     c.textLabel.text = code;
-    c.textLabel.font = [UIFont monospacedSystemFontOfSize:16 weight:UIFontWeightSemibold];
+    if (self.m3) {
+        BOOL fake = [p[@"fake"] isKindOfClass:NSDictionary.class];
+        CLDListSymbol(c, [p[@"revoked"] boolValue] ? @"xmark.circle" : fake ? @"exclamationmark.triangle" : @"ticket");
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else c.textLabel.font = [UIFont monospacedSystemFontOfSize:16 weight:UIFontWeightSemibold];
     c.textLabel.alpha = [p[@"revoked"] boolValue] ? 0.45 : 1;
     c.detailTextLabel.text = [self describe:p];
     c.selectionStyle = UITableViewCellSelectionStyleDefault;
@@ -155,7 +180,7 @@ static NSString *CLDPromoError(NSInteger code, id json) {
     [names addObject:CLDL(@"Свой градиент ника (право)")];
     // 2.1.61: a code can give a frame too (the server puts it in the entry's "frames")
     for (NSArray *f in @[@[@"catears", CLDL(@"Кошачьи ушки")], @[@"catears2", CLDL(@"Кошачьи ушки · тёмные")],
-                         @[@"tilkayo", CLDL(@"Тилькайо-коната")], @[@"lace", CLDL(@"Кружево")]]) {
+                         @[@"tilkayo", CLDL(@"Тилькайо-коната")], @[@"lace", CLDL(@"Кружево")], @[@"patpat", @"Pat-Pat"]]) {
         [ids addObject:[@"frame:" stringByAppendingString:f[0]]];
         [names addObject:[NSString stringWithFormat:CLDL(@"Рамка «%@»"), f[1]]];
     }
@@ -166,7 +191,9 @@ static NSString *CLDPromoError(NSInteger code, id json) {
     [CLDSheet showSwitchListFrom:self title:CLDL(@"Что даёт код") subtitle:CLDL(@"отметь значки, потом «Готово»")
                            items:names states:states emptyText:nil onToggle:^(NSInteger i, BOOL on) {
         if (on) [picked addObject:ids[(NSUInteger)i]]; else [picked removeObject:ids[(NSUInteger)i]];
+        if (ws.m3) [ws picked:picked];   // «Готово» is on the bar at the page's foot
     }];
+    if (self.m3) return;
     // the switch list closes by itself; the next step asks once it is gone
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         ws.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:CLDL(@"Готово") style:UIBarButtonItemStyleDone target:nil action:nil];
@@ -264,4 +291,4 @@ static NSString *CLDPromoError(NSInteger code, id json) {
 }
 @end
 
-UIViewController *CLDPromoAdminController(void) { return [CLDPromoAdminViewController new]; }
+UIViewController *CLDPromoAdminController(void) { return CLDM3Paged([CLDPromoAdminViewController new]); }

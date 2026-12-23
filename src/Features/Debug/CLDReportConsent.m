@@ -6,6 +6,7 @@
 // Until it is answered nothing is sent (CLDAutoReportsOn). The choice lives in «Диагностика» → «Отчёты о сбоях».
 #import <UIKit/UIKit.h>
 #import "CLDSettings.h"
+#import "CLDRes.h"
 #import "CLDTheme.h"
 #import "CLDLoc.h"
 
@@ -47,7 +48,7 @@ BOOL CLDModDisabled(void);
     disc.backgroundColor = t.accentPillBg;
     disc.layer.cornerRadius = 48;
     disc.translatesAutoresizingMaskIntoConstraints = NO;
-    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"cld_logo"]];
+    UIImageView *icon = [[UIImageView alloc] initWithImage:CLDResImage(@"cld_logo")];
     icon.contentMode = UIViewContentModeScaleAspectFill;
     icon.layer.cornerRadius = 14;
     icon.layer.cornerCurve = kCACornerCurveContinuous;

@@ -13,6 +13,8 @@
 //  • «Удалить все репосты» (Развлечения, double confirmation, cancellable): on the own
 //    profile's «Репосты» tab the loaded videos go one by one to TikTok's own
 //    -[TTKRepostDeleter deleteWithModel:], scrolling the list to make TikTok load more.
+#import "../../UI/Components/CLDGlyph.h"
+#import "CLDWavyRing.h"
 #import <UIKit/UIKit.h>
 #import <AVKit/AVKit.h>
 #import <objc/runtime.h>
@@ -22,6 +24,7 @@
 #import "CLDLogger.h"
 #import "CLDLoc.h"
 #import "CLDSheet.h"
+#import "CLDPanel.h"
 #import "CLDDownloadHUD.h"
 #import "CLDDownloader.h"
 #import "CLDTheme.h"
@@ -116,7 +119,8 @@ static void CLDPipFollow(id aweme) {
 
 #pragma mark - delete all reposts
 
-static BOOL gDeleting = NO, gCancel = NO;
+static BOOL gDeleting = NO, gCancel = NO;   // gCancel stays set until the next run starts
+static NSString *CLDRepostAwemeID(id a);
 
 static UICollectionView *CLDFindRepostList(UIView *root, int depth) {
     if ([root isKindOfClass:UICollectionView.class] && root.window) {
@@ -140,36 +144,70 @@ static id CLDAwemeOfCell(UIView *cell) {
     return nil;
 }
 
-// 2.1.1 (owner: «удаление репостов не работает. Должно серверно, постепенно по одному удалять репосты. При нажатии
-// открывай окно с процессом удаления и предупреждением «не выходите из этого окна, иначе всё приостановится». Если
-// возможно, удаляй пачками и очень быстро»).
-// Why it did nothing: in 47.x TikTok's deleter (-[<TTKRepostDeleterProtocol> deleteWithModel:]) takes a
-// TTKUpvoteDataControllerDeleteModel {upvote: TTKUpvoteModel, awemeModel}, not the video — the video went in and
-// was silently ignored. Now: the deleter of TTKUpvoteService (TikTok's own, then TTKRepostDeleter.shared), a real
-// delete model (my upvote from the video's upvote data controller, or one built from the video id and me), no
-// TikTok toast per item, the server's answer counted. Up to 4 requests in flight, the next batch when they answer.
-// A full-screen window shows the progress; leaving the app pauses, coming back resumes.
+// 22.12 (owner: «проверь удаление репостов, оно должно быть 1в1 как в эталоне»). The reference's order: a page of the menu's
+// colour with the wavy ring, «Считаем ваши репосты...» and the number under it; the page goes and a window asks; the page again,
+// «Удаляем ваши репосты...»; at the end the page goes and a window says how many of how many went. One repost at a time through
+// TikTok's own undo, 1.5 s between two, a stop after three refusals in a row.
+// TikTok's deleter (-[TTKRepostDeleter deleteWithModel:]) takes a TTKUpvoteDataControllerDeleteModel {upvote, awemeModel}.
+// Leaving the app pauses the run (iOS stops the app), coming back goes on.
 @interface CLDRepostWindow : UIWindow
-@property (nonatomic, strong) UILabel *count, *status;
-@property (nonatomic, strong) UIButton *stop;
+@property (nonatomic, strong) UILabel *words;
+@property (nonatomic, strong) UIButton *cancel;
 @end
 @implementation CLDRepostWindow
 @end
+@interface CLDRepostPage : UIViewController
+@end
+@implementation CLDRepostPage
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    CGFloat lum = 0;
+    [CLDTheme.shared.bg getWhite:&lum alpha:NULL];
+    return lum < 0.5 ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
+}
+@end
 
 static CLDRepostWindow *gRepostWin;
-static NSUInteger gRepostOK = 0, gRepostFail = 0, gInFlight = 0;
+static NSUInteger gRepostOK = 0, gRepostFail = 0;
 static BOOL gPaused = NO;
-
-static void CLDRepostUI(NSString *status) {
-    gRepostWin.count.text = [NSString stringWithFormat:@"%lu", (unsigned long)gRepostOK];
-    if (status) gRepostWin.status.text = status;
+static BOOL gCounting = NO;
+static NSMutableArray *gRepostAll;   // the counted reposts (the videos), in the list's order
+static NSMutableSet *gRepostSeen;
+// The words under the ring. While it deletes, the second line says how far it is, as the count's second line does.
+static void CLDRepostUI(void) {
+    if (gCancel) return;   // «Останавливаем...» stays
+    NSUInteger total = gRepostAll.count;
+    NSString *second = gCounting ? (total ? [NSString stringWithFormat:@"%lu", (unsigned long)total] : nil)
+                     : total ? [NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)gRepostOK, (unsigned long)total]
+                     : [NSString stringWithFormat:@"%lu", (unsigned long)gRepostOK];
+    NSString *first = gCounting ? CLDL(@"Считаем ваши репосты...") : CLDL(@"Удаляем ваши репосты...");
+    gRepostWin.words.text = second ? [NSString stringWithFormat:@"%@\n%@", first, second] : first;
 }
-
-static void CLDRepostFinish(NSString *title) {
+static void CLDRepostClose(void) {
+    UIWindow *w = gRepostWin;
+    if (!w) return;
+    gRepostWin = nil;
+    [UIView animateWithDuration:0.2 animations:^{ w.alpha = 0; } completion:^(__unused BOOL f) { w.hidden = YES; }];
+}
+static void CLDRepostSay(NSString *message) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [[[[CLDPanel withTitle:CLDL(@"Репосты")] text:message] primary:CLDL(@"Понятно") keepOpen:NO tap:nil] show];
+    });
+}
+// The end of a run that deleted: how many of how many, and why it stopped, if it did.
+static void CLDRepostFinish(NSString *why) {
     gDeleting = NO;
-    CLDRepostUI(title);
-    [gRepostWin.stop setTitle:CLDL(@"Закрыть") forState:UIControlStateNormal];
-    CLDLog(@"reposts: %@ — deleted %lu, failed %lu", title, (unsigned long)gRepostOK, (unsigned long)gRepostFail);
+    gCounting = NO;
+    NSUInteger total = gRepostAll.count ?: gRepostOK + gRepostFail;
+    CLDLog(@"reposts: deleted %lu of %lu, refused %lu%@%@", (unsigned long)gRepostOK, (unsigned long)total, (unsigned long)gRepostFail, why ? @": " : @"", why ?: @"");
+    CLDRepostClose();
+    NSString *line = [NSString stringWithFormat:CLDL(@"Удалено репостов: %lu / %lu"), (unsigned long)gRepostOK, (unsigned long)total];
+    CLDRepostSay(why.length ? [NSString stringWithFormat:@"%@\n%@", line, why] : line);
+}
+// Waits, but not past a cancel and not while the app is away.
+static void CLDRepostWait(double seconds, void (^then)(void)) {
+    if (gCancel || (seconds <= 0 && !gPaused)) { then(); return; }
+    double step = MIN(0.1, MAX(0.05, seconds));
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(step * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDRepostWait(gPaused ? seconds : seconds - step, then); });
 }
 
 static id CLDRepostDeleter(void) {
@@ -184,20 +222,6 @@ static id CLDRepostDeleter(void) {
 }
 
 static id CLDUpvoteFromManager(NSString *aid);
-static id CLDMyUpvoteFor(id aweme, NSString *aid) {
-    id fromList = CLDUpvoteFromManager(aid);
-    if (fromList) return fromList;
-    Class svc = NSClassFromString(@"TTKUpvoteService");
-    id service = [svc respondsToSelector:@selector(sharedService)] ? ((id (*)(id, SEL))objc_msgSend)(svc, @selector(sharedService)) : nil;
-    SEL get = NSSelectorFromString(@"getUpvoteDataControllerWithAwemeId:");
-    id dc = [service respondsToSelector:get] ? ((id (*)(id, SEL, id))objc_msgSend)(service, get, aid) : nil;
-    id mine = CLDKV(dc, @"myUpvote");
-    if (mine) return mine;
-    // 2.1.12 (owner: «удаление репостов всех — ошибка»; the reference takes each repost back with the ids the repost list gave):
-    // a repost model made up here had no upvoteID, and the server refused it. Without TikTok's own model there is
-    // nothing to send.
-    return nil;
-}
 static BOOL CLDHasRepostID(id upvote) {
     id u = CLDKV(upvote, @"upvoteID");
     return [u isKindOfClass:NSString.class] && [(NSString *)u length] > 0;
@@ -205,12 +229,6 @@ static BOOL CLDHasRepostID(id upvote) {
 
 static NSUInteger gRefusedInRow = 0;   // 2.1.12: three answers missing in a row → TikTok has stopped taking them
 static NSUInteger gSkipped = 0;        // reposts TikTok gave no repost id for
-static BOOL CLDDeleteWith(id deleter, id aweme, NSString *aid, id up);
-static BOOL CLDDeleteOne(id deleter, id aweme, NSString *aid) {
-    id up = CLDMyUpvoteFor(aweme, aid);
-    if (!up || !CLDHasRepostID(up)) { gSkipped++; return NO; }
-    return CLDDeleteWith(deleter, aweme, aid, up);
-}
 // 2.1.16 (owner: «удаление репостов должно работать всегда, принцип работы из эталон бери»). the reference takes each repost's
 // own id from the list (item, repost id, carrier) and takes them back one by one. Here a video whose repost model TikTok
 // had not loaded yet was skipped. Now its repost data is loaded first — TikTok's own data controller of the video
@@ -237,79 +255,60 @@ static void CLDFetchMyUpvote(NSString *aid, void (^done)(id up)) {
     @try { ((void (*)(id, SEL, id, id))objc_msgSend)(dc, rf, nil, cb); } @catch (__unused NSException *e) { fin(); return; }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), dispatch_get_main_queue(), fin);
 }
-static BOOL CLDDeleteWith(id deleter, id aweme, NSString *aid, id up) {
-    Class mc = NSClassFromString(@"TTKUpvoteDataControllerDeleteModel");
-    if (!mc || !up) return NO;
-    id m = [mc new];
+static void CLDDeleteWith(id deleter, id aweme, NSString *aid, id up, void (^then)(void)) {
+    __block BOOL finished = NO;
+    void (^settle)(BOOL, NSString *) = ^(BOOL deleted, NSString *why) {
+        if (finished) return;
+        finished = YES;
+        if (deleted) { gRepostOK++; gRefusedInRow = 0; }
+        else {
+            gRepostFail++; gRefusedInRow++;
+            if (gRepostFail <= 5) CLDLog(@"reposts: %@ refused, %@", aid, why);
+        }
+        CLDRepostUI();
+        then();
+    };
     @try {
+        id m = [NSClassFromString(@"TTKUpvoteDataControllerDeleteModel") new];
         [m setValue:up forKey:@"upvote"];
         [m setValue:aweme forKey:@"awemeModel"];
         [m setValue:@YES forKey:@"notShowToast"];
-        // The repost's carrier type (video, photo, comment…) goes with it, as TikTok's own undo sends it.
-        id carrier = CLDKV(up, @"carrierType");
-        if ([carrier respondsToSelector:@selector(integerValue)]) @try { [m setValue:@([carrier integerValue]) forKey:@"upvoteType"]; } @catch (__unused NSException *e) {}
+        // 22.12: the kind is 1 for a repost made from a comment and 0 for every other carrier, as TikTok's own menu sets it
+        // (it sent the carrier's number itself).
+        NSInteger carrier = [CLDKV(up, @"carrierType") integerValue];
+        @try { [m setValue:@(carrier == 1 ? 1 : 0) forKey:@"upvoteType"]; } @catch (__unused NSException *e) {}
         Class tc = NSClassFromString(@"TTKUpvoteTrackContext");
         if (tc) @try { [m setValue:[tc new] forKey:@"trackerContext"]; } @catch (__unused NSException *e) {}
-        // The completion's arguments are not known for every build: the block takes none (extra arguments are
-        // simply ignored by the calling convention) and only says «this one is through». A deleter that never calls
-        // back frees its slot after 6 s.
-        __block BOOL finished = NO;
-        void (^settle)(BOOL) = ^(BOOL answered) {
-            if (finished) return;
-            finished = YES;
-            if (gInFlight) gInFlight--;
-            if (answered) { gRepostOK++; gRefusedInRow = 0; }
-            else { gRepostFail++; gRefusedInRow++; }
-            CLDRepostUI(nil);
+        // 22.12: TikTok calls it with the error of its request, nil when the server took the repost back
+        // (-[TTKUpvoteDataController deleteWithModel:], which puts the repost back on the video when there is one). Any call
+        // used to count as deleted, so a server that refused still gave «удалено».
+        void (^done)(NSError *) = ^(NSError *error) {
+            NSString *why = error ? [NSString stringWithFormat:@"%@ %ld", error.domain, (long)error.code] : nil;
+            dispatch_async(dispatch_get_main_queue(), ^{ settle(why == nil, why); });
         };
-        void (^done)(void) = ^{ dispatch_async(dispatch_get_main_queue(), ^{ settle(YES); }); };
         [m setValue:done forKey:@"completion"];
-        gInFlight++;
         ((void (*)(id, SEL, id))objc_msgSend)(deleter, NSSelectorFromString(@"deleteWithModel:"), m);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ settle(NO); });
-        return YES;
-    } @catch (NSException *e) {
-        CLDLog(@"reposts: delete failed %@", e.reason);
-        if (gInFlight) gInFlight--;
-        gRepostFail++;
-        return NO;
-    }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ settle(NO, @"no answer in 20 s"); });
+    } @catch (NSException *e) { settle(NO, e.reason); }
 }
 
+static void CLDRepostDeleteBatch(NSArray *awemes, NSUInteger i, NSMutableSet *done, void (^next)(void));
+// TikTok without a list manager: the videos of the «Репосты» tab on the screen, a screenful after a screenful.
 static void CLDDeleteStep(UICollectionView *cv, NSMutableSet *done, int idle) {
     if (gCancel) { CLDRepostFinish(CLDL(@"Остановлено")); return; }
-    if (gPaused || gInFlight >= 4) {   // waiting: the app left the screen, or the batch is still with the server
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDDeleteStep(cv, done, idle); });
-        return;
-    }
     if (!cv.window) { CLDRepostFinish(CLDL(@"Список репостов закрыт — остановлено")); return; }
-    id deleter = CLDRepostDeleter();
-    if (!deleter) { CLDRepostFinish(CLDL(@"В этой версии TikTok удаление недоступно")); return; }
-    NSUInteger started = 0;
+    NSMutableArray *fresh = [NSMutableArray array];
     for (UIView *c in cv.visibleCells) {
-        if (gInFlight >= 4) break;
         id a = CLDAwemeOfCell(c);
-        NSString *aid = [CLDKV(a, @"awemeId") description] ?: [CLDKV(a, @"awemeID") description];
-        if (!a || !aid.length || [done containsObject:aid]) continue;
-        [done addObject:aid];
-        if (CLDDeleteOne(deleter, a, aid)) started++;
+        NSString *aid = CLDRepostAwemeID(a);
+        if (aid.length && ![done containsObject:aid]) [fresh addObject:a];
     }
-    if (!started) {
-        if (idle >= 4) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                CLDRepostFinish([NSString stringWithFormat:CLDL(@"Готово · не удалось: %lu"), (unsigned long)gRepostFail]);
-            });
-            return;
-        }
-        // Scroll on: TikTok loads the next page of the list.
-        CGFloat maxY = MAX(0, cv.contentSize.height - cv.bounds.size.height);
-        [cv setContentOffset:CGPointMake(0, MIN(maxY, cv.contentOffset.y + cv.bounds.size.height)) animated:NO];
-        CLDRepostUI(CLDL(@"Загружаю следующие…"));
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDDeleteStep(cv, done, idle + 1); });
-        return;
-    }
-    CLDRepostUI(CLDL(@"Удаляю…"));
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDDeleteStep(cv, done, 0); });
+    if (fresh.count) { CLDRepostDeleteBatch(fresh, 0, done, ^{ CLDDeleteStep(cv, done, 0); }); return; }
+    if (idle >= 4) { CLDRepostFinish(nil); return; }
+    // Scroll on: TikTok loads the next page of the list.
+    CGFloat maxY = MAX(0, cv.contentSize.height - cv.bounds.size.height);
+    [cv setContentOffset:CGPointMake(0, MIN(maxY, cv.contentOffset.y + cv.bounds.size.height)) animated:NO];
+    CLDRepostWait(1, ^{ CLDDeleteStep(cv, done, idle + 1); });
 }
 
 // 2.1.6 (owner: «удалить репосты не работает, вылезает ошибка «открой …» (не видно, что открыть)»). It needed the
@@ -338,7 +337,7 @@ static id CLDRepostManager(void) {
     @try {
         [mgr setValue:@YES forKey:@"isCurrentUser"];
         [mgr setValue:@YES forKey:@"isProfile"];
-        [mgr setValue:@30 forKey:@"pageSize"];
+        [mgr setValue:@50 forKey:@"pageSize"];   // as many as the reference asks for
     } @catch (__unused NSException *e) {}
     return mgr;
 }
@@ -371,6 +370,16 @@ static id CLDAwemeIn(id obj, int depth) {
     return nil;
 }
 static id CLDAwemeOfItem(id item) { return CLDAwemeIn(item, 2); }
+// 2.1.79 (reports: «items are AWEAwemeModel — no video found in them»): the repost list's videos come without awemeId; their
+// number is itemID / groupID there
+static NSString *CLDRepostAwemeID(id a) {
+    for (NSString *k in @[@"awemeId", @"awemeID", @"itemID", @"groupID"]) {
+        id v = CLDKV(a, k);
+        NSString *s = [v isKindOfClass:NSString.class] ? v : [v respondsToSelector:@selector(stringValue)] ? [v stringValue] : nil;
+        if (s.length && ![s isEqualToString:@"0"]) return s;
+    }
+    return nil;
+}
 
 // One page from the manager: refresh (the first, or again once a page is through: the deleted ones are gone from it),
 // or the next page. `done` gets the videos the manager now holds, or nil when it never answered.
@@ -393,7 +402,7 @@ static void CLDRepostLoad(BOOL more, void (^done)(NSArray *awemes)) {
         NSMutableSet *seen = [NSMutableSet set];
         void (^add)(id) = ^(id it) {
             id a = CLDAwemeOfItem(it);
-            NSString *aid = a ? ([CLDKV(a, @"awemeId") description] ?: [CLDKV(a, @"awemeID") description]) : nil;
+            NSString *aid = a ? CLDRepostAwemeID(a) : nil;
             if (a && aid.length && ![seen containsObject:aid]) { [seen addObject:aid]; [out addObject:a]; }
         };
         id src = CLDKV(mgr, @"dataSource");
@@ -435,172 +444,208 @@ static id CLDUpvoteFromManager(NSString *aid) {
     return CLDKV(dc, @"myUpvote");
 }
 
-static void CLDRepostRun(NSMutableSet *done, int emptyRounds, BOOL more);
-static void CLDRepostDeleteBatch(NSArray *awemes, NSUInteger i, NSMutableSet *done, BOOL hasMore) {
+// 2.1.80 (owner: «удаление репостов не пофикшено»; the reference reads each repost's id from the same list call): the page's
+// videos go to TikTok's own batch preload of reposts with your account as the one to include, so each video's data controller
+// holds your repost (with its id) before the take-back — no request per video.
+static void CLDRepostPreload(NSArray *awemes, void (^then)(void)) {
+    Class svc = NSClassFromString(@"TTKUpvoteService");
+    id service = nil;
+    @try {
+        for (NSString *k in @[@"sharedService", @"sharedInstance", @"shared"])
+            if (!service && [svc respondsToSelector:NSSelectorFromString(k)]) service = ((id (*)(id, SEL))objc_msgSend)(svc, NSSelectorFromString(k));
+    } @catch (__unused NSException *e) {}
+    SEL pre = NSSelectorFromString(@"preloadUpvotes:isForced:bizExtra:insertUid:upvoteScene:completion:");
+    NSString *me = [CLDRegistry.shared currentUID];
+    if (![service respondsToSelector:pre] || !awemes.count || !me.length) { CLDLog(@"reposts: no batch preload (%d)", service != nil); then(); return; }
+    __block BOOL went = NO;
+    void (^go)(void) = ^{ if (went) return; went = YES; then(); };
+    void (^cb)(void) = ^{ dispatch_async(dispatch_get_main_queue(), go); };
+    @try {
+        ((void (*)(id, SEL, id, BOOL, id, id, NSInteger, id))objc_msgSend)(service, pre, awemes, YES, nil, me, 0, cb);
+        CLDLog(@"reposts: asked TikTok for your reposts of %lu videos at once", (unsigned long)awemes.count);
+    } @catch (NSException *e) { CLDLog(@"reposts: batch preload failed %@", e.reason); go(); return; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), dispatch_get_main_queue(), go);
+}
+
+static void CLDRepostDeleteBatch(NSArray *awemes, NSUInteger i, NSMutableSet *done, void (^next)(void)) {
     if (gCancel) { CLDRepostFinish(CLDL(@"Остановлено")); return; }
-    // 2.1.12 (the reference's manners): one repost at a time, a pause between two, and a stop when TikTok stops answering.
     if (gRefusedInRow >= 3) {
-        CLDRepostFinish([NSString stringWithFormat:CLDL(@"TikTok перестал отвечать. Удалено: %lu. Подожди немного и запусти ещё раз."), (unsigned long)gRepostOK]);
+        CLDRepostFinish(CLDL(@"TikTok перестал отвечать на запросы. Подождите немного и запустите ещё раз."));
         return;
     }
-    if (gPaused || gInFlight >= 1) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDRepostDeleteBatch(awemes, i, done, hasMore); });
-        return;
-    }
+    if (gPaused) { CLDRepostWait(0.1, ^{ CLDRepostDeleteBatch(awemes, i, done, next); }); return; }
     id deleter = CLDRepostDeleter();
     if (!deleter) { CLDRepostFinish(CLDL(@"В этой версии TikTok удаление репостов недоступно.")); return; }
     while (i < awemes.count) {
-        id a = awemes[i];
-        NSString *aid = [CLDKV(a, @"awemeId") description] ?: [CLDKV(a, @"awemeID") description];
+        NSString *aid = CLDRepostAwemeID(awemes[i]);
         if (aid.length && ![done containsObject:aid]) break;
         i++;
     }
-    if (i < awemes.count) {
-        id a = awemes[i];
-        NSString *aid = [CLDKV(a, @"awemeId") description] ?: [CLDKV(a, @"awemeID") description];
-        [done addObject:aid];
-        gInFlight++;   // the repost data is being loaded: nothing else starts meanwhile
-        CLDFetchMyUpvote(aid, ^(id up) {
-            if (gInFlight) gInFlight--;
-            BOOL sent = up ? CLDDeleteWith(deleter, a, aid, up) : NO;
+    if (i >= awemes.count) { next(); return; }
+    id a = awemes[i];
+    NSString *aid = CLDRepostAwemeID(a);
+    [done addObject:aid];
+    CLDFetchMyUpvote(aid, ^(id up) {
+        if (gCancel || !up) {
             if (!up) gSkipped++;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((sent ? 1.5 : 0.05) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDRepostDeleteBatch(awemes, i + 1, done, hasMore); });
-        });
-        return;
-    }
-    CLDRepostUI(CLDL(@"Удаляю…"));
-    // The page is through: wait for its answers, then the next page (or the first one again).
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDRepostRun(done, 0, hasMore); });
-}
-
-static void CLDRepostRun(NSMutableSet *done, int emptyRounds, BOOL more) {
-    if (gCancel) { CLDRepostFinish(CLDL(@"Остановлено")); return; }
-    if (gPaused || gInFlight > 0) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDRepostRun(done, emptyRounds, more); });
-        return;
-    }
-    CLDRepostUI(CLDL(@"Загружаю список репостов…"));
-    CLDRepostLoad(more, ^(NSArray *awemes) {
-        if (!awemes) {
-            if (gRepostOK) { CLDRepostFinish([NSString stringWithFormat:CLDL(@"Готово · не удалось: %lu"), (unsigned long)gRepostFail]); return; }
-            CLDRepostFinish(CLDL(@"TikTok не отдал список репостов. Проверь интернет и запусти ещё раз."));
+            CLDRepostDeleteBatch(awemes, i + 1, done, next);
             return;
         }
-        NSMutableArray *fresh = [NSMutableArray array];
-        for (id a in awemes) {
-            NSString *aid = [CLDKV(a, @"awemeId") description] ?: [CLDKV(a, @"awemeID") description];
-            if (aid.length && ![done containsObject:aid]) [fresh addObject:a];
-        }
-        BOOL hasMore = [CLDKV(CLDRepostManager(), @"loadmoreHasMore") boolValue] || [CLDKV(CLDRepostManager(), @"refreshHasMore") boolValue];
-        if (!fresh.count) {
-            if (hasMore && emptyRounds < 3) { CLDRepostRun(done, emptyRounds + 1, YES); return; }
-            if (!more && emptyRounds < 1) { CLDRepostRun(done, emptyRounds + 1, NO); return; }   // once more from the top
-            CLDRepostFinish(gRepostOK ? [NSString stringWithFormat:CLDL(@"Готово · удалено: %lu"), (unsigned long)gRepostOK] : CLDL(@"Репостов нет"));
-            return;
-        }
-        CLDRepostDeleteBatch(fresh, 0, done, hasMore);
+        // 2.1.132 (the designer's «Как удалять»): «Все сразу» keeps only a short breath between two (still one at a time, so a
+        // refusing server is still noticed)
+        double pause = [CLDSettings.shared boolForKey:@"reposts.allAtOnce"] ? 0.3 : 1.5;
+        CLDDeleteWith(deleter, a, aid, up, ^{ CLDRepostWait(pause, ^{ CLDRepostDeleteBatch(awemes, i + 1, done, next); }); });
     });
 }
 
-@interface CLDRepostTarget : NSObject
-@end
-@implementation CLDRepostTarget
-+ (void)stopTapped {
-    if (gDeleting) { gCancel = YES; return; }
-    UIWindow *w = gRepostWin;
-    [UIView animateWithDuration:0.25 animations:^{ w.alpha = 0; } completion:^(__unused BOOL f) { w.hidden = YES; if (gRepostWin == w) gRepostWin = nil; }];
+// Every repost, a page after a page, before anything is taken back (the reference's count). A first page that fails is a
+// failure; a later one ends the count with what is sure. It ends when TikTok says there is no more, or after six pages in a
+// row that brought nothing new (the server leaves gone or private videos out of a page).
+static void CLDRepostCount(int page, int barren, void (^done)(BOOL failed)) {
+    if (gCancel) { done(NO); return; }
+    CLDRepostLoad(page > 0, ^(NSArray *awemes) {
+        if (gCancel) { done(NO); return; }
+        if (!awemes) { done(page == 0); return; }
+        NSUInteger before = gRepostAll.count;
+        for (id a in awemes) {
+            NSString *aid = CLDRepostAwemeID(a);
+            if (aid.length && ![gRepostSeen containsObject:aid]) { [gRepostSeen addObject:aid]; [gRepostAll addObject:a]; }
+        }
+        int nowBarren = gRepostAll.count == before ? barren + 1 : 0;
+        CLDRepostUI();
+        id mgr = CLDRepostManager();
+        BOOL more = [CLDKV(mgr, @"loadmoreHasMore") boolValue] || (page == 0 && [CLDKV(mgr, @"refreshHasMore") boolValue]);
+        if (!more || nowBarren >= 6 || page >= 400) {
+            CLDLog(@"reposts: %lu counted in %d pages", (unsigned long)gRepostAll.count, page + 1);
+            done(NO);
+            return;
+        }
+        CLDRepostCount(page + 1, nowBarren, done);
+    });
 }
-@end
+// the counted list, twenty at a time: TikTok's batch preload of your reposts for them, then one take-back after another
+static void CLDRepostPart(NSUInteger from, NSMutableSet *done) {
+    if (gCancel) { CLDRepostFinish(CLDL(@"Остановлено")); return; }
+    NSUInteger n = gRepostAll.count;
+    if (from >= n) {
+        CLDRepostFinish(gSkipped && !gRepostOK ? [NSString stringWithFormat:CLDL(@"TikTok не отдал номера репостов: %lu. Отправь баг-репорт сразу после этого — журнал уйдёт с ним."), (unsigned long)gSkipped] : nil);
+        return;
+    }
+    NSArray *part = [gRepostAll subarrayWithRange:NSMakeRange(from, MIN((NSUInteger)20, n - from))];
+    CLDRepostPreload(part, ^{ CLDRepostDeleteBatch(part, 0, done, ^{ CLDRepostPart(from + part.count, done); }); });
+}
 
 static void CLDShowRepostWindow(void) {
     UIWindowScene *scene = nil;
     for (UIScene *sc in UIApplication.sharedApplication.connectedScenes)
         if ([sc isKindOfClass:UIWindowScene.class]) { scene = (UIWindowScene *)sc; if (sc.activationState == UISceneActivationStateForegroundActive) break; }
     if (!scene) return;
+    CLDTheme *t = CLDTheme.shared;
     CLDRepostWindow *w = [[CLDRepostWindow alloc] initWithWindowScene:scene];
     w.windowLevel = UIWindowLevelAlert + 20;
-    UIViewController *vc = [UIViewController new];
-    vc.view.backgroundColor = [UIColor colorWithWhite:0.04 alpha:0.96];
+    UIViewController *vc = [CLDRepostPage new];
+    vc.view.backgroundColor = [t.bg colorWithAlphaComponent:1];
     w.rootViewController = vc;
-    UILabel *(^label)(CGFloat, UIFontWeight, UIColor *) = ^UILabel *(CGFloat size, UIFontWeight wt, UIColor *c) {
-        UILabel *l = [UILabel new];
-        l.translatesAutoresizingMaskIntoConstraints = NO;
-        l.font = [UIFont systemFontOfSize:size weight:wt];
-        l.textColor = c;
-        l.textAlignment = NSTextAlignmentCenter;
-        l.numberOfLines = 0;
-        [vc.view addSubview:l];
-        return l;
-    };
-    UILabel *title = label(20, UIFontWeightBold, UIColor.whiteColor);
-    title.text = CLDL(@"Удаление репостов");
-    w.count = label(64, UIFontWeightHeavy, CLDTheme.shared.accentBright);
-    w.count.text = @"0";
-    UILabel *sub = label(15, UIFontWeightMedium, [UIColor colorWithWhite:0.75 alpha:1]);
-    sub.text = CLDL(@"удалено");
-    w.status = label(15, UIFontWeightRegular, [UIColor colorWithWhite:0.75 alpha:1]);
-    w.status.text = CLDL(@"Начинаю…");
-    UILabel *warn = label(14, UIFontWeightSemibold, UIColor.systemOrangeColor);
-    warn.text = CLDL(@"Не выходите из этого окна, иначе всё приостановится");
-    w.stop = [UIButton buttonWithType:UIButtonTypeSystem];
-    w.stop.translatesAutoresizingMaskIntoConstraints = NO;
-    [w.stop setTitle:CLDL(@"Остановить") forState:UIControlStateNormal];
-    w.stop.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
-    [w.stop setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    w.stop.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
-    w.stop.layer.cornerRadius = 26;
-    [w.stop addTarget:CLDRepostTarget.class action:@selector(stopTapped) forControlEvents:UIControlEventTouchUpInside];
-    [vc.view addSubview:w.stop];
-    UILayoutGuide *g = vc.view.safeAreaLayoutGuide;
-    NSMutableArray *cs = [NSMutableArray array];
-    for (UIView *v in @[title, w.count, sub, w.status, warn]) {
-        [cs addObject:[v.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:28]];
-        [cs addObject:[v.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-28]];
-    }
-    [cs addObjectsFromArray:@[
-        [w.count.centerYAnchor constraintEqualToAnchor:vc.view.centerYAnchor constant:-40],
-        [title.bottomAnchor constraintEqualToAnchor:w.count.topAnchor constant:-18],
-        [sub.topAnchor constraintEqualToAnchor:w.count.bottomAnchor constant:2],
-        [w.status.topAnchor constraintEqualToAnchor:sub.bottomAnchor constant:18],
-        [warn.bottomAnchor constraintEqualToAnchor:w.stop.topAnchor constant:-18],
-        [w.stop.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-20],
-        [w.stop.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:24],
-        [w.stop.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-24],
-        [w.stop.heightAnchor constraintEqualToConstant:52],
+    CLDWavyRing *ring = [CLDWavyRing new];
+    ring.color = t.menuAccent;
+    ring.accessibilityLabel = CLDL(@"Удаление репостов");
+    [ring.widthAnchor constraintEqualToConstant:56].active = YES;
+    [ring.heightAnchor constraintEqualToConstant:56].active = YES;
+    w.words = [UILabel new];
+    w.words.font = [t bodyFontOfSize:18 weight:UIFontWeightRegular];
+    w.words.textColor = t.textPrimary;
+    w.words.textAlignment = NSTextAlignmentCenter;
+    w.words.numberOfLines = 0;
+    UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+    [cancel setTitle:CLDL(@"Отмена") forState:UIControlStateNormal];
+    cancel.titleLabel.font = [t bodyFontOfSize:15 weight:UIFontWeightMedium];
+    [cancel setTitleColor:t.menuAccent forState:UIControlStateNormal];
+    cancel.contentEdgeInsets = UIEdgeInsetsMake(0, 24, 0, 24);
+    cancel.layer.cornerRadius = 24;
+    cancel.layer.borderWidth = 1;
+    cancel.layer.borderColor = [t.textPrimary colorWithAlphaComponent:0.4].CGColor;
+    [cancel.heightAnchor constraintEqualToConstant:48].active = YES;
+    [cancel.widthAnchor constraintGreaterThanOrEqualToConstant:120].active = YES;
+    [cancel addAction:[UIAction actionWithHandler:^(UIAction *a) {
+        UIButton *b = (UIButton *)a.sender;
+        gRepostWin.words.text = CLDL(@"Останавливаем...");
+        gCancel = YES;
+        b.enabled = NO;
+        b.alpha = 0.5;
+    }] forControlEvents:UIControlEventTouchUpInside];
+    w.cancel = cancel;
+    UIStackView *page = [[UIStackView alloc] initWithArrangedSubviews:@[ring, w.words, cancel]];
+    page.axis = UILayoutConstraintAxisVertical;
+    page.alignment = UIStackViewAlignmentCenter;
+    [page setCustomSpacing:24 afterView:ring];
+    [page setCustomSpacing:40 afterView:w.words];
+    page.translatesAutoresizingMaskIntoConstraints = NO;
+    [vc.view addSubview:page];
+    [NSLayoutConstraint activateConstraints:@[
+        [page.centerYAnchor constraintEqualToAnchor:vc.view.centerYAnchor],
+        [page.leadingAnchor constraintEqualToAnchor:vc.view.leadingAnchor constant:32],
+        [page.trailingAnchor constraintEqualToAnchor:vc.view.trailingAnchor constant:-32],
     ]];
-    [NSLayoutConstraint activateConstraints:cs];
-    w.hidden = NO;
+    gRepostWin.hidden = YES;
     gRepostWin = w;
+    CLDRepostUI();
+    w.alpha = 0;
+    w.hidden = NO;
+    [UIView animateWithDuration:0.2 animations:^{ w.alpha = 1; }];
     static BOOL observing;
     if (!observing) {
         observing = YES;
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                                                    usingBlock:^(__unused NSNotification *n) { if (gDeleting) { gPaused = YES; CLDRepostUI(CLDL(@"Пауза — вернись в TikTok")); } }];
+                                                    usingBlock:^(__unused NSNotification *n) { gPaused = gDeleting; }];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                                                    usingBlock:^(__unused NSNotification *n) { if (gPaused) { gPaused = NO; CLDRepostUI(CLDL(@"Продолжаю…")); } }];
+                                                    usingBlock:^(__unused NSNotification *n) { gPaused = NO; }];
     }
 }
 
-void CLDDeleteAllReposts(UIViewController *host) {
-    if (gDeleting) { gCancel = YES; return; }   // a second tap while it runs = stop
-    [CLDSheet showConfirmFrom:host title:CLDL(@"Удалить все репосты?")
-                      message:CLDL(@"Мод удалит все твои репосты на сервере TikTok, пачками. Вернуть их нельзя.")
-                 confirmTitle:CLDL(@"Удалить") cancelTitle:CLDL(@"Отмена") onConfirm:^{
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            gDeleting = YES;
-            gCancel = NO;
-            gPaused = NO;
-            gRepostOK = gRepostFail = gInFlight = 0;
-            gRefusedInRow = gSkipped = 0;
-            CLDShowRepostWindow();
-            if (CLDRepostManager()) { CLDRepostRun([NSMutableSet set], 0, NO); return; }
-            // No list manager in this TikTok: the visible «Репосты» tab, if it is open.
-            UIViewController *top = [CLDDownloader topViewController];
-            UICollectionView *cv = CLDFindRepostList(top.view.window ?: top.view, 30);
-            if (!cv) { CLDRepostFinish(CLDL(@"Не нашёл список репостов. Открой свой профиль, вкладку «Репосты», и запусти удаление оттуда.")); return; }
-            CLDDeleteStep(cv, [NSMutableSet set], 0);
+static void CLDStartRepostDeletion(void);
+// 21.12 (owner: «удали двойное подтверждение»): one question
+static void CLDRepostAsk(NSString *message, void (^yes)(void)) {
+    CLDPanel *p = [CLDPanel withTitle:CLDL(@"Вы точно согласны на удаление всех репостов?")];
+    if (message) [p text:message];
+    [[[p primary:CLDL(@"Да") keepOpen:NO tap:yes] quiet:CLDL(@"Нет") tap:nil] show];
+}
+void CLDDeleteAllReposts(__unused UIViewController *host) {
+    if (gDeleting || gCounting) return;   // its page is on the screen, with «Отмена» on it
+    gCancel = NO;
+    gRepostOK = gRepostFail = 0;
+    gRefusedInRow = gSkipped = 0;
+    gRepostAll = [NSMutableArray array];
+    gRepostSeen = [NSMutableSet set];
+    if (!CLDRepostManager()) {   // no list manager in this TikTok: the «Репосты» tab on the screen
+        CLDRepostAsk(nil, ^{ CLDStartRepostDeletion(); });
+        return;
+    }
+    gCounting = YES;
+    CLDShowRepostWindow();
+    CLDRepostCount(0, 0, ^(BOOL failed) {
+        gCounting = NO;
+        CLDRepostClose();
+        if (gCancel) return;
+        if (failed) { CLDRepostSay(CLDL(@"Не удалось получить список репостов. Откройте TikTok, зайдите в свой профиль и попробуйте ещё раз.")); return; }
+        if (!gRepostAll.count) { CLDRepostSay(CLDL(@"У вас нет репостов")); return; }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            CLDRepostAsk([NSString stringWithFormat:CLDL(@"У вас сейчас репостов: %lu"), (unsigned long)gRepostAll.count], ^{ CLDStartRepostDeletion(); });
         });
-    }];
+    });
+}
+static void CLDStartRepostDeletion(void) {
+    if (gDeleting) return;
+    gDeleting = YES;
+    gCancel = NO;
+    gPaused = NO;
+    gRepostOK = gRepostFail = 0;
+    gRefusedInRow = gSkipped = 0;
+    CLDShowRepostWindow();
+    if (gRepostAll.count) { CLDRepostPart(0, [NSMutableSet set]); return; }
+    UIViewController *top = [CLDDownloader topViewController];
+    UICollectionView *cv = CLDFindRepostList(top.view.window ?: top.view, 30);
+    if (!cv) { CLDRepostFinish(CLDL(@"Не нашёл список репостов. Открой свой профиль, вкладку «Репосты», и запусти удаление оттуда.")); return; }
+    CLDDeleteStep(cv, [NSMutableSet set], 0);
 }
 
 // TikTok's own «Видео офлайн» screen (owner 0.47: «нету выбора в менюшке»; 0.54: сделать по
@@ -660,7 +705,7 @@ static NSString *CLDOfflineRowText(long long c) {
         t.textColor = UIColor.labelColor;
         t.frame = CGRectMake(16, 0, cw - 60, rh);
         [row addSubview:t];
-        UIImageView *chk = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"checkmark"]];
+        UIImageView *chk = [[UIImageView alloc] initWithImage:[UIImage cld_symbol:@"checkmark" size:17 weight:UIImageSymbolWeightBold]];
         chk.tintColor = CLDTheme.shared.accentBright;
         chk.contentMode = UIViewContentModeScaleAspectFit;
         chk.frame = CGRectMake(cw - 42, rh / 2 - 11, 22, 22);

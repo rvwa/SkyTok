@@ -192,6 +192,11 @@ bool Zip::_EnumZipItems(const char* zip_file, enum_zip_items_callback callback)
 	return bRet;
 }
 
+// SkyTok 1.4.18 (support 13.12: «The TikTok IPA did not unpack fully (no Info.plist)»): a small file stays in the stdio
+// buffer, so a full disk only shows at fclose, which was not checked: the file was left empty and the unpacking counted
+// as done. Both write and close are checked now, and «no space left» is remembered for a clear message.
+bool g_skytok_zip_nospace = false;
+
 bool Zip::_ReadFileFromZip(void* hZip, const string& strPath, const string& strRootFolder)
 {
 	string strFile = strRootFolder + "/" + strPath;
@@ -219,6 +224,8 @@ bool Zip::_ReadFileFromZip(void* hZip, const string& strPath, const string& strR
 		int32_t nReaded = unzReadCurrentFile(hZip, pbuff, uBufSize);
 		while (nReaded > 0) {
 			if ((size_t)nReaded != fwrite(pbuff, 1, (size_t)nReaded, fp)) {
+				if (ENOSPC == errno) g_skytok_zip_nospace = true;
+				ZLog::ErrorV(">>> Zip: write failed: %s (%s)\n", strPath.c_str(), strerror(errno));
 				bRet = false;
 				break;
 			}
@@ -232,7 +239,11 @@ bool Zip::_ReadFileFromZip(void* hZip, const string& strPath, const string& strR
 		bRet = false;
 	}
 
-	fclose(fp);
+	if (0 != fclose(fp)) {
+		if (ENOSPC == errno) g_skytok_zip_nospace = true;
+		ZLog::ErrorV(">>> Zip: close failed: %s (%s)\n", strPath.c_str(), strerror(errno));
+		bRet = false;
+	}
 	unzCloseCurrentFile(hZip);
 	return bRet;
 }
@@ -290,6 +301,7 @@ bool Zip::_Extract(const char* zip_file, const char* output_folder)
 
 bool Zip::Extract(const char* zip_file, const char* output_folder)
 {
+	g_skytok_zip_nospace = false;
 	ZFile::RemoveFolder(output_folder);
 	if (!_Extract(zip_file, output_folder)) {
 		ZFile::RemoveFolder(output_folder);

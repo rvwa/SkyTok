@@ -58,6 +58,9 @@ static BOOL CLDInNoticeRow(UIView *v) {
 static BOOL CLDInNoticeRowWalk(UIView *v) {
     for (int i = 0; v && i < 8; i++, v = v.superview) {
         NSString *n = NSStringFromClass(v.class);
+        // 2.1.78 (owner: «в просмотрах историй съезжают значки»): the story viewers' cell has its own badge row
+        // (CLDBadgeHook.x); pictures put into the name as well pushed that row aside
+        if ([n containsString:@"Story2ViewerListCell"]) return NO;
         // 0.61 (owner: badges also where someone REPOSTED the video — «X репостнул(а)» over the feed / video).
         if ([n containsString:@"Notice"] || [n containsString:@"Activity"] || [n containsString:@"Viewer"] ||
             [n containsString:@"Repost"]) return YES;
@@ -82,50 +85,22 @@ static UIImage *CLDGradientImage(CGSize size, uint32_t c1, uint32_t c2) {
     }];
 }
 
-// A badge as a small picture: its glyph filled with its gradient.
-// 0.83 (owner's inbox photo: a gradient SQUARE instead of the badge): -[UIImage drawInRect:] draws
-// with the normal blend mode whatever the context says, so the gradient covered the whole square.
-// It is drawn with the blend mode given explicitly now — only where the glyph is.
-static UIImage *CLDBadgeGlyph(CLDBadgeDef *d, CGFloat side) {
-    UIImage *sym = CLDBadgeSymbol(d, side);
-    if (!sym) return nil;
-    CGSize sz = CGSizeMake(side, side);
-    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
-    fmt.opaque = NO;
-    return [[[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt] imageWithActions:^(__unused UIGraphicsImageRendererContext *rc) {
-        CGRect r = CGRectMake(0, 0, side, side);
-        CGSize s0 = sym.size;
-        CGFloat k = MIN(side / MAX(s0.width, 1), side / MAX(s0.height, 1));
-        CGRect g = CGRectMake((side - s0.width * k) / 2, (side - s0.height * k) / 2, s0.width * k, s0.height * k);
-        [[sym imageWithTintColor:UIColor.blackColor renderingMode:UIImageRenderingModeAlwaysOriginal] drawInRect:g];
-        [CLDGradientImage(sz, d.c1, d.c2) drawInRect:r blendMode:kCGBlendModeSourceIn alpha:1];
-    }];
-}
-
-// A custom badge's own picture, rounded like in the badge row; nil until it is cached.
-static UIImage *CLDBadgePicture(CLDBadgeDef *d, CGFloat side, UIView *relayout) {
-    if (!d.imageURL.length) return nil;
-    __block UIImage *pic = nil;
-    __weak UIView *wl = relayout;
-    CLDBadgeImage(d.imageURL, ^(UIImage *img) {
-        if (!pic) { pic = img; return; }   // cached: this very call
-    });
-    if (!pic) {
-        // Not cached yet: when it arrives the row is styled again with it.
-        CLDBadgeImage(d.imageURL, ^(__unused UIImage *img) {
+// 23.12: a badge in a notice's text is the very picture that stands beside a name elsewhere (CLDBadgeShot): the text's size
+// tall, its own proportions, its foot on the foot of the line. While its own picture loads its sign stands there; the row
+// is styled again once the picture is here.
+static UIImage *CLDNoticeBadge(CLDBadgeDef *d, CGFloat side, UIView *relayout) {
+    BOOL waiting = NO;
+    UIImage *img = CLDBadgeShot(d, side, &waiting);
+    if (waiting) {
+        __weak UIView *wl = relayout;
+        CLDBadgeWhenHere(d, ^{
             UIView *l = wl;
             if (!l) return;
             objc_setAssociatedObject(l, kNoticeDoneKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
             CLDStyleNoticeLabelLater(l);
         });
-        return nil;
     }
-    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
-    fmt.opaque = NO;
-    return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side) format:fmt] imageWithActions:^(__unused UIGraphicsImageRendererContext *rc) {
-        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, side, side) cornerRadius:side * 0.22] addClip];
-        [pic drawInRect:CGRectMake(0, 0, side, side)];
-    }];
+    return img;
 }
 
 static NSString *CLDTextOfAny(UIView *l) {
@@ -193,21 +168,35 @@ static void CLDStyleNoticeLabel(UIView *l) {
         }
     }
     // Badges as pictures after the name (UILabel draws attachments).
+    // 2.1.127 (owner 10.12, DM dump: «sěcreþ ￼ ￼ ￼ ￼ опубликовал(-а)» in a box TikTok measured without them — the action was cut
+    // to «…»): only as many badges as fit without a new line; none when even one does not.
     if (style.badges.count && [l isKindOfClass:UILabel.class]) {
-        NSMutableAttributedString *row = [NSMutableAttributedString new];
-        CGFloat side = round(font.lineHeight * 0.95);
-        NSUInteger k = 0;
+        CGFloat side = round(MAX(12, font.pointSize));
+        NSMutableArray<NSAttributedString *> *pics = [NSMutableArray array];
         for (CLDBadgeDef *d in style.badges) {
-            if (k++ >= 4) break;
-            UIImage *img = CLDBadgePicture(d, side, l) ?: CLDBadgeGlyph(d, side);
+            if (pics.count >= 4) break;
+            UIImage *img = CLDNoticeBadge(d, side, l);
             if (!img) continue;
             NSTextAttachment *a = [CLDNoticeAttachment new];
             a.image = img;
-            a.bounds = CGRectMake(0, font.descender * 0.6, side, side);
-            [row appendAttributedString:[[NSAttributedString alloc] initWithString:@" "]];
-            [row appendAttributedString:[NSAttributedString attributedStringWithAttachment:a]];
+            a.bounds = CGRectMake(0, MAX(font.descender, -side * 0.26), img.size.width, side);
+            NSMutableAttributedString *one = [[NSMutableAttributedString alloc] initWithString:@" "];
+            [one appendAttributedString:[NSAttributedString attributedStringWithAttachment:a]];
+            [pics addObject:one];
         }
-        [out insertAttributedString:row atIndex:NSMaxRange(nr)];
+        CGFloat w = l.bounds.size.width;
+        NSInteger lines = ((UILabel *)l).numberOfLines;
+        CGFloat (^tall)(NSAttributedString *) = ^CGFloat(NSAttributedString *t) {
+            return ceil([t boundingRectWithSize:CGSizeMake(w, CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin context:nil].size.height);
+        };
+        CGFloat plain = w > 20 ? tall(out) : 0;
+        for (NSUInteger take = pics.count; take > 0; take--) {
+            NSMutableAttributedString *row = [NSMutableAttributedString new];
+            for (NSUInteger i = 0; i < take; i++) [row appendAttributedString:pics[i]];
+            NSMutableAttributedString *cand = [out mutableCopy];
+            [cand insertAttributedString:row atIndex:NSMaxRange(nr)];
+            if (w <= 20 || lines == 0 || tall(cand) <= plain + 1) { out = cand; break; }
+        }
     }
     gInNotice = YES;
     @try { [l setValue:out forKey:@"attributedText"]; } @catch (__unused NSException *e) {}
@@ -339,14 +328,24 @@ BOOL CLDFlagFresh(NSString *key) {
     return f;
 }
 static id CLDFlagOverride(NSString *key) {
+    // 22.12: TikTok asks for its experiments from many threads at once; the snapshot was replaced here without a lock, so one
+    // thread could release the dictionary another was reading (damaged memory: a crash or a hang somewhere else later).
     static NSDictionary *cache; static CFTimeInterval at;
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     CFTimeInterval now = CACurrentMediaTime();
-    if (!cache || now - at > 2) {
-        id o = [CLDSettings.shared objectForKey:@"flags.overrides"];
-        cache = [o isKindOfClass:NSDictionary.class] ? o : @{};
-        at = now;
+    os_unfair_lock_lock(&lock);
+    BOOL stale = !cache || now - at > 2;
+    if (stale) at = now;
+    NSDictionary *c = cache;
+    os_unfair_lock_unlock(&lock);
+    if (stale) {
+        id o = [CLDSettings.shared objectForKey:@"flags.overrides"];   // its own lock: never taken inside ours
+        c = [o isKindOfClass:NSDictionary.class] ? o : @{};
+        os_unfair_lock_lock(&lock);
+        cache = c;
+        os_unfair_lock_unlock(&lock);
     }
-    return cache.count ? cache[key] : nil;
+    return c.count ? c[key] : nil;
 }
 
 %hook BDABTestManager

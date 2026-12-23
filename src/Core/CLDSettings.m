@@ -34,6 +34,24 @@ static void CLDCacheClear(void) {
     os_unfair_lock_unlock(&gCacheLock);
 }
 
+// 2.1.79 (owner: «на одном аккаунте огоньки продлеваются, а на другом нет… и стикер на одном огонёк, на другом сердечко —
+// настройки на весь TikTok»): the streak settings («feature.streak», «streak.*») belong to the TikTok account logged in.
+// Each account keeps its own copy («acct.<uid>.<key>»); one it has not changed yet reads the shared value.
+NSString *(^CLDSettingsAccountUID)(void);   // set by CLDRegistry
+static NSString *gAcctUID;
+static CFAbsoluteTime gAcctAt;
+static NSString *CLDAcctKey(NSString *key) {
+    if (!key || !([key hasPrefix:@"streak."] || [key isEqualToString:@"feature.streak"])) return key;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (NSThread.isMainThread && CLDSettingsAccountUID && now - gAcctAt > 3) {
+        gAcctAt = now;
+        NSString *u = nil;
+        @try { u = CLDSettingsAccountUID(); } @catch (__unused NSException *e) {}
+        if (u.length) gAcctUID = u;
+    }
+    return gAcctUID.length ? [NSString stringWithFormat:@"acct.%@.%@", gAcctUID, key] : key;
+}
+
 @implementation CLDSettings {
     NSUserDefaults *_db;
 }
@@ -100,6 +118,7 @@ static BOOL CLDHeavyInt(__unused NSString *k) { return NO; }
 }
 - (void)setAccent:(CLDAccent)accent {
     [_db setInteger:accent forKey:kAccent];
+    if ([self boolForKey:@"theme.tiktok"]) [self setObject:nil forKey:@"theme.tiktok"];   // 23.12: an accent was chosen: TikTok's own pink is over
     [self notifyChanged];
 }
 
@@ -120,6 +139,13 @@ static BOOL CLDRemoteOff(NSString *key) {
     if (CLDRemoteHasFlags()) {
         id v = [self cachedObjectForKeyRaw:key];
         if (v) return v;
+        // 2.1.69 (security audit, BUG #5): a remote default may only touch looks and switches, never where the mod sends
+        // its account data or with what (server addresses, tokens, secrets, proofs): a changed config must not redirect
+        // the badge token, the account secret or the verify proof to another server.
+        NSString *lk = key.lowercaseString;
+        if ([lk containsString:@"url"] || [lk containsString:@"server"] || [lk containsString:@"host"] || [lk containsString:@"token"] ||
+            [lk containsString:@"secret"] || [lk containsString:@"key"] || [lk containsString:@"proof"] || [lk containsString:@"verify"] ||
+            [lk hasPrefix:@"social."] || [lk hasPrefix:@"badges.gh"] || [lk hasPrefix:@"patcher."]) return nil;
         id d = CLDRemoteFlag([@"default:" stringByAppendingString:key]);
         return [d isKindOfClass:NSNull.class] ? nil : d;
     }
@@ -146,7 +172,11 @@ static BOOL CLDAlwaysOn(NSString *key) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         keys = [NSSet setWithArray:@[@"feature.hideAds", @"feed.noRepeats", @"comments.copyNoAt", @"comments.repost",
-                                     @"feature.readAll", @"story.likeCount", @"nick.shimmer", @"nick.particles"]];
+                                     @"feature.readAll", @"story.likeCount", @"nick.shimmer", @"nick.particles",
+                                     // 2.1.127 (owner 10.12: «убери по всему меню лишние настройки, подумай, какие функции лучше
+                                     // врубать всегда»): no window asking to turn notifications on, comments whole (no «…ещё»),
+                                     // the chosen speed kept
+                                     @"notify.noPrompts", @"comments.expandAll", @"speed.remember"]];
     });
     return key && [keys containsObject:key];
 }
@@ -163,7 +193,8 @@ static BOOL CLDAlwaysOn(NSString *key) {
     if (CLDFeatureKey(key) && !CLDGuardOK()) return NO;
     if (CLDRemoteOff(key)) return NO;
     if (CLDAlwaysOn(key)) return YES;
-    id v = [self cachedObjectForKey:key];
+    NSString *ak = CLDAcctKey(key);
+    id v = ak != key ? ([_db objectForKey:ak] ?: [self cachedObjectForKey:key]) : [self cachedObjectForKey:key];
     return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
 }
 - (BOOL)boolForKey:(NSString *)key {
@@ -173,17 +204,38 @@ static BOOL CLDAlwaysOn(NSString *key) {
 - (NSInteger)integerForKey:(NSString *)key {
     if (CLDRemoteOff(key)) return 0;
     if (gPerf != 0 && [self perfMode] && CLDHeavyInt(key)) return 0;
-    id v = [self cachedObjectForKey:key];
+    NSString *ak = CLDAcctKey(key);
+    id v = ak != key ? ([_db objectForKey:ak] ?: [self cachedObjectForKey:key]) : [self cachedObjectForKey:key];
     return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
 }
 
 - (void)setBool:(BOOL)value forKey:(NSString *)key {
+    key = CLDAcctKey(key);
     id cur = [_db objectForKey:key];
     if ([cur isKindOfClass:NSNumber.class] && [cur boolValue] == value && [cur integerValue] == (value ? 1 : 0)) return;
     [_db setBool:value forKey:key];
     [self notifyChanged];
 }
+// 22.12 (owner: «ускорь отклик кнопок»): a switch of the menu. The value is stored and read back at once; the module that has
+// to repaint for it (some walk every window) hears of it after the switch has started to move, not before.
+- (void)setBoolFromTouch:(BOOL)value forKey:(NSString *)key {
+    if (!NSThread.isMainThread) { [self setBool:value forKey:key]; return; }
+    NSString *k = CLDAcctKey(key);
+    id cur = [_db objectForKey:k];
+    if ([cur isKindOfClass:NSNumber.class] && [cur boolValue] == value && [cur integerValue] == (value ? 1 : 0)) return;
+    [_db setBool:value forKey:k];
+    gPerf = -1;
+    CLDCacheClear();
+    static BOOL soon;
+    if (soon) return;
+    soon = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        soon = NO;
+        [self notifyChanged];
+    });
+}
 - (void)setInteger:(NSInteger)value forKey:(NSString *)key {
+    key = CLDAcctKey(key);
     id cur = [_db objectForKey:key];
     if ([cur isKindOfClass:NSNumber.class] && [cur integerValue] == value) return;
     [_db setInteger:value forKey:key];
@@ -195,9 +247,12 @@ static BOOL CLDAlwaysOn(NSString *key) {
     if (CLDFeatureKey(key) && !CLDGuardOK()) return @NO;
     if (CLDRemoteOff(key)) return @NO;
     if (gPerf != 0 && [self perfMode] && (CLDHeavyBool(key) || CLDHeavyInt(key))) return @NO;
+    NSString *ak = CLDAcctKey(key);
+    if (ak != key) return [_db objectForKey:ak] ?: [self cachedObjectForKey:key];
     return [self cachedObjectForKey:key];
 }
 - (void)setObject:(id)value forKey:(NSString *)key {
+    key = CLDAcctKey(key);
     if (value) [_db setObject:value forKey:key]; else [_db removeObjectForKey:key];
     [self notifyChanged];
 }
@@ -206,6 +261,7 @@ static BOOL CLDAlwaysOn(NSString *key) {
 // every 30-90 s. An unchanged value is not written at all.
 - (void)setQuietObject:(id)value forKey:(NSString *)key {
     if (!key) return;
+    key = CLDAcctKey(key);
     id cur = [_db objectForKey:key];
     if (cur == value || (value && [cur isEqual:value])) return;
     if (value) [_db setObject:value forKey:key]; else [_db removeObjectForKey:key];
@@ -232,10 +288,22 @@ static BOOL CLDIsSettingKey(NSString *k) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         prefixes = @[@"cld.", @"app.", @"pip.", @"offline.", @"emoji.", @"links.", @"feature.", @"feed.", @"inbox.", @"stickers.", @"avatar.", @"font.", @"accent.", @"comments.", @"typing.", @"region.", @"videoMeta.", @"notices.", @"privacy.", @"flags.", @"sponsor.", @"chat.", @"video.", @"speed.", @"story.", @"vibe.",
-                     @"oled.", @"motionBlur.", @"streak.", @"fun.", @"appIcon.", @"covers.", @"konata.", @"theme.", @"tabbar.", @"menu."];
+                     @"oled.", @"motionBlur.", @"streak.", @"fun.", @"appIcon.", @"covers.", @"konata.", @"theme.", @"tabbar.", @"menu.",
+                     // 2.1.104 (owner: «экспорт настроек не всё сохраняет»): the groups added since the list was written
+                     @"profile.", @"design.", @"like.", @"mood.", @"autoScroll.", @"ghost.", @"music.", @"nick.", @"camera.", @"download.",
+                     @"fx.", @"hide.", @"home.", @"notify.", @"perf.", @"repost.", @"topTabs.", @"loader.", @"particles.", @"screamer.",
+                     @"badges.fold", @"brand."];
         // konata.sound / konata.image name files that live only on this device.
+        // 2.1.70 (security pass): the app lock (its passcode hash and salt) never leaves the phone in a settings file, and a
+        // file can never set it — an imported lock with somebody else's code would shut the owner out of TikTok. Nor the
+        // per-device beta gate, nor the emoji-font address map (a file must not point downloads elsewhere).
         skip = @[@"streak.journal", @"streak.lastCheck", @"streak.state", @"streak.sent", @"streak.consent", @"streak.known",
-                 @"streak.contacts", @"streak.convSent", @"streak.lastSent", @"konata.sound", @"konata.image"];
+                 @"streak.contacts", @"streak.convSent", @"streak.lastSent", @"konata.sound", @"konata.image",
+                 @"cld.lock.", @"cld.betaGate", @"cld.emoji.urlMap", @"cld.crash", @"streak.stickerURL", @"streak.lvl.",
+                 @"music.scClient",   // a service key fetched on this phone
+                 // 15.12 (security pass): the music API's key and address (fetched from the server) never go into a shared
+                 // file, and a file cannot point the music calls at another host
+                 @"music.vmConfig"];
     });
     if (![k isKindOfClass:NSString.class]) return NO;
     for (NSString *s in skip) if ([k hasPrefix:s]) return NO;

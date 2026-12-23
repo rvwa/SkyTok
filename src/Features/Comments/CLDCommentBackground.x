@@ -49,7 +49,9 @@ static NSURL *CLDCommentBGURL(void) {
     [super layoutSubviews];
     self.playerLayer.frame = self.bounds;
     BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    self.veil.backgroundColor = dark ? [UIColor colorWithWhite:0 alpha:0.5] : [UIColor colorWithWhite:1 alpha:0.6];
+    // 2.1.85 (owner: «светлая тема сильно осветляет фон комментариев, если свой стоит — не осветляй»): your own picture keeps
+    // its colours in the light theme too (only a breath of white for the text)
+    self.veil.backgroundColor = dark ? [UIColor colorWithWhite:0 alpha:0.5] : [UIColor colorWithWhite:1 alpha:0.12];
 }
 - (void)loadURL:(NSURL *)u {
     if ([self.loaded isEqualToString:u.lastPathComponent]) return;

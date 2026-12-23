@@ -35,6 +35,7 @@
 #import "CLDLogger.h"
 #import "CLDRegistry.h"
 #import "CLDBadgeView.h"
+#import "CLDLeash.h"
 #import "CLDTheme.h"
 #import "CLDAvatarHook.h"
 #import "CLDLoc.h"
@@ -56,7 +57,7 @@ static const void *kNickTextKey = &kNickTextKey;   // the text it had then (a re
 static const void *kNameUIDKey = &kNameUIDKey;     // generic path: the uid this label's text names
 static const void *kAuthorNickKey = &kAuthorNickKey; // feed author button: the nickname its style was made for
 static const CGFloat kBadgeH = 20.0;   // 0.45: bigger glyph badges (owner, photo 14)
-static const CGFloat kBadgeGap = 5.0;
+static const CGFloat kBadgeGap = 6.0;   // 19.12: a thin space and 3 pt after the name, as the reference (331892)
 
 static id CLDValue(id obj, NSString *key) {
     if (!obj) return nil;
@@ -140,9 +141,21 @@ static NSArray<NSNumber *> *CLDRichStops(NSArray<NSNumber *> *stops) {
     return out;
 }
 
-// 2.1.7: the reference's nicks with three to five colours — every stop evenly across the text, the last one held to the end,
-// with the same soft sheen as our two-colour paint (a lighter band where neighbouring colours meet is left out: with
-// many colours it would wash them out).
+// 2.1.7: the reference's nicks with three to five colours — every stop evenly across the text, the last one held to the end
+// (22.12: two colours too, the colours exact and the paint straight across, as the reference draws it).
+// 15.12 (owner, Saved 324993: «уменьши потребление памяти»): the nick's gradient pictures are drawn at 1x. A smooth gradient
+// looks the same (its colour steps are as wide on screen either way), and the two caches (up to 160 pictures, each the
+// text's width + 600 pt) took up to ~80 MB at 3x, ~9 MB now.
+static UIGraphicsImageRendererFormat *CLDGradFormat(void) {
+    static UIGraphicsImageRendererFormat *f;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        f = [UIGraphicsImageRendererFormat preferredFormat];
+        f.scale = 1; f.opaque = NO;
+        f.preferredRange = UIGraphicsImageRendererFormatRangeStandard;   // 8-bit colour: wide-range pixels take twice the room
+    });
+    return f;
+}
 static UIColor *CLDGradientStopsColor(CGSize size, NSArray<NSNumber *> *stops) {
     if (size.width < 2 || size.height < 2 || stops.count < 2) return nil;
     static NSCache<NSString *, UIColor *> *cache;
@@ -152,7 +165,6 @@ static UIColor *CLDGradientStopsColor(CGSize size, NSArray<NSNumber *> *stops) {
     NSString *key = [NSString stringWithFormat:@"%.0fx%.0f|%@", size.width, size.height, [stops componentsJoinedByString:@","]];
     UIColor *hit = [cache objectForKey:key];
     if (hit) return hit;
-    stops = CLDRichStops(stops);
     size_t n = MIN(stops.count, (NSUInteger)8);
     CGFloat comps[32], locs[8];
     for (size_t i = 0; i < n; i++) {
@@ -166,9 +178,9 @@ static UIColor *CLDGradientStopsColor(CGSize size, NSArray<NSNumber *> *stops) {
     CGGradientRef g = CGGradientCreateWithColorComponents(sp, comps, locs, n);
     CGColorSpaceRelease(sp);
     if (!g) return nil;
-    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size.width + 600, size.height)];
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size.width + 600, size.height) format:CLDGradFormat()];
     UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        CGContextDrawLinearGradient(ctx.CGContext, g, CGPointMake(0, 0), CGPointMake(textW, size.height * 0.35), kCGGradientDrawsAfterEndLocation);
+        CGContextDrawLinearGradient(ctx.CGContext, g, CGPointMake(0, 0), CGPointMake(textW, 0), kCGGradientDrawsAfterEndLocation);
     }];
     CGGradientRelease(g);
     UIColor *col = img ? CLDMarkOurs([UIColor colorWithPatternImage:img]) : nil;
@@ -177,54 +189,33 @@ static UIColor *CLDGradientStopsColor(CGSize size, NSArray<NSNumber *> *stops) {
 }
 
 // Horizontal gradient as a pattern-image colour sized to the label (nil if size unknown).
+// 22.12 (owner: «градиент… отображаться как там»): the reference's paint — the colours exactly as chosen, straight from the
+// first letter to the last, the last colour held to the end. Gone: the colour boost (saturation ×1.28), the lighter band
+// between two colours and the slant (2.1.5–2.1.31), and the glow round the nick (CLDNickGlow): the reference has none.
+// 0.73 (owner: «в комментах градиент багается»): a pattern colour repeats its picture, so the picture reaches far past the
+// text with the last colour held, and a label wider than its text never shows the gradient twice.
 static UIColor *CLDGradientColor(CGSize size, uint32_t c1, uint32_t c2) {
     if (size.width < 2 || size.height < 2) return nil;
-    static NSCache<NSString *, UIColor *> *cache;
+    if (c1 != c2) return CLDGradientStopsColor(size, @[@(c1), @(c2)]);
+    static NSCache<NSNumber *, UIColor *> *cache;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 96; });
-    size = CGSizeMake(ceil(size.width), ceil(size.height));
-    NSString *key = [NSString stringWithFormat:@"%.0fx%.0f|%x|%x", size.width, size.height, c1, c2];
-    UIColor *hit = [cache objectForKey:key];
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 32; });
+    UIColor *hit = [cache objectForKey:@(c1)];
     if (hit) return hit;
-    // 0.73 (owner: «в комментах градиент багается»): a pattern colour repeats its picture, and a
-    // label wider than its measured text (a reused cell, a later text) showed the gradient again and
-    // again. The picture now reaches far past the text, the last colour held to its end.
-    CGFloat textW = size.width;
-    c1 = CLDRich(c1); c2 = CLDRich(c2);
-    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size.width + 600, size.height)];
+    // 0.69 (owner: «добавь красный цвет ника»): plain CoreGraphics colours — UIColor factories go through the accent tint,
+    // which turned TikTok's reds (and the nick's red with them) into the accent. A solid nick is a one-colour picture.
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(4, 4) format:CLDGradFormat()];
     UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        // 0.69 (owner: «добавь красный цвет ника» — it was there, but showed in the accent colour):
-        // the stops are plain CoreGraphics colours. UIColor factories go through the accent tint,
-        // which turns TikTok's reds into the accent — and took the nick's red with them.
         CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
-        CGFloat comps[8] = { ((c1 >> 16) & 0xFF) / 255.0, ((c1 >> 8) & 0xFF) / 255.0, (c1 & 0xFF) / 255.0, 1,
-                             ((c2 >> 16) & 0xFF) / 255.0, ((c2 >> 8) & 0xFF) / 255.0, (c2 & 0xFF) / 255.0, 1 };
-        // 2.1.5 (owner, photo 2: «сделай отображение градиентов ников как там — цвета те же, но небольшое свечение и сам
-        // тип покраски»): a «paint» — the two colours at an angle with a light sheen between them (the middle stop is
-        // their mix lifted towards white), the last colour held to the end. A solid nick stays one plain colour.
-        CGContextRef cx = ctx.CGContext;
-        if (c1 == c2) {
-            CGFloat locs[2] = {0.0, 1.0};
-            CGGradientRef g = CGGradientCreateWithColorComponents(sp, comps, locs, 2);
-            CGContextDrawLinearGradient(cx, g, CGPointMake(0, 0), CGPointMake(textW, 0), kCGGradientDrawsAfterEndLocation);
-            CGGradientRelease(g);
-        } else {
-            CGFloat m[3];
-            // 2.1.31: the sheen as up to 2.1.22 (2.1.23 lifted it less; the owner wants the old look back)
-            for (int i = 0; i < 3; i++) m[i] = MIN(1.0, (comps[i] + comps[4 + i]) / 2.0 * 0.6 + 0.4);
-            CGFloat c5[16] = { comps[0], comps[1], comps[2], 1,   m[0], m[1], m[2], 1,
-                               comps[4], comps[5], comps[6], 1,   comps[4] * 0.85, comps[5] * 0.85, comps[6] * 0.85, 1 };
-            CGFloat locs[4] = {0.0, 0.42, 0.72, 1.0};
-            CGGradientRef g = CGGradientCreateWithColorComponents(sp, c5, locs, 4);
-            CGFloat h = size.height;
-            CGContextDrawLinearGradient(cx, g, CGPointMake(0, -h * 0.4), CGPointMake(textW, h * 1.4),
-                                        kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
-            CGGradientRelease(g);
-        }
+        CGFloat comps[4] = { ((c1 >> 16) & 0xFF) / 255.0, ((c1 >> 8) & 0xFF) / 255.0, (c1 & 0xFF) / 255.0, 1 };
+        CGColorRef col = CGColorCreate(sp, comps);
+        CGContextSetFillColorWithColor(ctx.CGContext, col);
+        CGContextFillRect(ctx.CGContext, CGRectMake(0, 0, 4, 4));
+        CGColorRelease(col);
         CGColorSpaceRelease(sp);
     }];
     UIColor *c = CLDMarkOurs([UIColor colorWithPatternImage:img]);
-    [cache setObject:c forKey:key];
+    [cache setObject:c forKey:@(c1)];
     return c;
 }
 
@@ -245,15 +236,19 @@ static void CLDSetTextColor(UIView *label, UIColor *c) {
     if (!c) return;
     gOurColor = YES;   // also keeps our label hooks out while the button builds its title
     UIButton *btn = [label.superview isKindOfClass:UIButton.class] ? (UIButton *)label.superview : nil;
-    if (btn && btn.titleLabel == (id)label) [btn setTitleColor:c forState:UIControlStateNormal];
-    else {
+    if (btn && btn.titleLabel == (id)label) {
+        if (![[btn titleColorForState:UIControlStateNormal] isEqual:c] || ![[(id)label textColor] isEqual:c]) [btn setTitleColor:c forState:UIControlStateNormal];
+    } else {
         // 0.94 (owner: «в комментариях у ников шрифт иногда ломается и тонкий»): TikTok's labels (TUXLabel) keep
         // the nick as attributed text with its own bold face; setting textColor makes them rebuild the text in
         // their default (regular) font. Only the colour attribute is changed now, every font stays TikTok's.
         NSAttributedString *at = nil;
         @try { at = [label respondsToSelector:@selector(attributedText)] ? [(id)label attributedText] : nil; } @catch (__unused NSException *e) {}
         NSRange whole = NSMakeRange(0, 0);
-        id have = [at isKindOfClass:NSAttributedString.class] && at.length ? [at attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:&whole] : nil;
+        // 23.12 (owner: «ники часто дёргаются, везде»): the plain effectiveRange ends with the first run, and a nick with an
+        // emoji has several (the emoji's own font): the text was set anew at every drawing, which asked for the next one.
+        id have = [at isKindOfClass:NSAttributedString.class] && at.length
+            ? [at attribute:NSForegroundColorAttributeName atIndex:0 longestEffectiveRange:&whole inRange:NSMakeRange(0, at.length)] : nil;
         if (have && [have isEqual:c] && whole.length == at.length) { gOurColor = NO; return; }   // already ours: no redraw loop
         if ([at isKindOfClass:NSAttributedString.class] && at.length && [label respondsToSelector:@selector(setAttributedText:)]) {
             NSMutableAttributedString *m = [at mutableCopy];
@@ -274,59 +269,41 @@ static NSString *CLDTextOf(UIView *v) {
     return [t isKindOfClass:NSString.class] ? t : nil;
 }
 
-// Colour `label` for `style`; with no nick colour, put back the app's colour we replaced
-// (feed/profile/comment views are reused for other users).
-// 2.1.5: the paint's soft glow around a gradient nick (photo 2) — a coloured layer shadow, rasterised so lists scroll
-// as before; TikTok's own shadow settings come back when the style goes.
-static const void *kGlowSavedKey = &kGlowSavedKey;
-static void CLDNickGlow(UIView *label, CLDUserStyle *style) {
-    CALayer *l = label.layer;
-    BOOL want = style.hasNickColor && style.nickGradient;
-    NSArray *saved = objc_getAssociatedObject(label, kGlowSavedKey);
-    if (!want) {
-        if (saved) {
-            l.shadowColor = saved[0] == NSNull.null ? NULL : (__bridge CGColorRef)saved[0];
-            l.shadowOpacity = [saved[1] floatValue]; l.shadowRadius = [saved[2] doubleValue];
-            l.shadowOffset = [saved[3] CGSizeValue]; l.shouldRasterize = [saved[4] boolValue];
-            objc_setAssociatedObject(label, kGlowSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        return;
-    }
-    if (!saved)
-        objc_setAssociatedObject(label, kGlowSavedKey, @[l.shadowColor ? (__bridge id)l.shadowColor : (id)NSNull.null, @(l.shadowOpacity),
-                                                         @(l.shadowRadius), [NSValue valueWithCGSize:l.shadowOffset], @(l.shouldRasterize)],
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    uint32_t c = style.nickHex;
-    CGFloat comp[4] = { ((c >> 16) & 0xFF) / 255.0, ((c >> 8) & 0xFF) / 255.0, (c & 0xFF) / 255.0, 1 };
-    CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
-    CGColorRef glow = CGColorCreate(sp, comp);
-    CGColorSpaceRelease(sp);
-    l.shadowColor = glow;
-    CGColorRelease(glow);
-    l.shadowOpacity = 0.55;
-    l.shadowRadius = MAX(2.5, MIN(5.0, label.bounds.size.height * 0.18));
-    l.shadowOffset = CGSizeZero;
-    l.masksToBounds = NO;
-    l.shouldRasterize = YES;
-    l.rasterizationScale = UIScreen.mainScreen.scale;
+// What a style paints on a nick, in words: the registry makes a new object at every question, so objects tell nothing.
+static BOOL CLDDressesNick(CLDUserStyle *s) { return s.hasNickColor || s.nickFont.length; }
+static NSString *CLDNickSig(CLDUserStyle *s) {
+    if (!CLDDressesNick(s)) return @"-";
+    return [NSString stringWithFormat:@"%@|%d|%x|%x|%d|%@|%@", s.uid ?: @"", s.hasNickColor, s.nickHex, s.nickHex2, s.nickGradient,
+            [s.nickStops componentsJoinedByString:@","] ?: @"", s.nickFont ?: @""];
 }
 
+// Colour `label` for `style`; with no nick colour, put back the app's colour we replaced
+// (feed/profile/comment views are reused for other users).
 void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops);
 void CLDNickSheenSpeed(UIView *label, BOOL want, NSArray<NSNumber *> *stops, double secs);
 void CLDNickParticles(UIView *label, BOOL want, NSArray<NSNumber *> *stops);   // CLDNickFX.m (2.1.25)
+void CLDApplyNickFont(UIView *label, NSString *fid);   // CLDNickFont.m (2.1.78)
+void CLDApplyNickFontOnly(UIView *label, NSString *fid);
+UIFont *CLDNickFontInstead(UIView *label, UIFont *theirs, NSString *fid);
+UIFont *CLDNickFont(NSString *fid, CGFloat size);
+CGFloat CLDNickFontScale(NSString *fid);
 static void CLDApplyNickTo(UIView *label, CLDUserStyle *style) {
     if (![label isKindOfClass:UIView.class] || ![label respondsToSelector:@selector(setTextColor:)]) return;
-    @try { CLDNickGlow(label, style); } @catch (__unused NSException *e) {}
     // 2.1.19: the nickname's own colours flow (no white band); a two-colour nick flows between its two colours.
     NSArray<NSNumber *> *flow = CLDRichStops(style.nickStops.count > 2 ? style.nickStops
                               : @[@(style.nickHex), @(style.nickHex2 ?: style.nickHex)]);
-    @try { CLDNickSheenSpeed(label, style.hasNickColor && style.nickGradient, flow, style.nickFlow); } @catch (__unused NSException *e) {}
+    // 2.1.69 (owner: «посмотри, как рисуется градиент ника в эталоне, сделай так же»; «эмодзи в нике при градиенте становятся
+    // квадратом»): the reference paints the gradient into the text colour only, still. The flowing band over the label
+    // (a mask made from a snapshot of the label, emoji boxes and all) is gone: the letters take the gradient, emoji keep
+    // their own colours, and nothing redraws the nick every frame.
+    @try { CLDNickSheenSpeed(label, NO, flow, style.nickFlow); } @catch (__unused NSException *e) {}
     @try { CLDNickParticles(label, style.hasNickColor && style.nickGradient, flow); } @catch (__unused NSException *e) {}
     UIColor *orig = objc_getAssociatedObject(label, kOrigColorKey);
-    objc_setAssociatedObject(label, kNickStyleKey, style.hasNickColor ? style : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(label, kNickStyleKey, CLDDressesNick(style) ? style : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(label, kNickGenKey, @(gStyleGen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(label, kNickSizeKey, [NSValue valueWithCGSize:label.bounds.size], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(label, kNickTextKey, style.hasNickColor ? CLDTextOf(label) : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(label, kNickTextKey, CLDDressesNick(style) ? CLDTextOf(label) : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    @try { CLDApplyNickFont(label, style.nickFont); } @catch (__unused NSException *e) {}
     UIColor *cur = [label respondsToSelector:@selector(textColor)] ? [(id)label textColor] : nil;
     if (CLDIsOurs(orig)) orig = nil;   // a poisoned record from 0.13
     if (!style.hasNickColor) {
@@ -353,6 +330,22 @@ static void CLDApplyNickTo(UIView *label, CLDUserStyle *style) {
     if (!color) color = CLDGradientColor(CGSizeMake(4, 4), style.nickHex, style.nickHex);
     if (!color) color = CLDMarkOurs([CLDTheme colorFromHex:style.nickHex]);
     CLDSetTextColor(label, color);
+}
+
+// 23.12: a nick is dressed before TikTok measures its row, so the row has the right width from its first frame. The style
+// waits on the label for the name `name`; the text TikTok sets next puts its colours on (CLDKeepNick).
+static void CLDExpectNick(UIView *label, CLDUserStyle *style, NSString *name) {
+    if (![label isKindOfClass:UILabel.class]) return;
+    if (!CLDDressesNick(style) || !name.length) {
+        if (objc_getAssociatedObject(label, kNickStyleKey) && !CLDSameName(CLDTextOf(label), name)) CLDApplyNickTo(label, nil);
+        return;
+    }
+    if (CLDSameName(CLDTextOf(label), name)) { CLDApplyNickTo(label, style); return; }
+    objc_setAssociatedObject(label, kNickStyleKey, style, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(label, kNickGenKey, @(gStyleGen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(label, kNickTextKey, name, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(label, kNickSizeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CLDApplyNickFontOnly(label, style.nickFont);
 }
 
 // Where the visible text of `label` ends, in `host` coordinates (a label is often
@@ -384,13 +377,32 @@ static CGFloat CLDNameEnd(id nameView, UIView *host) {
     return x;
 }
 
-// Badge height for the text it follows: about its font's line height, 12…22 pt.
+// Badge height for the text it follows. 23.12 (owner: «размер и положение бейджей возьми с эталона»): exactly the size of the
+// text, whatever it is (it was held to 12…22 pt, so the big name of a profile had small badges); a name UILabel shrinks to
+// fit takes its badges down with it.
+static CGFloat CLDPx(CGFloat v) { CGFloat k = UIScreen.mainScreen.scale ?: 3; return round(v * k) / k; }
 static CGFloat CLDBadgeHeightFor(UIView *label) {
     UIFont *f = [label respondsToSelector:@selector(font)] ? [(id)label font] : nil;
-    if (![f isKindOfClass:UIFont.class]) return kBadgeH;
-    // 0.73 (owner: «значки какие-то большие»): about the height of the letters, 14…22 pt.
-    return round(MIN(22, MAX(14, f.lineHeight * 0.95)));
+    if (![f isKindOfClass:UIFont.class]) {   // not a label with a font to ask: from its line's height
+        CGFloat line = label.bounds.size.height;
+        return line > 8 && line < 40 ? CLDPx(MAX(10, line / 1.2)) : 14;
+    }
+    CGFloat size = f.pointSize;
+    if ([label isKindOfClass:UILabel.class] && ((UILabel *)label).adjustsFontSizeToFitWidth && ((UILabel *)label).numberOfLines == 1 && label.bounds.size.width > 8) {
+        CGFloat w = [label sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)].width;
+        if (w > label.bounds.size.width + 0.5) size *= MAX(((UILabel *)label).minimumScaleFactor, label.bounds.size.width / w);
+    }
+    return CLDPx(MIN(40, MAX(10, size)));
 }
+// The top of a badge `h` tall on a line whose middle is midY: its foot stands on the foot of the line, as the reference sets
+// it in the text (about a tenth of its height below the middle). A font with a very tall line does not pull it lower.
+static CGFloat CLDBadgeTop(UIView *label, CGFloat midY, CGFloat h) {
+    UIFont *f = [label respondsToSelector:@selector(font)] ? [(id)label font] : nil;
+    CGFloat low = [f isKindOfClass:UIFont.class] ? (f.lineHeight - h) / 2 : 0;
+    return CLDPx(midY - h / 2 + MAX(0, MIN(h * 0.12, low)));
+}
+// After the name: a thin space and 3 pt (the reference), for the text's size.
+static CGFloat CLDBadgeLead(CGFloat h) { return CLDPx(3 + h * 0.18); }
 
 // Show the badges of `style` in `host` starting at x, centred on midY (host coords).
 // The row is cached on `owner`; hidden when there is nothing to show. Returns its maxX
@@ -404,17 +416,48 @@ static CGFloat CLDPlaceBadgesIn(id owner, UIView *host, CGFloat x, CGFloat midY,
     if (!row) {
         row = [[CLDBadgeView alloc] initWithFrame:CGRectZero];
         objc_setAssociatedObject(owner, kBadgeKey, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CLDLeash(owner, row);   // 23.12: a name TikTok threw away left its badges in the line, and the new name got none
     }
+    BOOL shown = row.superview == host && !row.hidden && [row.ownerUID ?: @"" isEqualToString:style.uid ?: @""];
     if (row.superview != host) [host addSubview:row];
     [row applyBadges:defs];
+    row.ownerUID = style.uid;
     CGFloat h = CLDBadgeHeightFor(label);
-    CGFloat room = MIN(maxX, host.bounds.size.width - 4) - (x + kBadgeGap);
+    CGFloat lead = CLDBadgeLead(h), room = MIN(maxX, host.bounds.size.width - 4) - (x + lead);
     CGFloat w = [row widthForHeight:h maxWidth:room];
     if (w <= 0) { row.hidden = YES; return x; }
-    row.frame = CGRectMake(x + kBadgeGap, round(midY - h / 2.0), w, h);
-    CLDFront(host, row);
-    row.hidden = NO;
-    return CGRectGetMaxX(row.frame);
+    CGRect f = CGRectMake(CLDPx(x + lead), CLDBadgeTop(label, midY, h), w, h);
+    // 2.1.78 (owner's photo 1: «если у двоих людей есть бейджи, они накладываются» — a reply line with both names): another
+    // person's badges already on this spot of the line: these go after them
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:host.subviews];
+    for (int n = 0; q.count && n < 200; n++) {
+        UIView *o = q.firstObject; [q removeObjectAtIndex:0];
+        if (o == row || o.hidden || o.alpha < 0.05) continue;
+        if (![o isKindOfClass:CLDBadgeView.class]) { if (o.subviews.count < 12) [q addObjectsFromArray:o.subviews]; continue; }
+        CGRect of = [o convertRect:o.bounds toView:host];
+        // 2.1.85 (owner: «в комментах двоятся бейджи часто»): the same person's badges already on this line (the name was
+        // decorated twice, by the row and by its label): this second row is not shown
+        if (style.uid.length && [((CLDBadgeView *)o).ownerUID isEqualToString:style.uid] && fabs(CGRectGetMidY(of) - CGRectGetMidY(f)) < h) {
+            row.hidden = YES;
+            return x;
+        }
+        if (!CGRectIntersectsRect(CGRectInset(of, -2, 0), f)) continue;
+        CGFloat nx = CLDPx(CGRectGetMaxX(of) + lead);
+        CGFloat nw = [row widthForHeight:h maxWidth:MIN(maxX, host.bounds.size.width - 4) - nx];
+        if (nw <= 0) { row.hidden = YES; return x; }
+        f = CGRectMake(nx, f.origin.y, nw, h);
+    }
+    BOOL fresh = !shown || row.bounds.size.width < 1;
+    void (^put)(void) = ^{
+        row.frame = f;
+        CLDFront(host, row);
+        row.hidden = NO;
+        if (fresh) [row layoutIfNeeded];
+    };
+    // 23.12: a row that was not there stands in its place at once; put down inside TikTok's animation it flew in from the corner
+    if (fresh) [UIView performWithoutAnimation:put];
+    else if (!CGRectEqualToRect(row.frame, f) || row.hidden || host.subviews.lastObject != row) put();
+    return CGRectGetMaxX(f);
 }
 
 static CGFloat CLDPlaceBadges(id owner, UIView *host, CGFloat x, CGFloat midY, CLDUserStyle *style, UIView *label) {
@@ -450,6 +493,10 @@ static UIView *CLDRoomyHost(UIView *label, CGFloat need) {
     UIView *host = label.superview;
     for (int up = 0; host && up < 4; up++) {
         if (host.bounds.size.width - CLDTextMaxX(label, host) >= need || !host.superview) return host;
+        // 2.1.89 (owner: «когда свое видео смотришь и там комментарии летят, может надпись от бейджей «3+» застыть»):
+        // the badges of a name in a flying comment bubble stay inside the bubble — placed on the view under it, the
+        // row stayed behind when the bubble flew off.
+        if ([NSStringFromClass(host.class) containsString:@"Bubble"]) return host;
         host = host.superview;
     }
     return host ?: label.superview;
@@ -612,10 +659,47 @@ static void CLDPlaceRowBadges(UIView *row) {
 
 static const void *kShiftedKey = &kShiftedKey;   // comment row → views moved right to make room (0.69)
 
+static const void *kMutedKey = &kMutedKey;   // 2.1.130: TikTok's «Подписаться» / suggestion views hidden on this row
 static void CLDUnshiftRow(UIView *row) {
     NSHashTable *t = objc_getAssociatedObject(row, kShiftedKey);
     for (UIView *v in t.allObjects) if (!CGAffineTransformIsIdentity(v.transform)) v.transform = CGAffineTransformIdentity;
     [t removeAllObjects];
+    NSHashTable *m = objc_getAssociatedObject(row, kMutedKey);
+    for (UIView *v in m.allObjects) if (v.alpha < 0.01) v.alpha = 1;
+    [m removeAllObjects];
+}
+
+// 2.1.130 (owner, Saved 319223: «в комментах если предлагают подписаться на кого-то, эта надпись перекрывает значки»): a
+// comment's name line can carry TikTok's follow offer and the reason it is suggested (TTKCommentUsernameView's
+// followTextView / suggestion labels). They were taken for the reply's other name: moved by a transform that TikTok's next
+// layout undid, over the badges. A line is a reply only when its reply label is up; the offer on the line of someone
+// with badges is hidden while the badges show (the profile and its button are a tap away).
+static BOOL CLDPartUp(id x) {
+    if (![x isKindOfClass:UIView.class]) return NO;
+    UIView *v = x;
+    return !v.hidden && v.alpha > 0.01 && v.window && v.bounds.size.width > 1;
+}
+static BOOL CLDRowIsReply(UIView *row) {
+    id l = CLDValue(row, @"replyUserLabel"), a = CLDValue(row, @"replyImageView");
+    if (![l isKindOfClass:UIView.class] && ![a isKindOfClass:UIView.class]) return YES;   // an older row: as before
+    // 2.1.136: the arrow alone also says so (TUXLabel may keep its text where -text does not show it)
+    return (CLDPartUp(l) && CLDTextOf(l).length) || CLDPartUp(a);
+}
+static void CLDMuteOffers(UIView *row, CGFloat nameEnd, CGFloat midY, CGFloat half) {
+    NSHashTable *m = objc_getAssociatedObject(row, kMutedKey);
+    for (NSString *k in @[@"followTextView", @"swiftSuggestionReasonLabel", @"legacySuggestionReasonLabel"]) {
+        id x = CLDValue(row, k);
+        if (![x isKindOfClass:UIView.class]) continue;
+        UIView *v = x;
+        if (v.hidden || !v.window) continue;
+        CGRect f = [v convertRect:v.bounds toView:row];
+        if (CGRectGetMaxX(f) < nameEnd || fabs(CGRectGetMidY(f) - midY) > half + 8) continue;
+        if (!m) { m = [NSHashTable weakObjectsHashTable]; objc_setAssociatedObject(row, kMutedKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        v.alpha = 0;
+        [m addObject:v];
+        static int told;
+        if (told++ < 4) CLDLog(@"badges: comment line — TikTok's %@ hidden under the badges", k);
+    }
 }
 
 static BOOL CLDIsTagText(UIView *v) {
@@ -632,6 +716,27 @@ static BOOL CLDPlaceReplyBadges(UIView *row, UIView *anchor, CGFloat nameEnd, CG
     NSMutableArray<NSValue *> *pts = [NSMutableArray array];
     NSMutableArray<UIView *> *views = [NSMutableArray array];
     CLDRowCollect(row, row, midY, half, 4, pts, views);
+    // 2.1.136 (owner's photo, Saved 320548: «AGYZO ▸ DoKeNeRi [значок]» — the replier's badge after the other person's
+    // name): TikTok 48 names the parts of a reply (replyImageView = the arrow, replyUserLabel = the other name). Where they
+    // are up, the other person's part starts there, whatever the text scan made of the line; a part the scan missed is
+    // added so it moves too, and the replier's name cannot reach past the arrow.
+    CGFloat named = CGFLOAT_MAX;
+    for (NSString *k in @[@"replyImageView", @"replyUserLabel"]) {
+        id x = CLDValue(row, k);
+        if (!CLDPartUp(x)) continue;
+        UIView *v = x;
+        CGRect f = [v convertRect:v.bounds toView:row];
+        if (fabs(CGRectGetMidY(f) - midY) > half + f.size.height / 2.0 + 4) continue;   // another line
+        named = MIN(named, CGRectGetMinX(f));
+        BOOL seen = NO;
+        for (UIView *w in views) if (w == v || [v isDescendantOfView:w] || [w isDescendantOfView:v]) { seen = YES; break; }
+        if (!seen) {
+            CGFloat end = CLDTextOf(v).length ? CLDTextMaxX(v, row) : CGRectGetMaxX(f);
+            [pts addObject:[NSValue valueWithCGPoint:CGPointMake(CGRectGetMinX(f), MAX(end, CGRectGetMinX(f) + 1))]];
+            [views addObject:v];
+        }
+    }
+    if (named < CGFLOAT_MAX && nameEnd > named - 2) nameEnd = MAX(0, named - 4);
     NSMutableArray<NSNumber *> *order = [NSMutableArray array];
     for (NSUInteger i = 0; i < pts.count && i < views.count; i++) {
         UIView *v = views[i];
@@ -643,24 +748,40 @@ static BOOL CLDPlaceReplyBadges(UIView *row, UIView *anchor, CGFloat nameEnd, CG
         return ax < bx ? NSOrderedAscending : ax > bx ? NSOrderedDescending : NSOrderedSame;
     }];
     NSInteger tail = -1;
-    for (NSUInteger k = 0; k < order.count; k++) {
-        UIView *v = views[order[k].unsignedIntegerValue];
-        if (CLDTextOf(v).length && !CLDIsTagText(v)) { tail = (NSInteger)k; break; }
+    UIView *target = nil;
+    if (named < CGFLOAT_MAX) {
+        for (NSUInteger k = 0; k < order.count; k++)
+            if (pts[order[k].unsignedIntegerValue].CGPointValue.x >= named - 1) { tail = (NSInteger)k; break; }
+        id other = CLDValue(row, @"replyUserLabel");
+        target = CLDPartUp(other) ? other : nil;
+    } else {
+        for (NSUInteger k = 0; k < order.count; k++) {
+            UIView *v = views[order[k].unsignedIntegerValue];
+            if (CLDTextOf(v).length && !CLDIsTagText(v)) { tail = (NSInteger)k; break; }
+        }
+        if (tail >= 0) {
+            target = views[order[(NSUInteger)tail].unsignedIntegerValue];
+            if (tail > 0) {   // the reply arrow: a picture right before the other person's name
+                UIView *prev = views[order[(NSUInteger)tail - 1].unsignedIntegerValue];
+                if (!CLDTextOf(prev).length && !CLDIsTagText(prev)) tail--;
+            }
+        }
+    }
+    {
+        static int told;
+        if (told++ < 6) CLDLog(@"badges: reply line — name ends %.0f, other part at %.0f, %lu parts, tail %ld", nameEnd,
+                               named < CGFLOAT_MAX ? named : -1, (unsigned long)order.count, (long)tail);
     }
     if (tail < 0) return NO;
-    UIView *target = views[order[(NSUInteger)tail].unsignedIntegerValue];
-    if (tail > 0) {   // the reply arrow: a picture right before the other person's name
-        UIView *prev = views[order[(NSUInteger)tail - 1].unsignedIntegerValue];
-        if (!CLDTextOf(prev).length && !CLDIsTagText(prev)) tail--;
-    }
     CGFloat headEnd = nameEnd;
     for (NSInteger k = 0; k < tail; k++) headEnd = MAX(headEnd, pts[order[(NSUInteger)k].unsignedIntegerValue].CGPointValue.y);
     CGFloat tailStart = pts[order[(NSUInteger)tail].unsignedIntegerValue].CGPointValue.x, tailEnd = tailStart;
     for (NSUInteger k = (NSUInteger)tail; k < order.count; k++) tailEnd = MAX(tailEnd, pts[order[k].unsignedIntegerValue].CGPointValue.y);
     CGFloat limit = row.bounds.size.width - 8;
     CGFloat room = MAX(0, tailStart - headEnd) + MAX(0, limit - tailEnd);
-    CGFloat oneChip = CLDBadgeHeightFor(anchor) + kBadgeGap + 2;
-    CGFloat end = CLDPlaceBadgesIn(row, row, headEnd, midY, headEnd + MAX(room, oneChip), style, anchor);
+    // 19.12 (owner, Saved 331535, 331605: «ники нигде не обрезаются»): the badges get only the room the line has; they no
+    // longer take one chip's width by force and cut the other person's name to make it
+    CGFloat end = CLDPlaceBadgesIn(row, row, headEnd, midY, headEnd + room, style, anchor);
     if (end <= headEnd) return YES;   // nothing to show: the line stays as TikTok drew it
     CGFloat shift = MAX(0, end + 5 - tailStart);
     if (shift <= 0) return YES;
@@ -671,18 +792,54 @@ static BOOL CLDPlaceReplyBadges(UIView *row, UIView *anchor, CGFloat nameEnd, CG
         v.transform = CGAffineTransformMakeTranslation(shift, 0);
         [t addObject:v];
     }
-    // Still past the line's end: the other person's name gets shorter (UILabel truncates it).
-    CGFloat over = tailEnd + shift - limit;
-    if (over > 0 && [target isKindOfClass:UILabel.class] && target.bounds.size.width - over > 24) {
-        CGRect b = target.bounds;
-        CGPoint c = target.center;
-        target.bounds = CGRectMake(b.origin.x, b.origin.y, b.size.width - over, b.size.height);
-        target.center = CGPointMake(c.x - over / 2.0, c.y);
-        ((UILabel *)target).lineBreakMode = NSLineBreakByTruncatingTail;
-    }
+    (void)target;   // 19.12: the other person's name is never shortened any more (see above)
     return YES;
 }
 
+// 19.12 (owner's photo of the reference, Saved 331892: «красиво расположены бейджи»): on a plain (not reply) line the
+// badges stand right after the nickname (and its tick), BEFORE «· Автор» / «· Создатель», which moves right to make room
+// (a transform, as for replies: TikTok's layout is untouched). NO when the line has no such tag: the old place stands.
+static BOOL CLDPlaceBadgesBeforeTag(UIView *row, UIView *anchor, CGFloat nameEnd, CGFloat midY, CGFloat half, CLDUserStyle *style) {
+    NSMutableArray<NSValue *> *pts = [NSMutableArray array];
+    NSMutableArray<UIView *> *views = [NSMutableArray array];
+    CLDRowCollect(row, row, midY, half, 4, pts, views);
+    NSMutableArray<NSNumber *> *order = [NSMutableArray array];
+    for (NSUInteger i = 0; i < pts.count && i < views.count; i++) {
+        UIView *v = views[i];
+        if (pts[i].CGPointValue.x >= nameEnd - 2 && v != anchor && ![v isDescendantOfView:anchor] && ![anchor isDescendantOfView:v])
+            [order addObject:@(i)];
+    }
+    [order sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+        CGFloat ax = pts[a.unsignedIntegerValue].CGPointValue.x, bx = pts[b.unsignedIntegerValue].CGPointValue.x;
+        return ax < bx ? NSOrderedAscending : ax > bx ? NSOrderedDescending : NSOrderedSame;
+    }];
+    NSInteger tail = -1;
+    for (NSUInteger k = 0; k < order.count; k++)
+        if (CLDIsTagText(views[order[k].unsignedIntegerValue])) { tail = (NSInteger)k; break; }
+    if (tail < 0) return NO;
+    CGFloat headEnd = nameEnd;
+    for (NSInteger k = 0; k < tail; k++) headEnd = MAX(headEnd, pts[order[(NSUInteger)k].unsignedIntegerValue].CGPointValue.y);
+    CGFloat tailStart = pts[order[(NSUInteger)tail].unsignedIntegerValue].CGPointValue.x, tailEnd = tailStart;
+    for (NSUInteger k = (NSUInteger)tail; k < order.count; k++) tailEnd = MAX(tailEnd, pts[order[k].unsignedIntegerValue].CGPointValue.y);
+    CGFloat limit = row.bounds.size.width - 8;
+    CGFloat room = MAX(0, tailStart - headEnd) + MAX(0, limit - tailEnd);
+    CGFloat end = CLDPlaceBadgesIn(row, row, headEnd + 2, midY, headEnd + 2 + room, style, anchor);
+    if (end <= headEnd + 2) return YES;
+    CGFloat shift = MAX(0, end + 3 - tailStart);
+    if (shift <= 0) return YES;
+    NSHashTable *t = objc_getAssociatedObject(row, kShiftedKey);
+    if (!t) { t = [NSHashTable weakObjectsHashTable]; objc_setAssociatedObject(row, kShiftedKey, t, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    for (NSUInteger k = (NSUInteger)tail; k < order.count; k++) {
+        UIView *v = views[order[k].unsignedIntegerValue];
+        v.transform = CGAffineTransformMakeTranslation(shift, 0);
+        [t addObject:v];
+    }
+    static int told;
+    if (told++ < 4) CLDLog(@"badges: comment line — badges before the tag, tag moved %.0f", shift);
+    return YES;
+}
+
+static BOOL CLDMeasureNickAgain(UILabel *l, NSString *nick);
 static void CLDPlaceRowBadgesNow(UIView *row) {
     CLDRowStyle *rs = objc_getAssociatedObject(row, kRowStyleKey);
     CLDUnshiftRow(row);
@@ -697,7 +854,10 @@ static void CLDPlaceRowBadgesNow(UIView *row) {
         box.obj = row;
         objc_setAssociatedObject(label, kLabelRowKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    NSString *face = label.font.fontName;
     CLDApplyNickTo(label, rs.style);
+    if (rs.style.nickFont.length && face && ![label.font.fontName isEqualToString:face])   // learned after the row was measured
+        CLDMeasureNickAgain(label, [NSString stringWithFormat:@"%@|%@", rs.style.nickFont, CLDTextOf(label) ?: @""]);
     UIView *anchor = CLDRowAnchor(row, label);
     if (!anchor) { CLDHideBadges(row); return; }   // nothing laid out yet
     CGFloat midY = CLDLineMidY(anchor, row);
@@ -705,12 +865,15 @@ static void CLDPlaceRowBadgesNow(UIView *row) {
         CGRect lf = [anchor convertRect:anchor.bounds toView:row];
         CGFloat half = MAX(MIN(lf.size.height / 2.0, 12.0), 6.0);
         CGFloat nameEnd = anchor == (id)CLDInnerLabel(name) ? CLDNameEnd(name, row) : CLDTextMaxX(anchor, row);
-        if (CLDPlaceReplyBadges(row, anchor, nameEnd, midY, half, rs.style)) return;
+        CLDMuteOffers(row, nameEnd, midY, half);
+        if (CLDRowIsReply(row) && CLDPlaceReplyBadges(row, anchor, nameEnd, midY, half, rs.style)) return;
+        if (!CLDRowIsReply(row) && CLDPlaceBadgesBeforeTag(row, anchor, nameEnd, midY, half, rs.style)) return;
     }
     // Leave the like column on the right alone.
     CLDPlaceBadgesIn(row, row, CLDRowEnd(row, name, anchor), midY, row.bounds.size.width - 8, rs.style, anchor);
 }
 
+static void CLDNoteMissingNick(UIView *label, id author, NSString *where);
 static void CLDBadgeCommentItem(UIView *item) {
     UIView *row = CLDValue(item, @"usernameView");
     if (![row isKindOfClass:UIView.class]) return;
@@ -724,6 +887,19 @@ static void CLDBadgeCommentItem(UIView *item) {
     rs.style = style;
     objc_setAssociatedObject(row, kRowStyleKey, rs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CLDPlaceRowBadges(row);
+    if (author) { @try { CLDNoteMissingNick(CLDInnerLabel(CLDValue(row, @"exposedUserNameLabel")), author, @"item"); } @catch (__unused NSException *e) {} }
+}
+
+// The row is about to show `name` by the comment's author: the nick's font is on before the row is measured.
+static void CLDRowExpects(UIView *row, NSString *name, id comment) {
+    id author = CLDValue(comment, @"author");
+    UILabel *l = CLDInnerLabel(CLDValue(row, @"exposedUserNameLabel"));
+    if (!author || !l || ![name isKindOfClass:NSString.class]) return;   // no author model: the item asks its avatar
+    CLDRowStyle *rs = [CLDRowStyle new];
+    rs.style = CLDStyleFor(author);
+    objc_setAssociatedObject(row, kRowStyleKey, rs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(l, kHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CLDExpectNick(l, rs.style, name);
 }
 
 %hook _TtC17TikTokCommentImpl18TTKCommentItemView
@@ -733,8 +909,16 @@ static void CLDBadgeCommentItem(UIView *item) {
 }
 %end
 
+// 23.12 (owner: «ники часто дёргаются, везде»): TikTok lays this row out by frames. A frame given to a view that carries our
+// shift puts it short of its place by that shift, so every second pass moved «· Автор» and the other person's name over the
+// nick, and the next one moved them back. The shift goes before TikTok's pass now and is put on again after it.
 %hook _TtC17TikTokCommentImpl22TTKCommentUsernameView
+- (void)configureWithUsername:(NSString *)name showVerifiedIcon:(BOOL)tick comment:(id)comment shouldAdaptForNowMemories:(BOOL)now cellWidth:(double)width isSubComment:(BOOL)sub {
+    @try { CLDRowExpects((UIView *)self, name, comment); } @catch (__unused NSException *e) {}
+    %orig;
+}
 - (void)layoutSubviews {
+    @try { CLDUnshiftRow((UIView *)self); } @catch (__unused NSException *e) {}
     %orig;
     @try { CLDPlaceRowBadges((UIView *)self); } @catch (__unused NSException *e) {}
 }
@@ -742,26 +926,148 @@ static void CLDBadgeCommentItem(UIView *item) {
 
 static void CLDBadgeLayoutAuthorButton(UIView *button);
 
+// 22.12 (owner's photo, Saved 335951: «тут не отображаются ники, цвета ников и т. д.» — the «Отправить» row of the share
+// sheet: no names under four of the avatars, only a streak flame and its count under two; a styled account's name in
+// plain white). A cell there (AWEIMShareAvatarUserCell) shows its name in an AWEUserNameLabel (nameLabel + the streak's
+// iconImageView / countLabel) from its view model, whose share model knows the account (-toUserID, none for a group). No
+// path of ours styled it (the generic one needs a user model it could read). Now:
+//  - the nick's colours and font come from that uid, as in the chat list;
+//  - a name that is missing on screen (no text, no width, see-through) is looked at once: the developer log gets its sizes
+//    and flags (never the name), an empty label gets the model's name back and one with no width is measured again.
+static const void *kShareSigKey = &kShareSigKey;
+static const void *kShareMeasuredKey = &kShareMeasuredKey;
+static id CLDGet(id o, NSString *key);
+static void CLDShareCellName(UIView *cell, UIView *nameView) {
+    if (!cell.window || ![nameView isKindOfClass:UIView.class]) return;
+    UILabel *l = CLDInnerLabel(nameView);
+    if (![l isKindOfClass:UILabel.class]) return;
+    id el = CLDGet(cell, @"userElement") ?: CLDValue(cell, @"element");
+    id vm = CLDValue(el, @"viewModel");
+    id share = CLDGet(vm, @"shareModel");
+    NSString *name = CLDGet(share, @"name");
+    if (![name isKindOfClass:NSString.class]) name = nil;
+    id count = CLDGet(share, @"participantsCount");
+    BOOL group = [count respondsToSelector:@selector(unsignedLongLongValue)] && [count unsignedLongLongValue] > 1;
+    NSString *uid = group ? nil : [CLDGet(share, @"toUserID") description];
+    NSUInteger len = l.attributedText.length ?: l.text.length;
+    CGFloat a = 1;
+    if ([l.textColor isKindOfClass:UIColor.class] && !CLDIsOurs(l.textColor)) [l.textColor getWhite:NULL alpha:&a];
+    BOOL clear = a < 0.05;
+    if (name.length && (!len || l.bounds.size.width < 4 || l.hidden || l.alpha < 0.05 || clear)) {
+        static int told;
+        if (told < 6) {
+            told++;
+            CLDLog(@"share sheet name missing: text %lu of %lu, label %.0fx%.0f in %.0fx%.0f, hidden %d, alpha %.2f, colour alpha %.2f ours %d, lines %ld, font %@ %.1f, group %d",
+                   (unsigned long)len, (unsigned long)name.length, l.bounds.size.width, l.bounds.size.height, nameView.bounds.size.width,
+                   nameView.bounds.size.height, l.hidden, l.alpha, a, CLDIsOurs(l.textColor), (long)l.numberOfLines, l.font.fontName, l.font.pointSize, group);
+        }
+        if (!len) l.text = name;
+        if (clear) l.textColor = UIColor.labelColor;
+        // once per name shown in this label, after this layout pass (never from inside it)
+        if (l.bounds.size.width < 4 && ![objc_getAssociatedObject(l, kShareMeasuredKey) isEqual:name]) {
+            objc_setAssociatedObject(l, kShareMeasuredKey, name, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            __weak UIView *wv = nameView;
+            __weak UILabel *wl = l;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIView *v = wv;
+                if (!v.window) return;
+                [v setNeedsLayout];
+                [v layoutIfNeeded];
+                static int again;
+                if (again++ < 6) CLDLog(@"share sheet name measured again: %.0fx%.0f", wl.bounds.size.width, wl.bounds.size.height);
+            });
+        }
+    }
+    CLDUserStyle *style = uid.length && [CLDSettings.shared boolForKey:@"feature.badges"] ? [CLDRegistry.shared styleForUID:uid] : nil;
+    NSString *sig = [NSString stringWithFormat:@"%@|%@|%.0fx%.0f|%lu", uid ?: @"", CLDTextOf(l) ?: @"", l.bounds.size.width, l.bounds.size.height, (unsigned long)gStyleGen];
+    if ([objc_getAssociatedObject(l, kShareSigKey) isEqual:sig]) return;
+    objc_setAssociatedObject(l, kShareSigKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    UIFont *before = l.font;
+    if (CLDDressesNick(style) || objc_getAssociatedObject(l, kNickStyleKey)) CLDApplyNickTo(l, style);
+    // a nick font measures differently: the name view lays its parts (name, flame, count) out again
+    if (l.font != before && ![l.font isEqual:before]) [nameView setNeedsLayout];
+}
+
 %hook AWEUserNameLabel
 - (void)layoutSubviews {
     %orig;
-    static Class rowCls, authorCls;
+    static Class rowCls, authorCls, shareCls;
     if (!rowCls) rowCls = NSClassFromString(@"_TtC17TikTokCommentImpl22TTKCommentUsernameView");
     if (!authorCls) authorCls = NSClassFromString(@"AWEPlayInteractionAuthorUserNameButton");
+    if (!shareCls) shareCls = NSClassFromString(@"AWEIMShareAvatarUserCell");
     UIView *row = ((UIView *)self).superview;
     for (int up = 0; row && up < 3; up++, row = row.superview) {
         @try {
             if (rowCls && [row isKindOfClass:rowCls]) { CLDPlaceRowBadges(row); break; }
             if (authorCls && [row isKindOfClass:authorCls]) { CLDBadgeLayoutAuthorButton(row); break; }
+            if (shareCls && [row isKindOfClass:shareCls]) { CLDShareCellName(row, (UIView *)self); break; }
         } @catch (__unused NSException *e) {}
     }
 }
 %end
 
+// 22.12: the cause (Saved 326635, 331605, 336275) was the mod's own «shrink to fit»: TUXLabel's setter wiped the nickname
+// (CLDLabelFit.h), and the row (TTKCommentUsernameView) kept the size it measured for the empty text, so the name put back
+// stayed 0 pt wide. The row forgets that size only when its username changes: TikTok's own way to measure it again.
+static const void *kNickAgainKey = &kNickAgainKey;
+static BOOL CLDMeasureNickAgain(UILabel *l, NSString *nick) {
+    static Class rowCls;
+    if (!rowCls) rowCls = NSClassFromString(@"_TtC17TikTokCommentImpl22TTKCommentUsernameView");
+    UIView *row = l.superview;
+    for (int up = 0; row && up < 3 && !(rowCls && [row isKindOfClass:rowCls]); up++) row = row.superview;
+    if (!rowCls || ![row isKindOfClass:rowCls] || ![row respondsToSelector:@selector(setUsername:)]) return NO;
+    if ([objc_getAssociatedObject(l, kNickAgainKey) isEqual:nick]) return NO;   // once per name in this label
+    objc_setAssociatedObject(l, kNickAgainKey, nick, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    __weak UIView *wrow = row;
+    __weak UILabel *wl = l;
+    dispatch_async(dispatch_get_main_queue(), ^{   // never from inside the layout pass that found it
+        UIView *r = wrow;
+        NSString *name = r.window ? CLDValue(r, @"username") : nil;
+        if (![name isKindOfClass:NSString.class] || !name.length) return;
+        ((void (*)(id, SEL, id))objc_msgSend)(r, @selector(setUsername:), nil);
+        CLDRowStyle *rs = objc_getAssociatedObject(r, kRowStyleKey);
+        if (rs && wl) CLDExpectNick(wl, rs.style, name);   // measured in the face it will be drawn in
+        ((void (*)(id, SEL, id))objc_msgSend)(r, @selector(setUsername:), name);
+        [r setNeedsLayout];
+        [r.superview setNeedsLayout];
+        static int told;
+        if (told++ < 5) CLDLog(@"comment nick measured again: text %lu", (unsigned long)(wl.attributedText.length ?: wl.text.length));
+    });
+    return YES;
+}
+// A comment whose author has a nickname but whose name label shows nothing (empty, no width, hidden, see-through or in a
+// clear colour) is written to the developer log — sizes and flags only, never the name — five times per launch.
+static void CLDNoteMissingNick(UIView *label, id author, NSString *where) {
+    static int n;
+    if (![label isKindOfClass:UILabel.class] || !label.window) return;
+    NSString *nick = CLDValue(author, @"nickname");
+    if (![nick isKindOfClass:NSString.class] || !nick.length) return;
+    UILabel *l = (UILabel *)label;
+    CGFloat a = 1;
+    if ([l.textColor isKindOfClass:UIColor.class]) [l.textColor getWhite:NULL alpha:&a];
+    NSUInteger len = (l.attributedText.length ?: l.text.length);
+    BOOL clear = [l.textColor isKindOfClass:UIColor.class] && a < 0.05 && !CLDIsOurs(l.textColor);
+    if (len && l.bounds.size.width >= 4 && !l.hidden && l.alpha > 0.05 && !clear) return;
+    if (n < 5) {
+        CLDLog(@"comment nick missing (%@): text %lu of %lu, %.0fx%.0f, hidden %d, alpha %.2f, colour alpha %.2f ours %d, superview %@", where,
+               (unsigned long)len, (unsigned long)nick.length, l.bounds.size.width, l.bounds.size.height, l.hidden, l.alpha, a,
+               CLDIsOurs(l.textColor), NSStringFromClass(l.superview.class));
+        n++;
+    }
+    // 19.12, 2.1.164 (owner: «ники в комментах перестали показываться»): what can be put back from THIS comment's own author
+    // is put back — an empty name gets the author's nickname, a see-through colour that is not the mod's gets the
+    // secondary label colour. Hidden or faded labels are left to TikTok (it fades them on purpose in some states).
+    if (!len) l.text = nick;   // before it is measured again: the row measures what the label holds
+    if (clear) l.textColor = UIColor.secondaryLabelColor;
+    if ((!len || l.bounds.size.width < 4) && !l.hidden && !CLDMeasureNickAgain(l, nick) && !len) [l.superview setNeedsLayout];
+}
+
 static void CLDBadgeLayoutCell(id cell) {
-    CLDUserStyle *style = CLDStyleFor(CLDValue(CLDValue(cell, @"commentModel"), @"author"));
+    id author = CLDValue(CLDValue(cell, @"commentModel"), @"author");
+    CLDUserStyle *style = CLDStyleFor(author);
     id name = CLDValue(cell, @"nameLabel");   // AWEUserNameLabel
     UILabel *nameLabel = CLDInnerLabel(name);
+    @try { CLDNoteMissingNick(nameLabel, author, @"cell"); } @catch (__unused NSException *e) {}
     UIView *content = CLDValue(cell, @"contentView");
     if (![content isKindOfClass:UIView.class] || !nameLabel) { CLDHideBadges(cell); return; }
     CLDApplyNickTo(nameLabel, style);
@@ -874,12 +1180,22 @@ static NSString *CLDAccountUIDNear(UIView *label, NSString *text) {
 
 #pragma mark - Feed author line
 
+static const void *kStyleGenKey = &kStyleGenKey;     // the generation the button's style was asked in
+static const void *kAuthorUIDKey = &kAuthorUIDKey;   // and whose it is
 static void CLDBadgeConfigureAuthor(id element) {
     UIView *button = CLDValue(element, @"authorButton");
     if (![button isKindOfClass:UIView.class]) return;
     id author = CLDValue(CLDValue(CLDValue(element, @"viewModel"), @"model"), @"author");
-    objc_setAssociatedObject(button, kStyleKey, CLDStyleFor(author), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CLDUserStyle *style = CLDStyleFor(author);
+    objc_setAssociatedObject(button, kStyleKey, style, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(button, kStyleGenKey, @(gStyleGen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(button, kAuthorUIDKey, author ? [CLDRegistry.shared uidFromUser:author] : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     id nick = CLDValue(author, @"nickname");
+    UILabel *shown = CLDInnerLabel(CLDValue(button, @"authorLabel"));
+    if (shown && [nick isKindOfClass:NSString.class] && CLDSameName(CLDTextOf(shown), nick)) {   // dressed before the line is laid out
+        objc_setAssociatedObject(shown, kHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CLDApplyNickTo(shown, style);
+    }
     objc_setAssociatedObject(button, kAuthorNickKey, [nick isKindOfClass:NSString.class] ? nick : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     UILabel *time = CLDValue(element, @"timeStampLabel");
     objc_setAssociatedObject(button, kTimeKey, [time isKindOfClass:UILabel.class] ? time : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -888,6 +1204,13 @@ static void CLDBadgeConfigureAuthor(id element) {
 
 static void CLDBadgeLayoutAuthorButton(UIView *button) {
     CLDUserStyle *style = objc_getAssociatedObject(button, kStyleKey);
+    NSString *whose = objc_getAssociatedObject(button, kAuthorUIDKey);
+    if (whose.length && [objc_getAssociatedObject(button, kStyleGenKey) unsignedIntegerValue] != gStyleGen) {
+        // the lists changed since: today's style (it used to stay as it was until the video came round again)
+        style = [CLDSettings.shared boolForKey:@"feature.badges"] ? [CLDRegistry.shared styleForUID:whose] : nil;
+        objc_setAssociatedObject(button, kStyleKey, style, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(button, kStyleGenKey, @(gStyleGen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     id name = CLDValue(button, @"authorLabel");   // AWEUserNameLabel
     UILabel *label = CLDInnerLabel(name);
     UILabel *time = objc_getAssociatedObject(button, kTimeKey);
@@ -916,11 +1239,27 @@ static void CLDBadgeLayoutAuthorButton(UIView *button) {
     CGFloat lineEnd = [line convertPoint:CGPointMake(line.bounds.size.width - 70, 0) toView:button].x;
     CGFloat end = CLDPlaceBadgesIn(button, button, x, CGRectGetMidY(lf), MAX(lineEnd, x + kBadgeGap + kBadgeH), style, label);
 
+    // 22.12 (server, 2.1.175: «ui overlap: CLDBadgeView over TUXLabel «🇩🇪 07.12.2026»» on the feed): the date was pushed
+    // past the badges by a transform the author stack knew nothing of — once the date grew (the flag and the full date) and
+    // the stack laid out again, it came back under the badges. Where the line is a stack, the room the badges need after
+    // the name is the stack's own spacing now: the name gives way, the date stays whole and after the badges.
+    CLDBadgeView *row = objc_getAssociatedObject(button, kBadgeKey);
+    UIStackView *st = [button.superview isKindOfClass:UIStackView.class] ? (UIStackView *)button.superview : nil;
+    if (st && st.axis == UILayoutConstraintAxisHorizontal && [st.arrangedSubviews containsObject:button]) {
+        static const void *kGapKey = &kGapKey;   // on the button: the spacing after it before us
+        NSNumber *was = objc_getAssociatedObject(button, kGapKey);
+        if (!was) { was = @([st customSpacingAfterView:button]); objc_setAssociatedObject(button, kGapKey, was, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        CGFloat want = was.doubleValue, over = end - button.bounds.size.width;
+        if (style && row && !row.hidden && over > 0) want = MAX(st.spacing, over + 4.0);
+        CGFloat now = [st customSpacingAfterView:button];
+        if (fabs(now - want) > 0.5 && !(isnan(now) && isnan(want))) [st setCustomSpacing:want afterView:button];
+        if (time && !CGAffineTransformIsIdentity(time.transform)) time.transform = CGAffineTransformIdentity;
+        return;
+    }
     // Push the "· 18h ago" label past the badges (transform, so TikTok's own
     // constraints/frames stay untouched; reset when there are no badges).
     if (!time.superview) return;
     CGFloat shift = 0;
-    CLDBadgeView *row = objc_getAssociatedObject(button, kBadgeKey);
     if (style && row && !row.hidden) {
         CGFloat badgeEnd = [button convertPoint:CGPointMake(end, 0) toView:time.superview].x;
         CGFloat timeMinX = time.center.x - time.bounds.size.width / 2.0;   // untransformed
@@ -941,6 +1280,12 @@ static void CLDBadgeLayoutAuthorButton(UIView *button) {
         id user = CLDValue(CLDValue(self, @"viewModel"), @"avatarUser");
         NSString *uid = user ? [CLDRegistry.shared uidFromUser:user] : nil;
         CLDUserStyle *style = uid && [CLDSettings.shared boolForKey:@"feature.badges"] ? [CLDRegistry.shared styleForUID:uid] : nil;
+        // 21.12 (Saved 332797, the DM hang while typing): the chat's title lays out with every letter; its nick is painted
+        // again only when the person, the words, the size or the style changed
+        static const void *kTitleSigKey = &kTitleSigKey;
+        NSString *sig = [NSString stringWithFormat:@"%@|%@|%.0fx%.0f|%@", uid ?: @"", l.text ?: @"", l.bounds.size.width, l.bounds.size.height, CLDNickSig(style)];
+        if ([sig isEqualToString:objc_getAssociatedObject(l, kTitleSigKey)]) return;
+        objc_setAssociatedObject(l, kTitleSigKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
         objc_setAssociatedObject(l, kHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CLDApplyNickTo(l, style);
     } @catch (__unused NSException *e) {}
@@ -1008,6 +1353,7 @@ static CLDUserStyle *CLDStyleWithRec(CLDUserStyle *style, NSString *uid) {
     s.nickHex2 = style.nickHex2;
     s.nickGradient = style.nickGradient;
     s.nickStops = style.nickStops;
+    s.nickFont = style.nickFont;
     return s;
 }
 
@@ -1161,7 +1507,12 @@ static void CLDBadgeProfile(UIViewController *vc) {
     UIView *host = CLDRoomyHost(handleLabel, kBadgeGap + kBadgeH * 2);
     CGRect hf = [handleLabel convertRect:handleLabel.bounds toView:host];
     CLDUserStyle *row = CLDStyleWithRec(style, [CLDValue(user, @"userID") description]);
-    CLDPlaceBadges(vc, host, CLDTextMaxX(handleLabel, host), CGRectGetMidY(hf), row, handleLabel);
+    // 20.12 (owner, Saved 332990: «местоимения в профиле перекрывают бейджи»): the left-aligned header (forced on with
+    // profileLeftAlignPronouns) puts the pronouns — with their dot — right after the @handle, on its line; the badges go
+    // after them, past whatever follows the handle closely, as after a comment's tags.
+    CGFloat x = CLDTextMaxX(handleLabel, host), half = MAX(MIN(hf.size.height / 2.0, 12.0), 6.0);
+    CLDRowScanGap(host, host, CGRectGetMidY(hf), half, 4, &x, 30);
+    CLDPlaceBadges(vc, host, x, CGRectGetMidY(hf), row, handleLabel);
 }
 
 %hook TTKProfileHomeViewController
@@ -1195,6 +1546,11 @@ static BOOL CLDInMentionPicker(UIView *l) {
     return NO;
 }
 
+// 16.12 (owner: «бейджи, градиент ника в предпросмотре профиля не должен отображаться»): the menu's pictures write a name
+// as plain text; such a label is never matched to an account (it took the owner's badges and gradient by his name).
+void CLDNickLeavePlain(UILabel *l) {
+    if (l) objc_setAssociatedObject(l, kHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 static BOOL CLDGenericCandidate(UILabel *l) {
     if (objc_getAssociatedObject(l, kHandledKey) || l.numberOfLines > 2) return NO;
     if (CLDInMentionPicker(l)) return NO;
@@ -1203,6 +1559,10 @@ static BOOL CLDGenericCandidate(UILabel *l) {
     for (UIView *v = l.superview; v && up < 10; v = v.superview, up++) {
         NSString *n = NSStringFromClass(v.class);
         if (([n containsString:@"Edit"] && ![n containsString:@"EditLabel"]) || [n hasPrefix:@"CLD"] || [v isKindOfClass:UITextField.class]) return NO;
+        // 2.1.130 (owner's photo 320548: «AGYZO ▸ DoKeNeRi [badge]» — the badge after the person replied to was a
+        // namesake's, matched by the display name alone): a comment's name line is decorated by its own hook, by the
+        // author's uid; the other names on it (the one replied to, tags) are never matched by name.
+        if ([n containsString:@"CommentUsernameView"]) return NO;
     }
     return YES;
 }
@@ -1261,6 +1621,14 @@ static void CLDGenericPlace(UILabel *l) {
     NSString *uid = objc_getAssociatedObject(l, kNameUIDKey);
     CLDBadgeView *row = objc_getAssociatedObject(l, kBadgeKey);
     if (!uid || !l.superview || !l.window || objc_getAssociatedObject(l, kHandledKey)) { row.hidden = YES; return; }
+    // 23.12 (owner, photo 336511: the badges twice in the menu's header): a label gets its words before it has a parent, so
+    // the places where a name stays plain (a form, the mod's own screens) were asked too early and never again.
+    if (!CLDGenericCandidate(l)) {
+        objc_setAssociatedObject(l, kNameUIDKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CLDApplyNickTo(l, nil);
+        row.hidden = YES;
+        return;
+    }
     // The cell may have been reused for someone else without a setter we hook — and the
     // name must belong to THIS account, not a namesake.
     if (![[CLDRegistry.shared uidForDisplayName:CLDTextOf(l)] isEqualToString:uid] || !CLDNearIsOK(l, CLDTextOf(l), uid)) {
@@ -1293,6 +1661,13 @@ static void CLDGenericPlace(UILabel *l) {
     CLDPlaceBadgesIn(l, host, x, midY, room, style, l);
 }
 
+// The font a label shows when it is given `theirs`: the holder's own where it wears one.
+UIFont *CLDNickFontWorn(UILabel *l, UIFont *theirs) {
+    CLDUserStyle *st = objc_getAssociatedObject(l, kNickStyleKey);
+    UIFont *f = st.nickFont.length && CLDSameName(CLDTextOf(l), objc_getAssociatedObject(l, kNickTextKey)) ? CLDNickFont(st.nickFont, theirs.pointSize * CLDNickFontScale(st.nickFont)) : nil;
+    return f ?: theirs;
+}
+
 // TikTok re-sets the text (and with it the colour) of a decorated name without any
 // layout of the surface we hooked: put the nick colour back right away.
 static void CLDKeepNick(UILabel *l, BOOL sizeOnly) {
@@ -1307,8 +1682,9 @@ static void CLDKeepNick(UILabel *l, BOOL sizeOnly) {
     if (!was || !CLDSameName(now, was)) { CLDApplyNickTo(l, nil); return; }
     if (![now isEqualToString:was]) objc_setAssociatedObject(l, kNickTextKey, now, OBJC_ASSOCIATION_COPY_NONATOMIC);
     if ([objc_getAssociatedObject(l, kNickGenKey) unsignedIntegerValue] != gStyleGen && st.uid.length) {
-        CLDApplyNickTo(l, [CLDRegistry.shared styleForUID:st.uid]);   // the colours changed since: today's style
-        return;
+        CLDUserStyle *today = [CLDRegistry.shared styleForUID:st.uid];
+        if (![CLDNickSig(today) isEqualToString:CLDNickSig(st)]) { CLDApplyNickTo(l, today); return; }   // the colours changed since
+        objc_setAssociatedObject(l, kNickGenKey, @(gStyleGen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (sizeOnly) {
         NSValue *was = objc_getAssociatedObject(l, kNickSizeKey);
@@ -1329,8 +1705,21 @@ static void CLDGenericNote(UILabel *l, NSString *text) {
         CLDHideBadges(l);
         return;
     }
+    // 23.12 (owner: «ники часто дёргаются, везде»): the nick was dressed a frame after its text, so every refresh of a list
+    // showed it plain first and then coloured, with the badges gone and back. It is dressed with the text now, and the
+    // badges are placed in the layout pass that shows it; the later look only finds what this pass could not know yet.
+    if (l.window && !objc_getAssociatedObject(l, kHandledKey) && CLDNearIsOK(l, text, uid)) CLDApplyNickTo(l, [CLDRegistry.shared styleForUID:uid]);
+    [l setNeedsLayout];
+    static const void *kLaterKey = &kLaterKey;
+    if (objc_getAssociatedObject(l, kLaterKey)) return;
+    objc_setAssociatedObject(l, kLaterKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UILabel *wl = l;
-    dispatch_async(dispatch_get_main_queue(), ^{ UILabel *s = wl; if (s) CLDGenericPlace(s); });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UILabel *s = wl;
+        if (!s) return;
+        objc_setAssociatedObject(s, kLaterKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        @try { CLDGenericPlace(s); } @catch (__unused NSException *e) {}
+    });
 }
 
 // A label that wears our colour but no longer carries a style (its cell was reused for
@@ -1361,6 +1750,12 @@ static void CLDSweepNick(UILabel *l) {
         CLDSweepNick((UILabel *)self);
     } @catch (__unused NSException *e) {}
     CLD_LABEL_HOOK_END
+}
+- (void)setFont:(UIFont *)font {
+    CLDUserStyle *st = font && NSThread.isMainThread ? objc_getAssociatedObject(self, kNickStyleKey) : nil;
+    UIFont *nicks = nil;
+    if (st.nickFont.length) @try { nicks = CLDNickFontInstead((UIView *)self, font, st.nickFont); } @catch (__unused NSException *e) {}
+    %orig(nicks ?: font);
 }
 - (void)drawTextInRect:(CGRect)rect {
     if (NSThread.isMainThread && !gOurColor && !gLabelHookDepth &&
@@ -1415,6 +1810,8 @@ static void CLDSweepNick(UILabel *l) {
     if (objc_getAssociatedObject(self, kNameUIDKey) && ((UILabel *)self).window) {
         @try { CLDGenericPlace((UILabel *)self); } @catch (__unused NSException *e) {}
     }
+    // 2.1.89: the name left the screen (a flying comment removed) — its badge row, which may sit on a view higher up, goes too.
+    if (!((UILabel *)self).window) CLDHideBadges(self);
 }
 %end
 
@@ -1494,7 +1891,7 @@ static void CLDInboxRowCheck(UIView *cell, BOOL reuse) {
                 BOOL wrong = reuse || !style || (named && ![named isEqualToString:uid]);
                 if (!wrong) {
                     // The peer has badges but no nick colour: only the colour goes.
-                    if (worn && !style.hasNickColor) CLDApplyNickTo(l, nil);
+                    if (worn && !CLDDressesNick(style)) CLDApplyNickTo(l, nil);
                     continue;
                 }
                 objc_setAssociatedObject(l, kNameUIDKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1531,6 +1928,20 @@ static void CLDInboxRowCheck(UIView *cell, BOOL reuse) {
 // Owner: «бейджи показываются когда сами захотят». A nick is decorated when TikTok sets its text — if the mod did
 // not know that name yet (the user model, the badge list or me.json arrived a moment later), it stayed plain until
 // TikTok happened to set the text again. When the index learns names, the labels on screen are looked at again.
+// 15.12 (owner, Saved 324993: «дико лагает при переходе с другой вкладки»): the sweep looks at up to 8000 views after every
+// screen that appears; each one made a string of its class name and searched it six times. Decided once per class now.
+typedef NS_ENUM(NSInteger, CLDRowKind) { CLDRowNone, CLDRowCommentItem, CLDRowFeedAuthor, CLDRowLayout };
+static CLDRowKind CLDRowKindOf(Class c) {
+    static CFMutableDictionaryRef memo;
+    if (!memo) memo = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
+    const void *had = CFDictionaryGetValue(memo, (__bridge const void *)c);
+    if (had) return (CLDRowKind)((intptr_t)had - 1);
+    NSString *cn = NSStringFromClass(c);
+    CLDRowKind k = [cn containsString:@"CommentItemView"] ? CLDRowCommentItem : [cn containsString:@"AuthorUserNameButton"] ? CLDRowFeedAuthor
+                 : [cn containsString:@"AWEIMMessageTitleView"] || [cn containsString:@"CommentPanelCell"] ? CLDRowLayout : CLDRowNone;
+    CFDictionarySetValue(memo, (__bridge const void *)c, (const void *)(intptr_t)(k + 1));
+    return k;
+}
 static void CLDSweepVisibleNames(void) {
     if (![CLDSettings.shared boolForKey:@"feature.badges"]) return;
     NSUInteger seen = 0, fixed = 0;
@@ -1543,10 +1954,13 @@ static void CLDSweepVisibleNames(void) {
             if (v.hidden || v.alpha < 0.01) continue;
             // 0.99: rows decorated by their own hooks (comments, the feed's author, chats) place badges on layout —
             // a list that arrived later (the reference, badges.json) shows once they lay out again.
-            NSString *cn = NSStringFromClass(v.class);
-            if ([cn containsString:@"CommentItemView"] || [cn containsString:@"CommentUsernameView"] || [cn containsString:@"AuthorUserNameButton"] ||
-                [cn isEqualToString:@"AWEPlayInteractionAuthorElement"] || [cn containsString:@"AWEIMMessageTitleView"] || [cn containsString:@"CommentPanelCell"])
-                [v setNeedsLayout];
+            // 23.12: they are placed right here; making TikTok lay every row out anew moved the names at each name learned.
+            CLDRowKind kind = CLDRowKindOf(object_getClass(v));
+            if (kind) @try {
+                if (kind == CLDRowCommentItem) CLDBadgeCommentItem(v);
+                else if (kind == CLDRowFeedAuthor) CLDBadgeLayoutAuthorButton(v);
+                else if (kind == CLDRowLayout) [v setNeedsLayout];
+            } @catch (__unused NSException *e) {}
             if ([v isKindOfClass:UILabel.class]) {
                 UILabel *l = (UILabel *)v;
                 if (objc_getAssociatedObject(l, kNickStyleKey) && [objc_getAssociatedObject(l, kNickGenKey) unsignedIntegerValue] != gStyleGen)
@@ -1564,6 +1978,70 @@ static void CLDSweepVisibleNames(void) {
     if (fixed && logged++ < 8) CLDLog(@"badges: %lu name(s) on screen decorated late (%lu views looked at)", (unsigned long)fixed, (unsigned long)seen);
 }
 
+// 2.1.78 (owner: «в истории должно быть видно бейдж, регион»): the story's top bar (name over the time): the author's nick
+// colours and badges after the name, the country the story was posted from after the time.
+extern NSString *CLDRegionRealAwemeRegion(id aweme);
+static const void *kStorySubKey = &kStorySubKey;
+static NSString *CLDStoryFlag(NSString *code) {
+    if (![code isKindOfClass:NSString.class] || code.length != 2) return nil;
+    NSString *up = code.uppercaseString;
+    unichar a = [up characterAtIndex:0], b = [up characterAtIndex:1];
+    if (a < 'A' || a > 'Z' || b < 'A' || b > 'Z') return nil;
+    uint32_t cps[2] = { 0x1F1E6 + (a - 'A'), 0x1F1E6 + (b - 'A') };
+    NSString *flag = [[NSString alloc] initWithBytes:cps length:sizeof cps encoding:NSUTF32LittleEndianStringEncoding];
+    NSString *name = [NSLocale.currentLocale localizedStringForCountryCode:up];
+    return name.length ? [NSString stringWithFormat:@"%@ %@", flag, name] : flag;
+}
+static void CLDStoryTopBarNow(id comp) {
+    UILabel *title = CLDValue(comp, @"titleLabel"), *sub = CLDValue(comp, @"subTitleLabel");
+    if (![title isKindOfClass:UILabel.class] || !title.window) return;
+    id ds = CLDValue(comp, @"dataService");
+    id aweme = [ds respondsToSelector:NSSelectorFromString(@"currentDisplayingAweme")] ? ((id (*)(id, SEL))objc_msgSend)(ds, NSSelectorFromString(@"currentDisplayingAweme")) : nil;
+    // 2.1.135 (owner 11.12, Saved 320565: «бейджи в историях и у людей без мода»): the story found by the component's other
+    // names too, and what was found said once in the log
+    if (!aweme) for (NSString *k in @[@"aweme", @"awemeModel", @"model", @"currentAweme"]) {
+        id a = CLDValue(comp, k);
+        if ([a isKindOfClass:NSClassFromString(@"AWEAwemeModel")]) { aweme = a; break; }
+    }
+    id user = aweme ? CLDValue(aweme, @"author") : nil;
+    NSString *uid = user ? [CLDRegistry.shared uidFromUser:user] : nil;
+    CLDUserStyle *style = uid && [CLDSettings.shared boolForKey:@"feature.badges"] ? [CLDRegistry.shared styleForUID:uid] : nil;
+    static int told;
+    if (told++ < 4) CLDLog(@"story bar: %@, author %@, %lu badge(s)", aweme ? @"story found" : @"no story", uid.length ? @"known" : @"unknown", (unsigned long)style.badges.count);
+    objc_setAssociatedObject(title, kHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CLDApplyNickTo(title, style);
+    UIView *host = title.superview;
+    if (host) {
+        CGFloat end = CLDTextMaxX(title, host);
+        CGFloat limit = host.bounds.size.width - 4;
+        UIView *more = CLDValue(comp, @"moreButton");
+        if ([more isKindOfClass:UIView.class] && more.window) limit = MIN(limit, [more convertRect:more.bounds toView:host].origin.x - 4);
+        CGRect tf = [title convertRect:title.bounds toView:host];
+        CLDPlaceBadgesIn(title, host, end, CGRectGetMidY(tf), limit, style, title);
+    }
+    if ([sub isKindOfClass:UILabel.class] && [CLDSettings.shared boolForKey:@"feature.videoMeta"]) {
+        NSString *region = CLDStoryFlag(CLDRegionRealAwemeRegion(aweme));
+        NSString *have = sub.text ?: @"", *mine = objc_getAssociatedObject(sub, kStorySubKey);
+        if (mine.length && [have hasSuffix:mine]) have = [have substringToIndex:have.length - mine.length];
+        NSString *add = region.length ? [NSString stringWithFormat:@" · %@", region] : nil;
+        objc_setAssociatedObject(sub, kStorySubKey, add, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        NSString *want = add ? [have stringByAppendingString:add] : have;
+        if (![sub.text isEqualToString:want]) sub.text = want;
+    }
+}
+static NSHashTable *gStoryBars;   // 2.1.135: drawn again when the badge lists change
+static void CLDStoryTopBar(id comp) {
+    if (!gStoryBars) gStoryBars = [NSHashTable weakObjectsHashTable];
+    if (comp) [gStoryBars addObject:comp];
+    @try { CLDStoryTopBarNow(comp); } @catch (__unused NSException *e) {}
+    __weak id wc = comp;
+    dispatch_async(dispatch_get_main_queue(), ^{ @try { CLDStoryTopBarNow(wc); } @catch (__unused NSException *e) {} });
+}
+%hook TTKStory2FeedTopBarViewComponent
+- (void)updateTopBarInfo { %orig; CLDStoryTopBar(self); }
+- (void)configTopBarUI { %orig; CLDStoryTopBar(self); }
+%end
+
 BOOL CLDModDisabled(void);
 __attribute__((constructor)) static void CLDBadgeSweepInit(void) {
     if (CLDModDisabled()) return;   // 2.1.1 version gate
@@ -1580,6 +2058,7 @@ __attribute__((constructor)) static void CLDBadgeSweepInit(void) {
         if (now - last < 0.6) return;   // at most every 0.6 s
         last = now;
         @try { CLDSweepVisibleNames(); } @catch (__unused NSException *e) {}
+        for (id comp in gStoryBars.allObjects) @try { CLDStoryTopBarNow(comp); } @catch (__unused NSException *e) {}
     };
     [NSNotificationCenter.defaultCenter addObserverForName:CLDRegistryNamesChangedNotification object:nil
                                                      queue:NSOperationQueue.mainQueue usingBlock:sweep];

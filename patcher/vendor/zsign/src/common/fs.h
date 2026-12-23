@@ -15,6 +15,9 @@ public:
 	static bool		WriteFileV(const char* szData, size_t sLen, const char* szPath, ...);
 	static bool		AppendFile(const char* szFile, const string& strData);
 	static bool		AppendFile(const char* szFile, const char* szData, size_t sLen);
+	// SkyTok 1.4.17: write bytes at an offset without mapping the whole file (pwrite) — for signing huge binaries
+	// (MusicallyCore ~900 MB) on memory-limited iOS 15 devices, where a writable mmap of the whole file fails.
+	static bool		WriteFileAt(const char* szFile, size_t offset, const char* szData, size_t sLen);
 	static bool		IsRegularFile(const char* szFile);
 	static bool		IsFolder(const char* szFolder);
 	static bool		IsFolderV(const char* szPath, ...);

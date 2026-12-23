@@ -168,6 +168,17 @@ final class PatcherModel: ObservableObject {
             }(),
             removeExtensions: d.object(forKey: "opt.stripExt") as? Bool ?? true)
         identity = CertificateStore.load()
+        // 1.4.13 (owner 07.12: «скайток с giraffe бандл айди качается, он заменяет просто клиент»): 1.4.9–1.4.12 saved the
+        // signing profile's own bundle ID (or <its prefix>.musically) as the build's bundle ID when the TikTok one did not
+        // fit the profile. That saved value goes back to TikTok's, once.
+        if !d.bool(forKey: "opt.bundleIDFix1413") {
+            d.set(true, forKey: "opt.bundleIDFix1413")
+            if let p = identity?.provision.appIDPattern, options.bundleID != tiktokBundleID,
+               options.bundleID == p || (p.hasSuffix(".*") && options.bundleID == String(p.dropLast(1)) + "musically") {
+                options.bundleID = tiktokBundleID
+                d.set(tiktokBundleID, forKey: "opt.bundleID")   // didSet does not run inside init
+            }
+        }
         Self.sweepLeftovers()
         lastInstall = d.data(forKey: "lastInstall").flatMap { try? JSONDecoder().decode(InstallRecord.self, from: $0) }
         if FileManager.default.fileExists(atPath: Self.tiktokURL.path) {
@@ -240,6 +251,11 @@ final class PatcherModel: ObservableObject {
 
     /// A refused token is forgotten (and said so); a network error keeps it for the next launch.
     private func handleBeta(_ error: Error) {
+        // 1.4.21 (review P2, server 18.12: a session lives 45 days): an expired session is not kept as if signed in —
+        // the account checks itself again and, refused, returns to «Войти»
+        if let e = error as? BetaError, e == .loginRequired, BetaAccess.token == nil, AccountAPI.session != nil {
+            NotificationCenter.default.post(name: AccountStore.sessionCheck, object: nil)
+        }
         if let e = error as? BetaError, e.noAccess {
             withAnimation(.spring()) { dropBeta() }
             betaHint = e == .verifyRequired ? e.localizedDescription : nil
@@ -329,6 +345,21 @@ final class PatcherModel: ObservableObject {
         do {
             try await BetaAccess.cancelSchedule(id: e.id, t)
             Haptics.warning()
+            await refreshBeta()
+        } catch {
+            Haptics.error()
+            handleBeta(error)
+        }
+    }
+
+    /// 1.4.27: «В бету саппортов» — a build from the creator's beta goes to the testers.
+    func moveToBeta(_ r: GHRelease) async {
+        guard let t = BetaAccess.credential, promotingTag == nil else { return }
+        promotingTag = r.tagName
+        defer { promotingTag = nil }
+        do {
+            try await BetaAccess.toBeta(tag: r.tagName, t)
+            Haptics.success()
             await refreshBeta()
         } catch {
             Haptics.error()
@@ -454,6 +485,8 @@ final class PatcherModel: ObservableObject {
         if selectedRelease?.tiktokIPA == nil { return T("На сервере пока нет TikTok для этой версии") }
         guard let identity else { return T("Добавь сертификат во вкладке «Сертификат»") }
         if identity.isExpired { return T("Профиль истёк — импортируй новый") }
+        // 1.4.14 (owner 09.12: «сделай как раньше нормально все»): no check of the profile against the bundle ID. Up to 1.4.8
+        // SkyTok was signed with the chosen bundle ID under any profile and iOS took it; 1.4.13's refusal stopped that.
         return nil
     }
 
@@ -693,6 +726,11 @@ final class PatcherModel: ObservableObject {
         Haptics.success()
     }
 
+    func updateCertificate(p12: Data?, password: String, provision: Data?) throws {
+        identity = try CertificateStore.update(p12: p12, password: password, provision: provision)
+        Haptics.success()
+    }
+
     func removeCertificate() {
         CertificateStore.remove()
         identity = nil
@@ -925,6 +963,14 @@ final class PatcherModel: ObservableObject {
                 .filter { $0.pathExtension == "ipa" }.forEach { try? fm.removeItem(at: $0) }
             // A cert install stores the IPA uncompressed (bigger, much faster to pack): more room. 1.0.15: the
             // jailbreak build is compressed — TrollStore copies AND unpacks it, a stored 1.3 GB file left too little room.
+            // 1.4.11: the last build's unpacked app (and leftovers of a killed one) are deleted before the space is
+            // counted, not alongside the new unpacking, which used to run out of room halfway
+            await Task.detached(priority: .userInitiated) {
+                let fm = FileManager.default
+                try? fm.removeItem(at: work)
+                for u in (try? fm.contentsOfDirectory(at: fm.temporaryDirectory, includingPropertiesForKeys: nil)) ?? []
+                where u.lastPathComponent.hasPrefix(".trash-") { try? fm.removeItem(at: u) }
+            }.value
             try FileChecks.ensureSpace(forPatching: tiktokSize, stored: mode == .install)
             packProgress = 0
             withAnimation(.spring()) { phase = .patching(.unzip) }
@@ -933,6 +979,8 @@ final class PatcherModel: ObservableObject {
             let creds = mode == .install ? try CertificateStore.materialize() : nil
             defer { creds?.wipe() }
             try fm.createDirectory(at: Self.builtDir, withIntermediateDirectories: true)
+            // 1.4.13: SkyTok is always built with the bundle ID the user chose (1.4.9–1.4.12 moved it to the signing
+            // profile's own ID, which put the mod in place of another app, SkyClient, for a profile made for it).
             var opts = options
             if mode == .export { opts.removeExtensions = !exportKeepsExtensions }
             exportedWithExtensions = !opts.removeExtensions
@@ -1024,13 +1072,14 @@ final class PatcherModel: ObservableObject {
 
     /// Serve the built IPA on 127.0.0.1 and hand iOS the HTTPS manifest (itms-services).
     private func installOverItms(_ output: URL, release: GHRelease, version: String) async throws {
+        withAnimation(.spring()) { phase = .preparingInstall }
+        // 1.4.3: the server first, its port goes into the manifest
+        try startServer(serving: output, release: release)
         let manifest = ReleaseSource.manifestURL(bundleID: options.bundleID,
                                                  title: options.displayName.isEmpty ? "Skytok" : options.displayName,
-                                                 version: version)
-        withAnimation(.spring()) { phase = .preparingInstall }
-        BuildLog.add("checking install manifest")
+                                                 version: version, port: server.port, token: server.token)
+        BuildLog.add("checking install manifest (port \(server.port))")
         try await checkManifest(manifest)
-        try startServer(serving: output, release: release)
         phase = .waitingForInstaller
         let link = "itms-services://?action=download-manifest&url="
             + (manifest.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")
@@ -1060,18 +1109,22 @@ final class PatcherModel: ObservableObject {
 
     private func prepareMod(_ release: GHRelease, _ asset: GHAsset) async throws -> URL {
         let fm = FileManager.default
+        // 1.4.21 (review P1): the package is signed into TikTok and installed, so nothing is taken without the feed's SHA-256
+        // (the feed itself is checked against the server's signature), the tag must be one plain folder name, and the
+        // cache is bound to that SHA-256: a cached folder of another digest is never reused.
+        guard let tag = release.safeTag, let expected = release.expectedSHA256(of: asset),
+              asset.size > 0, asset.size <= Self.modPackageMax else {
+            throw PatchError.failed(T("У этой версии мода нет проверяемой контрольной суммы. Обнови список версий или выбери другую."))
+        }
         try fm.createDirectory(at: Self.modsDir, withIntermediateDirectories: true)
-        let zip = Self.modsDir.appendingPathComponent("\(release.tagName).zip")
-        let dir = Self.modsDir.appendingPathComponent(release.tagName, isDirectory: true)
-        let expected = release.expectedSHA256(of: asset)
+        let key = "\(tag)-\(expected.prefix(16))"
+        let zip = Self.modsDir.appendingPathComponent("\(key).zip")
+        let dir = Self.modsDir.appendingPathComponent(key, isDirectory: true)
+        let mark = dir.appendingPathComponent(".sha256")
         var ok = false
         if fm.fileExists(atPath: zip.path) {
             phase = .verifying
-            if let expected {
-                ok = (try? await Self.hash(zip)) == expected
-            } else {
-                ok = true
-            }
+            ok = (try? await Self.hash(zip)) == expected
         }
         if !ok {
             phase = .downloadingMod(received: 0, total: asset.size)
@@ -1087,38 +1140,35 @@ final class PatcherModel: ObservableObject {
                 }
             }
             try Task.checkCancellation()
-            if let expected {
-                phase = .verifying
-                let actual = try await Self.hash(zip)
-                if actual != expected {
-                    try? fm.removeItem(at: zip)
-                    throw DownloadError.checksum(expected: expected, actual: actual)
-                }
+            phase = .verifying
+            let actual = try await Self.hash(zip)
+            if actual != expected {
+                try? fm.removeItem(at: zip)
+                throw DownloadError.checksum(expected: expected, actual: actual)
             }
             try? fm.removeItem(at: dir)
         }
-        if !fm.fileExists(atPath: dir.appendingPathComponent("mod.json").path) {
-            try await Task.detached(priority: .userInitiated) { try IPAPatcher.unzip(zip, to: dir) }.value
+        let unpacked = (try? String(contentsOf: mark, encoding: .utf8)) == expected
+        if !unpacked || !fm.fileExists(atPath: dir.appendingPathComponent("mod.json").path) {
+            try await Task.detached(priority: .userInitiated) {
+                try IPAPatcher.unzip(zip, to: dir, maxFiles: 4000, maxBytes: 400 << 20)
+            }.value
+            try expected.write(to: mark, atomically: true, encoding: .utf8)
         }
         return dir
     }
 
+    /// The biggest mod package SkyStore takes (they are ~10 MB).
+    nonisolated static let modPackageMax: Int64 = 256 << 20
+
     /// Make sure the server's manifest is reachable and matches this build (bundle id, our port), so a
     /// server problem is reported here and not as a silent no-op install prompt.
     private func checkManifest(_ url: URL) async throws {
-        var req = URLRequest(url: url)
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        // 1.2.0: a stalled connection (VPN, proxy) kept the card on «Упаковка IPA 100%» with nothing said;
-        // 20 s is plenty for a 1 KB plist.
-        req.timeoutInterval = 20
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200 else {
+        // 1.2.0: a stalled connection (VPN, proxy) kept the card on «Упаковка IPA 100%»: InstallManifest waits 20 s at most.
+        // 1.4.21 (review P2): read as a plist from the trusted origin, exactly one package at our loopback address
+        guard await InstallManifest.check(url, bundleID: options.bundleID,
+                                          packageURL: "http://127.0.0.1:\(server.port)\(server.ipaPath)") else {
             throw PatchError.failed(T("Сервер установки %@ не ответил. Проверь интернет и нажми «Повторить».", ReleaseSource.slug))
-        }
-        let text = String(decoding: data, as: UTF8.self)
-        guard text.contains("127.0.0.1:\(LocalServer.port)\(LocalServer.ipaPath)"),
-              text.contains("<string>\(options.bundleID)</string>") else {
-            throw PatchError.failed(T("Сервер вернул manifest не для %@ — обнови server/releases-worker.", options.bundleID))
         }
     }
 

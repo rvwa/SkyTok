@@ -12,6 +12,7 @@
 // touch goes to TikTok. Physics run on a display link only while the stage is shown. Video
 // screens are found through TikTok's own views (TTKFeedInteractionRootView, the bottom progress
 // bar) as they enter a window — no view-tree scans.
+#import "CLDPicture.h"
 #import "CLDRate.h"
 #import <UIKit/UIKit.h>
 #import "CLDFiles.h"
@@ -28,6 +29,11 @@
 #import "CLDLogger.h"
 #import "CLDPickerHost.h"
 #import "CLDSheet.h"
+#import "CLDRowView.h"
+#import "CLDPanel.h"
+#import "CLDM3Foot.h"
+#import "CLDHostTheme.h"
+#import "CLDMenuFont.h"
 
 static BOOL CLDKonataOn(void) { return [CLDSettings.shared boolForKey:@"feature.konata"]; }
 
@@ -69,7 +75,6 @@ static void CLDKonataPaintWave(CAShapeLayer *w, CGFloat alpha) {
 // ниже другой быть»), repeating every 4 wavelengths so the endless slide stays seamless.
 // 2.1.48 (owner: «добавь конатам чуть желе-физики, чтобы они плющились при ударе об стены»)
 @class CLDKonataView;
-static void CLDKonataWallHit(CLDKonataView *k);
 static CGFloat CLDKonataWaveY(CGFloat x, CGFloat lambda, CGFloat A) {
     CGFloat L = lambda * 4;
     // 0.70 (owner: «более динамичная, больше волны, но не переборщи»): crests 0.3–1.7 × A.
@@ -82,6 +87,20 @@ static CGFloat CLDKonataWaveY(CGFloat x, CGFloat lambda, CGFloat A) {
     CGFloat amp = A;   // 2.1.58: every crest the same, as on the owner's video 2
     (void)L;
     return amp * sin(x / lambda * 2 * M_PI);
+}
+
+// 2.1.89 (owner: «волну для питомцев, тоже из маргита возьми, анимацию, форму»): the reference's ground — a sine 150 pt
+// long and 7 pt high, a 3 pt line in the accent at 40 %, running to the right at 1.2 rad/s; the konatas stand on it and
+// ride it up and down (their ground is the wave under their feet, worked out from the same clock as the layer's slide).
+static const CGFloat kKWaveLambda = 150, kKWaveA = 7;
+static const double kKWavePeriod = 2 * M_PI / 1.2;   // one wavelength's slide
+static CFTimeInterval gKWaveT0 = 0;
+static BOOL gKWaveShown = NO;
+static CGFloat CLDKonataWaveAt(CGFloat x, CFTimeInterval now) {
+    if (!gKWaveShown || gKWaveT0 <= 0) return 0;
+    double f = fmod((now - gKWaveT0) / kKWavePeriod, 1.0);
+    CGFloat pos = -kKWaveLambda + kKWaveLambda * f;
+    return kKWaveA * sin((x - pos) / kKWaveLambda * 2 * M_PI);
 }
 
 static CGFloat CLDKonataOffset(void) {
@@ -128,16 +147,22 @@ static BOOL CLDShows(UIView *v) {
     return v.window != nil;
 }
 
-static UIWindow *CLDKeyWindow(void) {
-    UIWindow *fallback = nil;
-    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-        if (![s isKindOfClass:UIWindowScene.class] || s.activationState != UISceneActivationStateForegroundActive) continue;
-        for (UIWindow *w in ((UIWindowScene *)s).windows) {
-            if (w.isKeyWindow) return w;
-            if (!fallback && w.windowLevel == UIWindowLevelNormal) fallback = w;
+// 23.12 (owner: «конаты иногда мелькают»): TikTok's own window, always the same one. It was whichever window was key: an alert,
+// a toast or a player that took the keys for a moment pulled the konatas into itself and gave them back later.
+static UIWindow *CLDKonataWindow(void) {
+    static __weak UIWindow *known;
+    UIWindow *w = gTabBar.window;
+    if (!w && [UIApplication.sharedApplication.delegate respondsToSelector:@selector(window)]) w = UIApplication.sharedApplication.delegate.window;
+    if (!w || !w.rootViewController) w = known;
+    if (!w) {
+        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+            if (![s isKindOfClass:UIWindowScene.class]) continue;
+            for (UIWindow *o in ((UIWindowScene *)s).windows)
+                if (!w && !o.hidden && o.windowLevel == UIWindowLevelNormal && o.rootViewController && ![NSStringFromClass(o.class) hasPrefix:@"CLD"]) w = o;
         }
     }
-    return fallback;
+    known = w;
+    return w.hidden ? nil : w;
 }
 
 // A video is the main thing on screen and nothing (comments, share, the mod menu) is presented
@@ -167,6 +192,8 @@ static UIView *CLDActiveVideo(UIWindow *key) {
 // Typing: the konatas step aside while the keyboard is up (owner 0.42: «везде, только при
 // печатанье скрываются»).
 static BOOL gKeyboardUp = NO;
+static CFTimeInterval gKeyboardDownAt = 0;   // one field handing over to another says «hidden» and «shown» in a row
+static BOOL CLDKonataTyping(void) { return gKeyboardUp || CACurrentMediaTime() - gKeyboardDownAt < 0.3; }
 
 // Where the konatas stand: the tab bar's top edge (a little into it, photo 6), else the bottom of
 // the video (video pages have no tab bar, the comment field sits there).
@@ -174,8 +201,9 @@ static CGFloat CLDGround(UIWindow *key, __unused UIView *video) {
     // 0.61 (owner: «в разных разделах у конат меняется уровень»): ONE line on every screen — the
     // standard tab bar top + 20 pt, from the window and its safe area only. Neither TikTok's
     // bar (floating / see-through / hidden per tab) nor a video page's frame moves it any more.
+    // 19.12, 2.1.168 (owner: «1в1 по сурсам»): the reference's line, 18 pt above the bottom inset
     CGFloat H = key.bounds.size.height;
-    return H - key.safeAreaInsets.bottom - 49 + 20;
+    return H - key.safeAreaInsets.bottom - 18;
 }
 
 #pragma mark - files: picture and sound
@@ -184,11 +212,27 @@ static NSURL *CLDKonataDir(void) {
     return CLDFilesDir(@"konata");
 }
 
+// 2.1.69 (security audit, BUG #6 / NEW-5): a path from settings (an imported file can set any) is used only while it stays
+// inside the mod's konata folder; anything that climbs out names nothing.
+static NSURL *CLDKonataInside(NSString *rel) {
+    if (![rel isKindOfClass:NSString.class] || !rel.length || [rel hasPrefix:@"/"] || [rel hasPrefix:@"~"] || [rel containsString:@".."]) return nil;
+    NSURL *u = [CLDKonataDir() URLByAppendingPathComponent:rel];
+    NSString *root = CLDKonataDir().URLByStandardizingPath.URLByResolvingSymlinksInPath.path;
+    NSString *full = u.URLByStandardizingPath.URLByResolvingSymlinksInPath.path;
+    return root.length && [full hasPrefix:[root stringByAppendingString:@"/"]] ? u : nil;
+}
+
 static NSURL *CLDKonataFile(NSString *key) {
     NSString *name = [CLDSettings.shared objectForKey:key];
     if (![name isKindOfClass:NSString.class] || !name.length) return nil;
+    // 2.1.69 (security audit, BUG #6): a name from an imported settings file could climb out of the mod's folder
+    // («../../»): only a path that stays inside it is read.
+    if ([name hasPrefix:@"/"] || [name hasPrefix:@"~"] || [name containsString:@".."]) return nil;
     NSURL *u = [CLDKonataDir() URLByAppendingPathComponent:name];
-    return [NSFileManager.defaultManager fileExistsAtPath:u.path] ? u : nil;
+    NSString *root = CLDKonataDir().URLByStandardizingPath.URLByResolvingSymlinksInPath.path;
+    NSString *full = u.URLByStandardizingPath.URLByResolvingSymlinksInPath.path;
+    if (!root.length || ![full hasPrefix:[root stringByAppendingString:@"/"]]) return nil;
+    return [NSFileManager.defaultManager fileExistsAtPath:full] ? u : nil;
 }
 
 BOOL CLDKonataHasCustomSound(void) { return CLDKonataFile(@"konata.sound") != nil; }
@@ -202,18 +246,20 @@ static UIImage *CLDKonataTapImage(void) {
     if (gTapLooked) return gTapImage;
     gTapLooked = YES;
     NSURL *u = CLDKonataFile(@"konata.tapImage");
-    gTapImage = u ? [UIImage imageWithContentsOfFile:u.path] : nil;
+    gTapImage = u ? CLDPictureFile(u.path, 1200) : nil;
     return gTapImage;
 }
 static UIImage *gImage;
 static UIImage *CLDKonataImage(void) {
     if (gImage) return gImage;
     NSURL *u = CLDKonataFile(@"konata.image");
-    UIImage *img = u ? [UIImage imageWithContentsOfFile:u.path] : nil;
+    UIImage *img = u ? CLDPictureFile(u.path, 1200) : nil;
     if (!img) img = [UIImage imageWithData:[NSData dataWithBytesNoCopy:(void *)konata_png length:konata_png_len freeWhenDone:NO] scale:3];
     gImage = img;
     return img;
 }
+
+UIImage *CLDKonataPicture(void) { return CLDKonataImage(); }   // 15.12: the menu's «Конаты» tile
 
 // 2.1.48 (owner: «добавь изменение эффектов при нажатии на своё png, по умолчанию обычные красные сердечки; также шанс
 // выпадения фраз при нажатии»): konata.effect = a picture of one's own that flies up instead of the hearts
@@ -224,7 +270,7 @@ static UIImage *CLDKonataEffect(void) {
     if (gEffectLooked) return gEffect;
     gEffectLooked = YES;
     NSURL *u = CLDKonataFile(@"konata.effect");
-    gEffect = u ? [UIImage imageWithContentsOfFile:u.path] : nil;
+    gEffect = u ? CLDPictureFile(u.path, 400) : nil;
     return gEffect;
 }
 static NSInteger CLDKonataPhraseChance(void) {
@@ -358,25 +404,67 @@ static void CLDKonataPlaySoundFor(CGFloat side) {
 
 typedef NS_ENUM(NSInteger, CLDKState) { CLDKIdle, CLDKHop, CLDKDrag, CLDKFall, CLDKFloat };
 
+// 19.12, 2.1.168 (owner: «1в1 по сурсам маргита волну … ты её должен скопировать прям»; «сделай конатам те же фразы, эффекты
+// при взаимодействии, и вообще сделай, что они так же делают, как в маргите, там салют иногда»): the walkers are the
+// reference's runway now, move for move. Three of 54 / 42 / 34 pt run at 70 / 104 / 58 pt/s along the wave, bobbing as they
+// run; now and then a hop (one in seven a big one, a quarter of them spinning), a rest or a turn. Every 10–25 s a scene:
+// two meet for a hug or a kiss with hearts, three jump in rolling waves and end in fireworks, or one crouches and leaps
+// up spinning twice. A tap pets one the old way (20.12: a phrase, hearts, pink cheeks, a small hop), two taps feed it (a fish
+// falls, it hops to catch it: «ням!»), holding strokes it («мур», hearts), a drag picks it up («!») and a
+// flick throws it («уиии!»): it flies, bounces, lands in a puff of dust and laughs. The mod's own extras stay: the sound
+// and the picture on a tap, the user's phrases, the user's effect picture for the hearts, zero-g.
 @interface CLDKonataView : UIImageView
-@property (nonatomic) CGFloat side, speed, x, y, vx, vy, q, tilt, face;
-@property (nonatomic) CGFloat wq, wqv;   // 2.1.48: jelly from a wall: squash across (a spring, so it wobbles back)
-@property (nonatomic) CGFloat hopMin, hopMax, runMin, runMax;
-@property (nonatomic) CLDKState state;
-@property (nonatomic) CFTimeInterval wakeAt;
-@property (nonatomic) CGPoint grab;
-@property (nonatomic) CGFloat spin, lean;          // zero-g spin; lean from the finger while held
-@property (nonatomic) CFTimeInterval grabAt;
-@property (nonatomic) CGFloat flipLeft, flipRate;   // 0.69: a somersault in the air (radians to go, rad/s)
+@property (nonatomic) CGFloat h, speed, x, phase, air, airDur, airH, rest, tx, lean, sx, sy, lifted, sceneRot;
+@property (nonatomic) NSInteger dir;
+@property (nonatomic) BOOL spin, busy, still, held, flying, floating;
+@property (nonatomic) CGFloat fy, vx, vy, angle, turn;
+@property (nonatomic) CGFloat blush, laugh, full;
+// 23.12 (support chat 3927: «если взять две конаты одновременно, то одна из них зависнет»): the finger on it. One place for
+// all of them lost the first konata as soon as a second finger took another; each keeps its own now.
+@property (nonatomic) BOOL pressed, dragged, stroked;
+@property (nonatomic) CGFloat downX, downY, lastX, lastY, velX, velY, nextHeart;
+@property (nonatomic) CFTimeInterval downAt, lastAt;
+@property (nonatomic, copy) NSString *say;
+@property (nonatomic) CGFloat sayLeft;
+@property (nonatomic, strong) UILabel *bubble;
+@property (nonatomic, strong) CALayer *cheeks;
+- (BOOL)loose;      // held, thrown or floating: off the ground
+- (CGFloat)aspect;  // the picture's width / height
+- (CGFloat)w;
 @end
 @implementation CLDKonataView
-@end
-static void CLDKonataWallHit(CLDKonataView *k) {
-    CGFloat v = fabs(k.vx);
-    if (v < 120) return;
-    k.wqv += MIN(6.5, v / 220);   // squashed across by the hit, then it springs back
+- (BOOL)loose { return self.held || self.flying || self.floating; }
+- (CGFloat)aspect {
+    CGSize s = self.image.size;
+    return s.width > 1 && s.height > 1 ? s.width / s.height : 1;
 }
+- (CGFloat)w { return self.h * [self aspect]; }
+@end
 
+// A heart, a spark, a crumb or a puff of dust: a layer moved by the director every frame.
+@interface CLDKPart : NSObject
+@property (nonatomic) CGFloat x, y, vx, vy, life, max, size;
+@property (nonatomic) BOOL heart;
+@property (nonatomic, strong) CALayer *layer;
+@end
+@implementation CLDKPart @end
+// A fish falling to the konata that was fed.
+@interface CLDKTreat : NSObject
+@property (nonatomic) CGFloat x, y, vy, turn;
+@property (nonatomic, weak) CLDKonataView *to;
+@property (nonatomic, strong) CALayer *layer;
+@end
+@implementation CLDKTreat @end
+// A scene: 0 hug / kiss, 1 salute, 2 leap.
+@interface CLDKScene : NSObject
+@property (nonatomic) NSInteger kind, phase;
+@property (nonatomic) BOOL kiss, fired;
+@property (nonatomic) CGFloat t, hold, nextHeart, total, peak;
+@property (nonatomic, strong) NSArray<CLDKonataView *> *cats;
+@end
+@implementation CLDKScene @end
+
+static void CLDKonataLookNow(void);
 @interface CLDKonataStage : UIView
 @property (nonatomic, strong) NSArray<CLDKonataView *> *konatas;
 @property (nonatomic, strong) CAShapeLayer *wave;
@@ -384,18 +472,94 @@ static void CLDKonataWallHit(CLDKonataView *k) {
 @property (nonatomic) CGFloat scale;   // konata.size it was built with
 @end
 
+// The middle of a konata as drawn, set by the director every frame (for the hit test).
+static const void *kKCentreKey = &kKCentreKey;
+static BOOL CLDKIsSlider(UIView *v) {
+    if ([v isKindOfClass:UISlider.class]) return YES;
+    NSString *n = NSStringFromClass(v.class);
+    return [n rangeOfString:@"slider" options:NSCaseInsensitiveSearch].length > 0 || [n rangeOfString:@"progress" options:NSCaseInsensitiveSearch].length > 0;
+}
 @implementation CLDKonataStage
-// Only the konatas take touches; everything else falls through to TikTok.
+// Their screen was taken off the window with them on it: found a new one at once, not at the next look.
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window && self.superview) dispatch_async(dispatch_get_main_queue(), ^{ CLDKonataLookNow(); });
+}
+// Only the konatas take touches; everything else falls through to TikTok. 22.12 (owner: «увеличи конатам хитбокс как раньше»):
+// the konatas of 19.12 are smaller (54 / 42 / 34 pt, they were 52–72) and never stand long, so each answers within the box
+// of the old biggest one, 10 pt round it, and of two under the finger the nearer one answers.
 - (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
     if (self.hidden || self.alpha < 0.05 || CLDKonataTouch() == 3) return nil;
-    for (CLDKonataView *k in self.konatas.reverseObjectEnumerator) {
-        if (CGRectContainsPoint(CGRectInset(k.frame, 4, 4), p)) return k;
+    CLDKonataView *found = nil;
+    CGFloat best = CGFLOAT_MAX, old = 72 * CLDKonataSize();
+    for (CLDKonataView *k in self.konatas) {
+        NSValue *c = objc_getAssociatedObject(k, kKCentreKey);
+        if (!c) continue;
+        CGPoint m = c.CGPointValue;
+        CGFloat dx = fabs(p.x - m.x), dy = fabs(p.y - m.y);
+        if (dx > MAX([k w], old) / 2 + 10 || dy > MAX(k.h, old) / 2 + 10) continue;
+        BOOL body = dx <= [k w] / 2 && dy <= k.h / 2;
+        CGFloat d = hypot(dx, dy) - (body ? 1000 + k.h : 0);   // on a body: that one, the biggest is drawn on top
+        if (d < best) { found = k; best = d; }
     }
-    return nil;
+    if (!found) return nil;
+    // 2.1.68 (server reports: taps on the tab bar and the login buttons landed on a konata standing over them): a
+    // konata over a button of TikTok's lets the tap through to the button. The video's progress line is a control the whole
+    // screen wide, right where they walk: it is not a button and took most of their taps.
+    UIView *sup = self.superview;
+    NSUInteger me = [sup.subviews indexOfObject:self];
+    for (NSInteger i = (NSInteger)me - 1; sup && me != NSNotFound && i >= 0; i--) {
+        UIView *s = sup.subviews[i];
+        UIView *under = [s hitTest:[self convertPoint:p toView:s] withEvent:e];
+        if (!under) continue;
+        for (UIView *v = under; v && v != sup; v = v.superview)
+            if ([v isKindOfClass:UIControl.class] && ((UIControl *)v).enabled && v.bounds.size.height < 120 && !CLDKIsSlider(v)) return nil;
+        break;
+    }
+    return found;
 }
 @end
 
 static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_uniform(10001) / 10000.0); }
+static CGFloat CLDKSmooth(CGFloat v) { CGFloat k = MAX(0, MIN(1, v)); return k * k * (3 - 2 * k); }
+static CGColorRef CLDKColor(uint32_t argb) {
+    CGFloat c[4] = { ((argb >> 16) & 0xFF) / 255.0, ((argb >> 8) & 0xFF) / 255.0, (argb & 0xFF) / 255.0, ((argb >> 24) & 0xFF) / 255.0 };
+    CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+    CGColorRef col = CGColorCreate(sp, c);
+    CGColorSpaceRelease(sp);
+    return (CGColorRef)CFAutorelease(col);
+}
+// The reference's heart, a unit high, and its fish, a unit long (nose to the right).
+static CGPathRef CLDKHeartPath(void) {
+    static CGPathRef p;
+    if (!p) {
+        CGMutablePathRef m = CGPathCreateMutable();
+        CGPathMoveToPoint(m, NULL, 0, 0.9);
+        CGPathAddCurveToPoint(m, NULL, -1.5, -0.2, -0.7, -1.3, 0, -0.45);
+        CGPathAddCurveToPoint(m, NULL, 0.7, -1.3, 1.5, -0.2, 0, 0.9);
+        CGPathCloseSubpath(m);
+        p = m;
+    }
+    return p;
+}
+static CGPathRef CLDKFishPath(void) {
+    static CGPathRef p;
+    if (!p) {
+        CGMutablePathRef m = CGPathCreateMutable();
+        CGPathMoveToPoint(m, NULL, 0.5, 0);
+        CGPathAddCurveToPoint(m, NULL, 0.3, -0.32, -0.2, -0.3, -0.28, 0);
+        CGPathAddLineToPoint(m, NULL, -0.5, -0.22);
+        CGPathAddLineToPoint(m, NULL, -0.45, 0);
+        CGPathAddLineToPoint(m, NULL, -0.5, 0.22);
+        CGPathAddLineToPoint(m, NULL, -0.28, 0);
+        CGPathAddCurveToPoint(m, NULL, -0.2, 0.3, 0.3, 0.32, 0.5, 0);
+        CGPathCloseSubpath(m);
+        p = m;
+    }
+    return p;
+}
+static NSString *CLDKWord(NSString *ru) { return CLDL(ru); }
+static NSArray<NSString *> *CLDKonataPhrases(void);
 
 #pragma mark - director
 
@@ -407,6 +571,15 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
 @property (nonatomic) BOOL shown, placed, floating;
 @property (nonatomic) CGFloat waveWidth;
 @property (nonatomic) CFTimeInterval lastVideo;   // last moment a video was under the konatas
+@property (nonatomic, weak) UIViewController *hostVC;   // whose screen they stand on
+@property (nonatomic, strong) NSMutableArray<CLDKPart *> *parts;
+@property (nonatomic, strong) NSMutableArray<CLDKTreat *> *treats;
+@property (nonatomic, strong) CLDKScene *scene;
+@property (nonatomic) CGFloat nextScene;
+// the finger
+@property (nonatomic, weak) CLDKonataView *lastTapped;
+@property (nonatomic) CFTimeInterval lastTapAt;
+@property (nonatomic) NSInteger taps;
 @end
 
 @implementation CLDKonataDirector
@@ -414,7 +587,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
 + (instancetype)shared {
     static CLDKonataDirector *d;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ d = [CLDKonataDirector new]; });
+    dispatch_once(&once, ^{ d = [CLDKonataDirector new]; d.parts = [NSMutableArray array]; d.treats = [NSMutableArray array]; d.nextScene = 7; });
     return d;
 }
 
@@ -445,50 +618,10 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     }
 }
 
-- (CLDKonataStage *)makeStage {
-    CLDKonataStage *st = [CLDKonataStage new];
-    st.alpha = 0;
-    st.layer.zPosition = 900;
-    CAShapeLayer *w = [CAShapeLayer layer];
-    w.name = @"cld.wave";
-    w.fillColor = UIColor.clearColor.CGColor;
-    w.lineWidth = 2.8;   // 2.1.58 (owner, video 2): a thin line; 2.1.61 (owner: «волну конат чуть толще»)
-    w.lineCap = kCALineCapRound;
-    w.lineJoin = kCALineJoinRound;
-    w.lineCap = kCALineCapRound;
-    [st.layer addSublayer:w];
-    st.wave = w;
-    // Up to five different konatas: small and quick, medium with high arcs, big and lazy, …
-    CGFloat sides[5] = {52, 62, 72, 57, 67}, speeds[5] = {1.18, 1.0, 0.84, 1.08, 0.92};
-    CGFloat hops[5][2] = {{12, 28}, {24, 50}, {10, 22}, {16, 36}, {20, 42}};
-    CGFloat runs[5][2] = {{28, 70}, {50, 115}, {36, 85}, {40, 90}, {30, 100}};
-    NSMutableArray *ks = [NSMutableArray array];
-    NSInteger n = CLDKonataCount();
-    for (int i = 0; i < n; i++) {
-        CLDKonataView *k = [[CLDKonataView alloc] initWithImage:CLDKonataImage()];
-        k.contentMode = UIViewContentModeScaleAspectFit;
-        k.userInteractionEnabled = YES;
-        CGFloat sc = CLDKonataSize();
-        int j = i % 5;   // past five the same kinds come again, a little smaller or bigger
-        CGFloat vary = i < 5 ? 1 : (i % 2 ? 0.9 : 1.1);
-        k.side = sides[j] * sc * vary; k.speed = speeds[j]; k.face = 1;
-        k.hopMin = hops[j][0] * sc; k.hopMax = hops[j][1] * sc; k.runMin = runs[j][0] * sc; k.runMax = runs[j][1] * sc;
-        k.bounds = CGRectMake(0, 0, k.side, k.side);
-        k.layer.anchorPoint = CGPointMake(0.5, 1.0);   // squash from the feet
-        [k addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tap:)]];
-        [k addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pan:)]];
-        [st addSubview:k];
-        [ks addObject:k];
-    }
-    st.konatas = ks;
-    st.scale = CLDKonataSize();
-    return st;
-}
-
 - (void)paintWave {
     CAShapeLayer *w = self.stage.wave;
     if (!w) return;
-    CLDKonataPaintWave(w, 0.45);
+    CLDKonataPaintWave(w, 0.4);   // 2.1.89: the reference's 40 %
 }
 
 // The wave: one sine a wavelength longer than the screen, slid left by a wavelength forever.
@@ -500,7 +633,7 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     // slowly breathing taller and flatter — livelier, same cost (one path, two animations).
     // 2.1.52 (owner: «волна для конат должна быть прям 1 в 1 как на фото 2, такая толстая»): the photo's line, measured on
     // it: a crest every ~36 pt, ~3.5 pt high, ~3 pt thick, round ends
-    const CGFloat lambda = 110, A = 3.5, L = lambda * 4, H = A * 1.6;   // 2.1.58 (owner, video 2): long, low, thin and even
+    const CGFloat lambda = kKWaveLambda, A = kKWaveA, L = lambda, H = A * 1.6;   // 2.1.89: the reference's wave
     UIBezierPath *p = [UIBezierPath bezierPath];
     [p moveToPoint:CGPointMake(0, H)];
     for (CGFloat x = 0; x <= width + L; x += 2) [p addLineToPoint:CGPointMake(x, H + CLDKonataWaveY(x, lambda, A))];
@@ -513,9 +646,11 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     [w removeAnimationForKey:@"cld.breath"];
     w.position = CGPointMake(0, self.stage.ground);
     CABasicAnimation *flow = [CABasicAnimation animationWithKeyPath:@"position.x"];
-    flow.fromValue = @0;
-    flow.toValue = @(-L);
-    flow.duration = 3.2 * 4;   // 2.1.54: slower, the longer waves glide
+    flow.fromValue = @(-L);   // 2.1.89: to the right, one wavelength per 2π / 1.2 s (the reference)
+    flow.toValue = @0;
+    flow.duration = kKWavePeriod;
+    gKWaveT0 = CACurrentMediaTime();
+    flow.beginTime = [w convertTime:gKWaveT0 fromLayer:nil];
     flow.repeatCount = HUGE_VALF;
     flow.removedOnCompletion = NO;
     CLDCapRate(flow, 60);
@@ -533,13 +668,98 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     [self paintWave];
 }
 
+
+- (CLDKonataStage *)makeStage {
+    CLDKonataStage *st = [CLDKonataStage new];
+    st.alpha = 0;
+    st.layer.zPosition = 900;
+    CAShapeLayer *w = [CAShapeLayer layer];
+    w.name = @"cld.wave";
+    w.fillColor = UIColor.clearColor.CGColor;
+    w.lineWidth = 3;   // the reference's 3 pt, round ends
+    w.lineCap = kCALineCapRound;
+    w.lineJoin = kCALineJoinRound;
+    [st.layer addSublayer:w];
+    st.wave = w;
+    // the reference's three: 54 pt quick one way, 42 pt quickest the other, 34 pt slow; past three the same again,
+    // a little smaller or bigger
+    const CGFloat hs[3] = {54, 42, 34}, speeds[3] = {70, 104, 58};
+    const NSInteger dirs[3] = {1, -1, 1};
+    NSMutableArray *ks = [NSMutableArray array];
+    NSInteger n = CLDKonataCount();
+    CGFloat sc = CLDKonataSize();
+    for (int i = 0; i < n; i++) {
+        CLDKonataView *k = [[CLDKonataView alloc] initWithImage:CLDKonataImage()];
+        k.contentMode = UIViewContentModeScaleToFill;
+        k.userInteractionEnabled = YES;
+        int j = i % 3;
+        CGFloat vary = i < 3 ? 1 : (i % 2 ? 0.9 : 1.1);
+        k.h = hs[j] * sc * vary; k.speed = speeds[j] * vary; k.dir = i < 3 ? dirs[j] : (i % 2 ? -1 : 1);
+        k.phase = CLDRand(0, 1); k.air = -1; k.sx = 1; k.sy = 1;
+        k.layer.anchorPoint = CGPointMake(0.5, 0.5);
+        k.layer.zPosition = 10 + k.h / 10;   // smaller ones behind, the biggest on top (the reference's draw order)
+        CALayer *cheeks = [CALayer layer];
+        cheeks.name = @"cld.blush";
+        for (int c = 0; c < 2; c++) {
+            CALayer *o = [CALayer layer];
+            o.backgroundColor = CLDKColor(0xFFFF6F91);
+            [cheeks addSublayer:o];
+        }
+        cheeks.opacity = 0;
+        [k.layer addSublayer:cheeks];
+        k.cheeks = cheeks;
+        UILongPressGestureRecognizer *press = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(press:)];
+        press.minimumPressDuration = 0;
+        press.allowableMovement = CGFLOAT_MAX;
+        [k addGestureRecognizer:press];
+        [st addSubview:k];
+        [ks addObject:k];
+    }
+    st.konatas = ks;
+    st.scale = sc;
+    return st;
+}
+
+// 19.12 (owner's photo, Saved 332288: the konatas walked over «Вручную» / «Закрыть» of the verification sheet): the stage lay on
+// the key window over everything. The reference puts its walkers into each TikTok screen's own window (the activity's decor)
+// and skips its own screens; dialogs and sheets are windows above it, so they cover the walkers. Here the stage goes into the
+// top TikTok screen that fills the window (the root one or a full-screen one presented over it); a sheet, an alert or a mod
+// screen presented above stays over the konatas.
+// 23.12: a screen still sliding in is not taken yet (they jumped onto it and slid along), one sliding out is left at once.
+static UIView *CLDKonataHost(UIWindow *key, UIViewController **who) {
+    UIViewController *vc = key.rootViewController, *host = vc;
+    while (vc.presentedViewController) {
+        vc = vc.presentedViewController;
+        if (vc.isBeingDismissed || !vc.isViewLoaded || !vc.view.window) break;
+        if (vc.isBeingPresented && host.isViewLoaded && host.view.window) break;
+        CGRect f = [vc.view convertRect:vc.view.bounds toView:nil];
+        BOOL full = fabs(f.size.width - key.bounds.size.width) < 1 && fabs(f.size.height - key.bounds.size.height) < 1
+                 && fabs(f.origin.x) < 1 && fabs(f.origin.y) < 1;
+        if ([NSStringFromClass(vc.class) hasPrefix:@"CLD"] || !full) break;
+        host = vc;
+    }
+    if (who) *who = host;
+    UIView *v = host.isViewLoaded ? host.view : nil;
+    if (!v || v.window != key || [v isKindOfClass:UIScrollView.class]) return key;
+    CGRect f = [v convertRect:v.bounds toView:nil];
+    if (fabs(f.origin.x) > 1 || fabs(f.origin.y) > 1 || fabs(f.size.width - key.bounds.size.width) > 1 || fabs(f.size.height - key.bounds.size.height) > 1) return key;
+    return v;
+}
+
 - (void)look {
     if (!CLDKonataOn()) return;
-    UIWindow *key = CLDKeyWindow();
+    // in the background they only stop; a notification or Control Center pulled over the app changes nothing
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) {
+        [self.link invalidate];
+        self.link = nil;
+        self.shown = NO;
+        return;
+    }
+    UIWindow *key = CLDKonataWindow();
     // Everywhere since 0.42 (was: only over a video); never while typing.
     UIView *video = CLDActiveVideo(key);
     extern BOOL CLDSystemSheetUp(void);
-    if (!key || gKeyboardUp || CLDSystemSheetUp() || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+    if (!key || CLDKonataTyping() || CLDSystemSheetUp()) {
         [self show:NO];
         if (CLDSystemSheetUp()) self.stage.hidden = YES;   // 0.68: not even an invisible layer over Files
         return;
@@ -547,9 +767,20 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     if (!self.stage) self.stage = [self makeStage];
     CLDKonataStage *st = self.stage;
     st.hidden = NO;
-    if (st.superview != key) { [key addSubview:st]; }
-    if (!CGRectEqualToRect(st.frame, key.bounds)) st.frame = key.bounds;
-    if (key.subviews.lastObject != st) [key bringSubviewToFront:st];
+    UIViewController *who = nil;
+    UIView *host = CLDKonataHost(key, &who);
+    self.hostVC = who;
+    if (st.superview != host) {
+        BOOL seen = st.window && self.shown;   // moved while on the screen: nothing to see. Their old screen went away: they come softly
+        [UIView performWithoutAnimation:^{ [host addSubview:st]; }];
+        if (!seen && self.shown) {
+            [st.layer removeAnimationForKey:@"opacity"];
+            st.alpha = 0;
+            [UIView animateWithDuration:0.25 animations:^{ st.alpha = 1; }];
+        }
+    }
+    if (!CGRectEqualToRect(st.frame, host.bounds)) st.frame = host.bounds;
+    if (host.subviews.lastObject != st) [host bringSubviewToFront:st];
     CGFloat H = key.bounds.size.height;
     CGFloat ground = MIN(H - 6, MAX(H * 0.35, CLDGround(key, video) + CLDKonataOffset()));
     if (fabs(ground - st.ground) > 0.5) {
@@ -572,21 +803,18 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     id wv = [CLDSettings.shared objectForKey:@"konata.wave"];
     BOOL wantWave = !wv || [wv boolValue];
     st.wave.hidden = !wantWave;
+    gKWaveShown = wantWave;
     if (wantWave && ![st.wave animationForKey:@"cld.flow"]) { self.waveWidth = 0; [self buildWave:st.bounds.size.width]; }
-    NSInteger touch = CLDKonataTouch();
-    for (CLDKonataView *k in st.konatas)
-        for (UIGestureRecognizer *g in k.gestureRecognizers)
-            g.enabled = [g isKindOfClass:UITapGestureRecognizer.class] ? (touch == 0 || touch == 1) : (touch == 0 || touch == 2);
     if (!self.placed) {
         self.placed = YES;
         CGFloat W = st.bounds.size.width;
-        CFTimeInterval now = CACurrentMediaTime();
         NSUInteger n = st.konatas.count;
         for (NSUInteger i = 0; i < n; i++) {
             CLDKonataView *k = st.konatas[i];
-            k.x = W * (0.14 + 0.72 * (i + 0.5) / n); k.y = ground; k.state = CLDKIdle;
-            k.wakeAt = now + 0.4 + 0.5 * i;
+            // the reference's three start at a fifth, a half and four fifths of the screen; more spread out between
+            k.x = n <= 3 ? W * (0.2 + 0.3 * i) : W * (0.12 + 0.76 * i / (n - 1));
         }
+        self.nextScene = 7;
         CLDLog(@"konata: shown, ground y=%.0f", ground);
     }
     [self show:YES];
@@ -600,12 +828,12 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
             self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(step:)];
             // 0.71 (owner: «сделай анимации плавными»): up to 120 Hz on ProMotion (TikTok's Info.plist
             // already allows it), 60 elsewhere; the physics step uses the real frame time.
-            if (@available(iOS 15.0, *)) self.link.preferredFrameRateRange = [CLDSettings.shared perfMode] ? CAFrameRateRangeMake(60, 60, 60) : CAFrameRateRangeMake(60, 120, 120);   // 2.1.48 (owner: «у конат очень маленький фпс»): the 2.1.47 cap let the system drop them to 40
+            if (@available(iOS 15.0, *)) self.link.preferredFrameRateRange = CAFrameRateRangeMake(60, 60, 60);   // 2.1.69 (owner: «убери нагрев»): a steady 60, never 120 (twice the work on ProMotion phones for walkers)   // 2.1.48 (owner: «у конат очень маленький фпс»): the 2.1.47 cap let the system drop them to 40
             else self.link.preferredFramesPerSecond = 60;
             [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         }
         self.last = 0;
-        [UIView animateWithDuration:0.3 animations:^{ self.stage.alpha = 1; }];
+        if (self.stage.alpha < 1) [UIView animateWithDuration:0.3 animations:^{ self.stage.alpha = 1; }];
     } else {
         [self.link invalidate];
         self.link = nil;
@@ -616,213 +844,223 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
 // 0.75 (owner: «при падении конат сделай под ними как будто пыль»): a few soft puffs roll out to
 // both sides along the ground and fade — more and further the harder the landing. Plain layers
 // behind the konatas (named «cld.», so the accent tint leaves their colour alone), gone in 0.8 s.
-- (void)dustAt:(CGFloat)x ground:(CGFloat)y power:(CGFloat)p side:(CGFloat)side {
-    CLDKonataStage *st = self.stage;
-    if (!st || st.hidden || st.alpha < 0.05) return;
-    p = MIN(1, MAX(0, p));
-    static CGColorRef dust;
-    if (!dust) { CGFloat c[4] = {0.9, 0.88, 0.85, 1}; CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB(); dust = CGColorCreate(sp, c); CGColorSpaceRelease(sp); }
-    CALayer *below = st.konatas.firstObject.layer;
-    int n = 6 + (int)lround(p * 6);
-    NSMutableArray<CALayer *> *puffs = [NSMutableArray array];
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    for (int i = 0; i < n; i++) {
-        CGFloat r = side * CLDRand(0.05, 0.1) * (0.85 + p * 0.6);
-        CALayer *puff = [CALayer layer];
-        puff.name = @"cld.dust";
-        puff.backgroundColor = dust;
-        puff.bounds = CGRectMake(0, 0, r * 2, r * 2);
-        puff.cornerRadius = r;
-        puff.opacity = 0;
-        CGPoint from = CGPointMake(x + CLDRand(-side * 0.18, side * 0.18), y - r * 0.6);
-        puff.position = from;
-        if (below.superlayer == st.layer) [st.layer insertSublayer:puff below:below]; else [st.layer addSublayer:puff];
-        CGFloat dir = (i % 2) ? 1 : -1;
-        CGPoint to = CGPointMake(from.x + dir * side * CLDRand(0.3, 0.85) * (0.6 + p),
-                                 from.y - side * CLDRand(0.04, 0.28) * (0.6 + p));
-        CABasicAnimation *pos = [CABasicAnimation animationWithKeyPath:@"position"];
-        pos.fromValue = [NSValue valueWithCGPoint:from];
-        pos.toValue = [NSValue valueWithCGPoint:to];
-        pos.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.15 :0.7 :0.3 :1];
-        CABasicAnimation *sc = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-        sc.fromValue = @0.5;
-        sc.toValue = @(1.6 + p * 0.6);
-        CAKeyframeAnimation *op = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
-        op.values = @[@0, @(0.55 + 0.25 * p), @0];
-        op.keyTimes = @[@0, @0.12, @1];
-        CAAnimationGroup *g = [CAAnimationGroup animation];
-        g.animations = @[pos, sc, op];
-        g.duration = CLDRand(0.45, 0.7);
-        g.fillMode = kCAFillModeForwards;
-        g.removedOnCompletion = NO;
-        [puff addAnimation:g forKey:@"cld.dust"];
-        [puffs addObject:puff];
+
+#pragma mark the ground
+
+- (CGFloat)groundY:(CGFloat)x { return self.stage.ground + CLDKonataWaveAt(x, CACurrentMediaTime()); }
+- (CGFloat)slope:(CGFloat)x { return ([self groundY:x + 1] - [self groundY:x - 1]) / 2; }
+- (CGFloat)lift:(CLDKonataView *)k {
+    CGFloat laugh = k.laugh > 0 ? fabs(sin(k.laugh * 18)) * k.h * 0.06 : 0;
+    if (k.air >= 0) {
+        CGFloat u = k.air / k.airDur;
+        return 4 * k.airH * u * (1 - u) + laugh;
     }
+    if (k.still || k.rest > 0) return k.lifted + laugh;
+    return fabs(sin(k.phase * M_PI)) * k.h * 0.12 + k.lifted + laugh;
+}
+- (CGFloat)centreY:(CLDKonataView *)k { return [k loose] ? k.fy : [self groundY:k.x] - [self lift:k] - k.h / 2; }
+
+#pragma mark words, hearts, sparks, dust
+
+- (void)say:(CLDKonataView *)k text:(NSString *)text seconds:(CGFloat)secs { k.say = text; k.sayLeft = secs; }
+
+- (CLDKPart *)partAt:(CGFloat)x y:(CGFloat)y vx:(CGFloat)vx vy:(CGFloat)vy life:(CGFloat)life colour:(uint32_t)argb heart:(BOOL)heart size:(CGFloat)size {
+    CLDKonataStage *st = self.stage;
+    if (!st || self.parts.count > 160) return nil;
+    CLDKPart *p = [CLDKPart new];
+    p.x = x; p.y = y; p.vx = vx; p.vy = vy; p.life = life; p.max = life; p.heart = heart; p.size = size;
+    CALayer *l;
+    UIImage *own = heart ? CLDKonataEffect() : nil;
+    if (own) {
+        l = [CALayer layer];
+        l.contents = (__bridge id)own.CGImage;
+        l.contentsGravity = kCAGravityResizeAspect;
+        l.bounds = CGRectMake(0, 0, 2, 2);
+    } else if (heart) {
+        CAShapeLayer *s = [CAShapeLayer layer];
+        s.path = CLDKHeartPath();
+        s.fillColor = CLDKColor(argb | 0xFF000000);
+        l = s;
+    } else {
+        l = [CALayer layer];
+        l.bounds = CGRectMake(0, 0, 2, 2);
+        l.cornerRadius = 1;
+        l.backgroundColor = CLDKColor(argb | 0xFF000000);
+    }
+    l.name = @"cld.konataPart";
+    l.zPosition = 60;   // over the konatas and the fish
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    l.position = CGPointMake(x, y);
+    l.opacity = 0;
+    [st.layer addSublayer:l];
     [CATransaction commit];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        for (CALayer *l in puffs) [l removeFromSuperlayer];
-    });
+    p.layer = l;
+    [self.parts addObject:p];
+    return p;
 }
-
-- (void)hop:(CLDKonataView *)k height:(CGFloat)h run:(CGFloat)dist {
-    CGFloat W = self.stage.bounds.size.width;
-    CGFloat dir = k.face;
-    if (k.x < W * 0.18) dir = 1;
-    else if (k.x > W * 0.82) dir = -1;
-    else if (arc4random_uniform(10) < 3) dir = -dir;
-    CGFloat g = 2200 * k.speed;
-    CGFloat vy0 = sqrt(2 * g * h), T = 2 * vy0 / g;
-    k.vy = -vy0;
-    k.vx = dir * dist / MAX(T, 0.05);
-    k.face = dir;
-    k.state = CLDKHop;
-}
-
-- (void)step:(CADisplayLink *)link {
-    CFTimeInterval now = CACurrentMediaTime();
-    CGFloat dt = self.last > 0 ? MIN(now - self.last, 1.0 / 20) : 1.0 / 60;
-    self.last = now;
-    CLDKonataStage *st = self.stage;
-    CGFloat W = st.bounds.size.width, H = st.bounds.size.height, G = st.ground;
-    // Zero-g (Развлечения → Невесомость): the konatas float with the rest of the screen and
-    // drop back down when it lands.
-    BOOL zeroG = CLDZeroGFloating();
-    if (zeroG != self.floating) {
-        self.floating = zeroG;
-        for (CLDKonataView *k in st.konatas) {
-            if (k.state == CLDKDrag) continue;
-            if (zeroG) {
-                double dir = CLDRand(0, 2 * M_PI), speed = CLDRand(250, 600);
-                k.vx = cos(dir) * speed; k.vy = sin(dir) * speed;
-                k.spin = CLDRand(-3, 3);
-                k.state = CLDKFloat;
-            } else if (k.state == CLDKFloat) {
-                k.state = CLDKFall;
-            }
-        }
+- (void)heartAtX:(CGFloat)x y:(CGFloat)y big:(BOOL)big { [self partAt:x y:y vx:0 vy:0 life:1.5 colour:0xFFFF5C8A heart:YES size:big ? 13 : 7]; }
+- (void)burstAtX:(CGFloat)x y:(CGFloat)y colour:(uint32_t)c {
+    for (int i = 0; i < 18; i++) {
+        double a = i * 2 * M_PI / 18 + CLDRand(0, 0.3);
+        CGFloat speed = CLDRand(70, 180);
+        [self partAt:x y:y vx:cos(a) * speed vy:sin(a) * speed life:1.2 colour:c heart:NO size:3.2];
     }
-    CGPoint pull = zeroG ? CLDZeroGPull() : CGPointZero;
-    for (CLDKonataView *k in st.konatas) {
-        CGFloat half = k.side / 2, g = 2200 * k.speed;
-        CGFloat stretch = 0;
-        switch (k.state) {
-            case CLDKIdle:
-                k.y = G;
-                if (now >= k.wakeAt) {
-                    // 0.69 (owner: «чтобы конаты иногда высоко подпрыгивали и сальто крутили быстренько»):
-                    // about one hop in ten is a high one with a full flip that lands right side up.
-                    if (arc4random_uniform(100) < 18) {   // 2.1.58 (owner: «иногда прыгают выше и делают сальто»): about one in six
-                        CGFloat hh = MIN(k.hopMax * CLDRand(2.4, 3.2), MAX(k.hopMax, G - k.side - 40));
-                        [self hop:k height:hh run:CLDRand(k.runMin, k.runMax) * 0.6];
-                        CGFloat gg = 2200 * k.speed, T = 2 * sqrt(2 * gg * hh) / gg;
-                        k.flipLeft = 2 * M_PI;
-                        k.flipRate = 2 * M_PI / MAX(0.25, T * 0.8);   // done a little before landing
-                    } else {
-                        [self hop:k height:CLDRand(k.hopMin, k.hopMax) run:CLDRand(k.runMin, k.runMax)];
-                    }
-                }
-                break;
-            case CLDKHop:
-            case CLDKFall: {
-                k.vy += g * dt;
-                k.x += k.vx * dt;
-                k.y += k.vy * dt;
-                stretch = -0.05;
-                if (k.flipLeft > 0) {   // the somersault: forwards, the way it runs
-                    CGFloat d = MIN(k.flipLeft, k.flipRate * dt);
-                    k.flipLeft -= d;
-                    k.tilt += (k.face >= 0 ? d : -d);
-                    if (k.flipLeft <= 0) k.tilt = 0;
-                    stretch = -0.1;
-                }
-                if (k.x < half + 2) { CLDKonataWallHit(k); k.x = half + 2; k.vx = fabs(k.vx) * (k.state == CLDKFall ? 0.5 : 1); k.face = 1; }
-                if (k.x > W - half - 2) { CLDKonataWallHit(k); k.x = W - half - 2; k.vx = -fabs(k.vx) * (k.state == CLDKFall ? 0.5 : 1); k.face = -1; }
-                if (k.y < k.side + 8 && k.vy < 0) { k.y = k.side + 8; k.vy = 0; }
-                if (k.y >= G && k.vy > 0) {
-                    CGFloat impact = k.vy;
-                    k.y = G;
-                    // 0.75: dust under a real landing — a throw / drop, a high hop (not every small hop).
-                    if (k.state == CLDKFall ? impact > 250 : impact > 650)
-                        [self dustAt:k.x ground:G power:(impact - 250) / 1600 side:k.side];
-                    if (k.flipLeft > 0) { k.flipLeft = 0; k.tilt = 0; }
-                    k.q = MIN(0.24, 0.06 + impact / 5000);
-                    if (impact > 500) k.wqv -= MIN(5, impact / 400);   // 2.1.48: a hard landing wobbles too
-                    if (k.state == CLDKFall && impact > 420) {
-                        k.vy = -impact * 0.32;   // a bounce after being thrown
-                        k.vx *= 0.6;
-                    } else {
-                        k.vy = 0; k.vx = 0;
-                        k.state = CLDKIdle;
-                        // Bouncy runs: often a quick next hop, sometimes a rest.
-                        // 2.1.58 (owner: «чтобы конаты почаще прыгали»): mostly straight on, a short rest now and then
-                        CGFloat wait = arc4random_uniform(10) < 8 ? CLDRand(0.05, 0.15) : CLDRand(0.4, 1.2);
-                        k.wakeAt = now + wait / k.speed;
-                    }
-                }
-                break;
-            }
-            case CLDKFloat: {
-                CGFloat drag = pow(0.55, dt);
-                k.vx = (k.vx + pull.x * dt) * drag;
-                k.vy = (k.vy + pull.y * dt) * drag;
-                k.x += k.vx * dt;
-                k.y += k.vy * dt;
-                if (k.x < half) { CLDKonataWallHit(k); k.x = half; k.vx = fabs(k.vx) * 0.7; k.spin = -k.spin * 0.8; }
-                if (k.x > W - half) { CLDKonataWallHit(k); k.x = W - half; k.vx = -fabs(k.vx) * 0.7; k.spin = -k.spin * 0.8; }
-                if (k.y < k.side) { k.y = k.side; k.vy = fabs(k.vy) * 0.7; }
-                if (k.y > H) { k.y = H; k.vy = -fabs(k.vy) * 0.7; }
-                k.spin *= pow(0.8, dt);
-                k.tilt += k.spin * dt;
-                break;
-            }
-            case CLDKDrag:
-                stretch = -0.08;
-                // Held by the head: a gentle sway from side to side, plus a lean with the finger.
-                k.lean *= 1 - MIN(1, dt * 4);
-                k.tilt = k.lean + 0.15 * sin((now - k.grabAt) * 5.5);
-                break;
-        }
-        k.q += (stretch - k.q) * MIN(1, dt * (k.q > stretch ? 9 : 14));
-        // the wall's jelly: a damped spring around 0 (wobbles two or three times, gone in about half a second)
-        if (k.wq != 0 || k.wqv != 0) {
-            k.wqv += (-520 * k.wq - 13 * k.wqv) * dt;
-            k.wq += k.wqv * dt;
-            if (fabs(k.wq) < 0.002 && fabs(k.wqv) < 0.05) { k.wq = 0; k.wqv = 0; }
-        }
-        if (k.state != CLDKDrag && k.state != CLDKFloat && k.flipLeft <= 0) k.tilt *= 1 - MIN(1, dt * 6);
-        CGAffineTransform t = CGAffineTransformMakeRotation(k.tilt);
-        t = CGAffineTransformScale(t, k.face * (1 + k.q * 0.7) * (1 - k.wq), (1 - k.q) * (1 + k.wq * 0.6));
-        k.transform = t;
-        k.layer.position = CGPointMake(k.x, k.y);
+}
+- (void)dustAtX:(CGFloat)x y:(CGFloat)y {
+    for (int i = 0; i < 9; i++) {
+        CGFloat dir = i % 2 == 0 ? 1 : -1;
+        [self partAt:x y:y vx:dir * CLDRand(20, 70) vy:-CLDRand(10, 40) life:0.6 colour:0xFFE6E0D4 heart:NO size:3];
     }
 }
 
-#pragma mark gestures
+#pragma mark the finger
 
-- (void)tap:(UITapGestureRecognizer *)g {
+- (void)press:(UILongPressGestureRecognizer *)g {
     CLDKonataView *k = (CLDKonataView *)g.view;
-    if (![k isKindOfClass:CLDKonataView.class]) return;
-    CLDKonataPlaySoundFor(k.side);
+    CLDKonataStage *st = self.stage;
+    if (![k isKindOfClass:CLDKonataView.class] || !st) return;
+    CGPoint p = [g locationInView:st];
+    CFTimeInterval now = CACurrentMediaTime();
+    switch (g.state) {
+        case UIGestureRecognizerStateBegan: [self grab:k x:p.x y:p.y now:now]; break;
+        case UIGestureRecognizerStateChanged: [self move:k x:p.x y:p.y now:now]; break;
+        case UIGestureRecognizerStateEnded: [self letGo:k now:now]; break;
+        default: [self drop:k]; break;
+    }
+}
+- (void)grab:(CLDKonataView *)k x:(CGFloat)x y:(CGFloat)y now:(CFTimeInterval)now {
+    if (self.scene && [self.scene.cats containsObject:k]) { [self releaseAll]; self.scene = nil; self.nextScene = 8; }
+    if (k.floating) return;   // zero-g: it floats on
+    k.fy = [self centreY:k];
+    k.busy = YES; k.air = -1; k.rest = 0;
+    k.pressed = YES; k.dragged = NO; k.stroked = NO;
+    k.downX = k.lastX = x; k.downY = k.lastY = y;
+    k.downAt = k.lastAt = now;
+    k.velX = k.velY = 0; k.nextHeart = 0;
+}
+- (void)move:(CLDKonataView *)k x:(CGFloat)x y:(CGFloat)y now:(CFTimeInterval)now {
+    if (!k.pressed) return;
+    BOOL canDrag = CLDKonataTouch() != 1;
+    if (canDrag && !k.dragged && hypot(x - k.downX, y - k.downY) > 10) {
+        k.dragged = YES; k.stroked = NO;
+        k.held = YES; k.flying = NO; k.angle = 0;
+        [self say:k text:@"!" seconds:0.6];
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    }
+    if (k.dragged) {
+        CGFloat dt = MAX(0.001, now - k.lastAt);
+        // the speed the finger has at the end is the throw
+        k.velX = k.velX * 0.5 + (x - k.lastX) / dt * 0.5;
+        k.velY = k.velY * 0.5 + (y - k.lastY) / dt * 0.5;
+        CGFloat W = self.stage.bounds.size.width, hw = [k w] / 2;
+        k.x = MAX(hw, MIN(W - hw, x));
+        k.fy = MAX(k.h / 2, MIN([self groundY:k.x] - k.h / 2, y));
+    }
+    k.lastX = x; k.lastY = y; k.lastAt = now;
+}
+- (void)letGo:(CLDKonataView *)k now:(CFTimeInterval)now {
+    if (!k.pressed) return;
+    k.pressed = NO;
+    if (k.dragged) {
+        // a flick: off it goes, spinning the way it was thrown
+        CGFloat most = 2600;
+        k.held = NO; k.flying = YES;
+        k.vx = MAX(-most, MIN(most, k.velX));
+        k.vy = MAX(-most, MIN(most, k.velY));
+        k.turn = k.vx * 0.35;
+        if (hypot(k.vx, k.vy) > 500) [self say:k text:CLDKWord(@"уиии!") seconds:1.1];
+        return;
+    }
+    k.busy = NO;
+    if (k.stroked) { [self say:k text:CLDKWord(@"мур") seconds:1.2]; return; }
+    if (CLDKonataTouch() == 2) return;   // drag only: a tap does nothing
+    // a tap: petted; two quick ones: fed; a lot of them: tickled
+    BOOL twice = k == self.lastTapped && now - self.lastTapAt < 0.32;
+    self.taps = k == self.lastTapped && now - self.lastTapAt < 0.6 ? self.taps + 1 : 1;
+    self.lastTapped = k;
+    self.lastTapAt = now;
+    CLDKonataPlaySoundFor(k.h);
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft] impactOccurred];
-    if ((NSInteger)arc4random_uniform(100) < CLDKonataPhraseChance()) [self bubbleOver:k];
-    [self heartsOver:k];
-    [self blush:k];
     UIImage *alt = CLDKonataTapImage();
     if (alt) {
         k.image = alt;
-        k.wqv -= 3;   // a little pop with the swap
         __weak CLDKonataView *wk = k;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.38 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ wk.image = CLDKonataImage(); });
     }
-    if (k.state == CLDKIdle) [self hop:k height:20 run:0];
+    // 20.12 (owner, Saved 332849: «при нажатии сделай конате старые эффекты, но рыбку оставь, она должна как раньше реагировать
+    // на нажатие»): two quick taps still feed it the fish; any other tap is the old pat of 2.1.167 — a phrase by its chance,
+    // three hearts (or the user's picture), the pink cheeks for 1.5 s and a little hop.
+    if (twice) {
+        [self feed:k];
+    } else {
+        if ((NSInteger)arc4random_uniform(100) < CLDKonataPhraseChance()) [self bubbleOver:k];
+        [self heartsOver:k];
+        [self oldBlush:k];
+        if (k.air < 0) { k.air = 0; k.airDur = 0.42; k.airH = 20; k.spin = NO; }
+    }
 }
 
+// The pat of 2.1.167, on the runway's konata (its middle is centreY:, its height h).
+- (void)bubbleOver:(CLDKonataView *)k {
+    NSArray *words = CLDKonataPhrases();
+    if (!words.count) return;
+    UILabel *b = [UILabel new];
+    b.text = words[arc4random_uniform((uint32_t)words.count)];
+    b.font = [CLDTheme.shared displayFontOfSize:13 weight:UIFontWeightBold];
+    b.textColor = [UIColor colorWithWhite:0.12 alpha:1];
+    b.backgroundColor = UIColor.whiteColor;
+    b.textAlignment = NSTextAlignmentCenter;
+    b.layer.cornerRadius = 11;
+    b.layer.cornerCurve = kCACornerCurveContinuous;
+    b.clipsToBounds = YES;
+    CGSize sz = [b sizeThatFits:CGSizeMake(200, 40)];
+    b.bounds = CGRectMake(0, 0, sz.width + 18, 22);
+    b.center = CGPointMake(k.x, [self centreY:k] - k.h / 2 - 16);
+    b.transform = CGAffineTransformMakeScale(0.3, 0.3);
+    b.alpha = 0;
+    [self.stage addSubview:b];
+    [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0.8 options:0
+                     animations:^{ b.transform = CGAffineTransformIdentity; b.alpha = 1; } completion:nil];
+    [UIView animateWithDuration:0.35 delay:1.1 options:UIViewAnimationOptionCurveEaseIn
+                     animations:^{ b.alpha = 0; b.transform = CGAffineTransformMakeTranslation(0, -10); }
+                     completion:^(__unused BOOL f) { [b removeFromSuperview]; }];
+}
+- (void)heartsOver:(CLDKonataView *)k {
+    UIImage *own = CLDKonataEffect();
+    CGFloat top = [self centreY:k] - k.h * 0.3;
+    for (int i = 0; i < 3; i++) {
+        UIView *h;
+        if (own) {
+            UIImageView *iv = [[UIImageView alloc] initWithImage:own];
+            iv.contentMode = UIViewContentModeScaleAspectFit;
+            CGFloat side = CLDRand(16, 26);
+            iv.bounds = CGRectMake(0, 0, side, side);
+            h = iv;
+        } else {
+            UILabel *l = [UILabel new];
+            l.text = @"♥";
+            l.font = [UIFont systemFontOfSize:CLDRand(12, 19) weight:UIFontWeightBold];
+            l.textColor = [UIColor colorWithRed:1.0 green:0.42 blue:0.62 alpha:1];
+            [l sizeToFit];
+            h = l;
+        }
+        h.center = CGPointMake(k.x + CLDRand(-k.h * 0.3, k.h * 0.3), top);
+        h.alpha = 0;
+        [self.stage addSubview:h];
+        CGFloat dx = CLDRand(-22, 22), dy = CLDRand(40, 72);
+        [UIView animateWithDuration:0.2 delay:0.08 * i options:0 animations:^{ h.alpha = 1; } completion:nil];
+        [UIView animateWithDuration:1.2 delay:0.08 * i options:UIViewAnimationOptionCurveEaseOut animations:^{
+            h.center = CGPointMake(h.center.x + dx, h.center.y - dy);
+            h.transform = CGAffineTransformMakeScale(1.2, 1.2);
+        } completion:nil];
+        [UIView animateWithDuration:0.45 delay:0.85 + 0.08 * i options:0 animations:^{ h.alpha = 0; }
+                         completion:^(__unused BOOL f) { [h removeFromSuperview]; }];
+    }
+}
 // 2.1.58 (owner: «при нажатии у них на время румянец чуть появляется»): two soft pink ovals on the cheeks, for 1.5 s
-- (void)blush:(CLDKonataView *)k {
+- (void)oldBlush:(CLDKonataView *)k {
     static const void *kBlushKey = &kBlushKey;
     CALayer *b = objc_getAssociatedObject(k, kBlushKey);
-    CGFloat s = k.bounds.size.width;
     if (!b) {
         b = [CALayer layer];
         b.name = @"cld.blush";
@@ -838,11 +1076,12 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
         [k.layer addSublayer:b];
         objc_setAssociatedObject(k, kBlushKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    CGSize s = k.bounds.size;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     b.frame = k.bounds;
-    CGFloat w = s * 0.24, h = s * 0.14;
-    CGPoint cs[2] = { CGPointMake(s * 0.28, s * 0.62), CGPointMake(s * 0.72, s * 0.62) };
+    CGFloat w = s.width * 0.24, h = s.height * 0.14;
+    CGPoint cs[2] = { CGPointMake(s.width * 0.28, s.height * 0.62), CGPointMake(s.width * 0.72, s.height * 0.62) };
     for (int i = 0; i < 2 && i < (int)b.sublayers.count; i++) {
         CALayer *c = b.sublayers[(NSUInteger)i];
         c.bounds = CGRectMake(0, 0, w, h);
@@ -855,49 +1094,454 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     a.duration = 1.5;
     [b addAnimation:a forKey:@"cld.blush"];
 }
-
-- (void)pan:(UIPanGestureRecognizer *)g {
-    CLDKonataView *k = (CLDKonataView *)g.view;
+- (void)drop:(CLDKonataView *)k {
+    if (!k.pressed) return;
+    k.pressed = NO;
+    k.busy = NO;
+    if (k.held) { k.held = NO; k.flying = YES; k.vx = 0; k.vy = 0; k.turn = 0; }
+}
+// A fish falls from above; the konata looks up, hops and catches it.
+- (void)feed:(CLDKonataView *)k {
     CLDKonataStage *st = self.stage;
-    if (![k isKindOfClass:CLDKonataView.class] || !st) return;
-    CGPoint p = [g locationInView:st];
-    switch (g.state) {
-        case UIGestureRecognizerStateBegan:
-            k.state = CLDKDrag;
-            k.grabAt = CACurrentMediaTime();
-            k.lean = 0;
-            k.grab = CGPointMake(k.x - p.x, k.y - p.y);
-            [st bringSubviewToFront:k];
-            [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-            break;
-        case UIGestureRecognizerStateChanged: {
-            CGFloat half = k.side / 2;
-            k.x = MIN(st.bounds.size.width - half, MAX(half, p.x + k.grab.x));
-            k.y = MIN(self.floating ? st.bounds.size.height : st.ground, MAX(k.side + 8, p.y + k.grab.y));
-            CGPoint v = [g velocityInView:st];
-            k.lean = MIN(0.35, MAX(-0.35, v.x / 2500));
-            if (fabs(v.x) > 60) k.face = v.x < 0 ? -1 : 1;
-            break;
+    CLDKTreat *t = [CLDKTreat new];
+    t.x = k.x + k.dir * [k w] * 0.3;
+    t.y = MAX(10, [self groundY:k.x] - k.h - 170);
+    t.to = k;
+    CAShapeLayer *fish = [CAShapeLayer layer];
+    fish.name = @"cld.konataFish";
+    fish.zPosition = 50;
+    fish.path = CLDKFishPath();
+    fish.fillColor = CLDKColor(0xFF7EB8E8);
+    CAShapeLayer *eye = [CAShapeLayer layer];
+    CGPathRef ep = CGPathCreateWithEllipseInRect(CGRectMake(0.28 - 0.045, -0.04 - 0.045, 0.09, 0.09), NULL);
+    eye.path = ep;
+    CGPathRelease(ep);
+    eye.fillColor = CLDKColor(0xFF2B2B2B);
+    [fish addSublayer:eye];
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    fish.position = CGPointMake(t.x, t.y);
+    [st.layer addSublayer:fish];
+    [CATransaction commit];
+    t.layer = fish;
+    [self.treats addObject:t];
+    k.rest = 2.5;
+}
+- (void)stroke:(CLDKonataView *)k dt:(CGFloat)dt {
+    if (!k.pressed || k.dragged || CLDKonataTouch() == 2) return;
+    if (!k.stroked && CACurrentMediaTime() - k.downAt > 0.42) {
+        k.stroked = YES;
+        [self say:k text:CLDKWord(@"мур") seconds:30];
+    }
+    if (!k.stroked) return;
+    k.blush = MIN(1, k.blush + dt * 0.8);
+    k.phase += dt * 0.5;
+    k.nextHeart -= dt;
+    if (k.nextHeart <= 0) {
+        k.nextHeart = 0.35;
+        [self heartAtX:k.x + CLDRand(-0.5, 0.5) * k.h * 0.6 y:[self centreY:k] - k.h * 0.6 big:CLDRand(0, 1) < 0.3];
+    }
+}
+
+#pragma mark the air
+
+- (void)fly:(CLDKonataView *)k dt:(CGFloat)dt {
+    CGFloat g = 1500, w = [k w] / 2, W = self.stage.bounds.size.width;
+    k.vy += g * dt;
+    k.x += k.vx * dt;
+    k.fy += k.vy * dt;
+    k.angle += k.turn * dt;
+    k.turn *= 0.995;
+    if (k.x < w) { k.x = w; k.vx = -k.vx * 0.55; k.turn = -k.turn * 0.6; }
+    if (k.x > W - w) { k.x = W - w; k.vx = -k.vx * 0.55; k.turn = -k.turn * 0.6; }
+    if (k.fy < k.h / 2) { k.fy = k.h / 2; k.vy = fabs(k.vy) * 0.4; }
+    CGFloat floor = [self groundY:k.x] - k.h / 2;
+    if (k.fy >= floor && k.vy > 0) {
+        k.fy = floor;
+        if (k.vy > 380) {   // a bounce, and a little dust each time
+            k.vy = -k.vy * 0.38;
+            k.vx *= 0.7;
+            [self dustAtX:k.x y:[self groundY:k.x]];
+        } else {
+            k.flying = NO; k.busy = k.pressed;   // still under a finger: it waits there
+            k.vx = k.vy = 0; k.angle = 0; k.air = -1; k.rest = 0.6;
+            [self dustAtX:k.x y:[self groundY:k.x]];
+            k.laugh = 1.6;
+            k.blush = MIN(1, k.blush + 0.3);
+            [self say:k text:CLDKWord(@"хи-хи") seconds:1.4];
         }
-        case UIGestureRecognizerStateEnded:
-        case UIGestureRecognizerStateCancelled:
-        case UIGestureRecognizerStateFailed: {
-            CGPoint v = [g velocityInView:st];
-            // 0.73 (owner: «верни старую гравитацию конатам, как они раньше подкидывались»): the
-            // pre-0.69 throw again.
-            k.vx = MIN(1400, MAX(-1400, v.x)) * 0.6;
-            k.vy = MIN(1600, MAX(-1600, v.y)) * 0.6;
-            k.state = self.floating ? CLDKFloat : CLDKFall;
-            break;
+    }
+}
+// zero-g (Развлечения → Невесомость): it floats with the rest of the screen and falls back when it lands
+- (void)floatK:(CLDKonataView *)k dt:(CGFloat)dt pull:(CGPoint)pull {
+    CGFloat W = self.stage.bounds.size.width, H = self.stage.bounds.size.height, w = [k w] / 2, drag = pow(0.55, dt);
+    k.vx = (k.vx + pull.x * dt) * drag;
+    k.vy = (k.vy + pull.y * dt) * drag;
+    k.x += k.vx * dt;
+    k.fy += k.vy * dt;
+    k.angle += k.turn * dt;
+    if (k.x < w) { k.x = w; k.vx = fabs(k.vx) * 0.7; k.turn = -k.turn * 0.8; }
+    if (k.x > W - w) { k.x = W - w; k.vx = -fabs(k.vx) * 0.7; k.turn = -k.turn * 0.8; }
+    if (k.fy < k.h / 2) { k.fy = k.h / 2; k.vy = fabs(k.vy) * 0.7; }
+    if (k.fy > H - k.h / 2) { k.fy = H - k.h / 2; k.vy = -fabs(k.vy) * 0.7; }
+}
+- (void)treatsStep:(CGFloat)dt {
+    for (CLDKTreat *t in [self.treats copy]) {
+        CLDKonataView *k = t.to;
+        t.vy += 900 * dt;
+        t.y += t.vy * dt;
+        t.turn += dt * 6;
+        BOOL gone = !k;
+        if (k) {
+            CGFloat mouth = [self centreY:k] - k.h * 0.05;
+            BOOL near = ![k loose] && fabs(t.x - k.x) < [k w] * 0.6;
+            if (near && k.air < 0 && t.y > mouth - k.h * 1.1) { k.air = 0; k.airDur = 0.45; k.airH = 22; k.spin = NO; }   // it hops up to meet it
+            if (near && t.y >= mouth - k.h * 0.25) {   // caught
+                for (int i = 0; i < 7; i++) [self partAt:t.x y:t.y vx:CLDRand(-0.5, 0.5) * 120 vy:-CLDRand(20, 80) life:0.5 colour:0xFFF2A65A heart:NO size:2.4];
+                k.full = 8;
+                k.blush = MIN(1, k.blush + 0.7);
+                k.rest = 0.8;
+                [self heartAtX:k.x y:[self centreY:k] - k.h * 0.8 big:YES];
+                [self say:k text:CLDKWord(@"ням!") seconds:1.3];
+                gone = YES;
+            } else if (t.y > [self groundY:t.x]) {   // missed: it lies there a moment and is gone
+                [self say:k text:@"?" seconds:0.9];
+                k.rest = 0;
+                gone = YES;
+            }
         }
-        default: break;
+        if (gone) { [t.layer removeFromSuperlayer]; [self.treats removeObject:t]; continue; }
+        CGFloat size = k.h * 0.42;
+        t.layer.position = CGPointMake(t.x, t.y);
+        t.layer.transform = CATransform3DScale(CATransform3DMakeRotation(sin(t.turn) * 25 * M_PI / 180, 0, 0, 1), size, size, 1);
+    }
+}
+
+#pragma mark ordinary life: mostly jumping
+
+- (void)jump:(CLDKonataView *)k big:(BOOL)big {
+    k.air = 0;
+    k.airDur = 0.6 + CLDRand(0, 0.3);
+    k.airH = big ? 85 + CLDRand(0, 35) : 30 + CLDRand(0, 42);
+    if (big) k.airDur += 0.25;
+    k.spin = CLDRand(0, 1) < 0.25;
+}
+- (void)live:(CLDKonataView *)k dt:(CGFloat)dt {
+    CGFloat margin = k.h, W = self.stage.bounds.size.width;
+    if (k.rest > 0) {
+        k.rest -= dt;
+        k.phase += dt * 0.6;
+        if (k.air >= 0) { k.air += dt; if (k.air >= k.airDur) k.air = -1; }
+        return;
+    }
+    if (k.air >= 0) {
+        k.air += dt;
+        k.x += k.dir * k.speed * 0.9 * dt;
+        if (k.air >= k.airDur) k.air = -1;
+    } else {
+        k.x += k.dir * k.speed * dt;
+        k.phase += dt * k.speed / (k.h * 1.1);
+        CGFloat roll = CLDRand(0, 1);
+        if (roll < dt * 0.65) [self jump:k big:CLDRand(0, 1) < 0.15];
+        else if (roll < dt * 0.69) k.rest = 1 + CLDRand(0, 1.5);
+        else if (roll < dt * 0.75) k.dir = -k.dir;
+    }
+    if (k.x < margin) { k.x = margin; k.dir = 1; }
+    else if (k.x > W - margin) { k.x = W - margin; k.dir = -1; }
+}
+
+#pragma mark scenes
+
+- (BOOL)walk:(CLDKonataView *)k dt:(CGFloat)dt {
+    CGFloat d = k.tx - k.x;
+    if (fabs(d) < 3) { k.x = k.tx; k.still = YES; return YES; }
+    k.still = NO;
+    k.dir = d > 0 ? 1 : -1;
+    k.x += k.dir * MIN(k.speed * 1.5 * dt, fabs(d));
+    k.phase += dt * k.speed / (k.h * 1.1);
+    return NO;
+}
+- (void)releaseCats:(NSArray<CLDKonataView *> *)group {
+    for (CLDKonataView *k in group) { k.busy = NO; k.still = NO; k.lean = 0; k.sx = 1; k.sy = 1; k.lifted = 0; k.sceneRot = 0; }
+}
+- (void)releaseAll {
+    for (CLDKonataView *k in self.stage.konatas) if (![k loose] && !k.pressed) [self releaseCats:@[k]];
+}
+- (void)startScene {
+    CGFloat W = self.stage.bounds.size.width;
+    NSMutableArray<CLDKonataView *> *free = [NSMutableArray array];
+    for (CLDKonataView *k in self.stage.konatas) if (!k.busy && ![k loose] && k.air < 0 && k.rest <= 0) [free addObject:k];
+    for (NSUInteger i = free.count; i > 1; i--) [free exchangeObjectAtIndex:i - 1 withObjectAtIndex:arc4random_uniform((uint32_t)i)];
+    CLDKScene *s = nil;
+    uint32_t pick = arc4random_uniform(4);
+    if (pick <= 1 && free.count >= 2) {   // two meet in the middle: a hug, or a kiss with hearts
+        s = [CLDKScene new];
+        s.kind = 0;
+        s.kiss = arc4random_uniform(2) == 1;
+        CLDKonataView *a = free[0], *b = free[1];
+        CLDKonataView *left = a.x <= b.x ? a : b, *right = left == a ? b : a;
+        s.cats = @[left, right];
+        s.total = s.kiss ? 2.1 : 2.9;
+        s.nextHeart = 0.5;
+        CGFloat gap = ([left w] + [right w]) * 0.5 * (s.kiss ? 0.80 : 0.70);
+        CGFloat mx = W * (0.25 + CLDRand(0, 0.5));
+        left.tx = mx - gap / 2; right.tx = mx + gap / 2;
+        left.busy = right.busy = YES;
+    } else if (pick == 2 && free.count >= 3) {   // three in a row: two rolling waves of jumps, one together, and fireworks
+        s = [CLDKScene new];
+        s.kind = 1;
+        NSArray<CLDKonataView *> *trio = [[free subarrayWithRange:NSMakeRange(0, 3)] sortedArrayUsingComparator:^NSComparisonResult(CLDKonataView *a, CLDKonataView *b) {
+            return a.x < b.x ? NSOrderedAscending : a.x > b.x ? NSOrderedDescending : NSOrderedSame;
+        }];
+        s.cats = trio;
+        CGFloat spacing = 0;
+        for (CLDKonataView *k in trio) spacing += [k w];
+        spacing = spacing / trio.count * 0.95;
+        CGFloat mx = W * (0.3 + CLDRand(0, 0.4));
+        for (NSUInteger i = 0; i < trio.count; i++) { trio[i].tx = mx + ((CGFloat)i - 1) * spacing; trio[i].busy = YES; }
+    } else if (pick == 3 && free.count >= 1) {   // one crouches, flies up spinning twice and lands in a puff of dust
+        s = [CLDKScene new];
+        s.kind = 2;
+        CLDKonataView *k = free[0];
+        s.cats = @[k];
+        s.peak = MAX(k.h, MIN(250, self.stage.ground - k.h * 1.7 - 30));
+        k.busy = YES; k.still = YES;
+    }
+    self.scene = s;
+    self.nextScene = s ? 10 + CLDRand(0, 15) : 1.5;
+}
+// YES when the scene is over
+- (BOOL)sceneStep:(CLDKScene *)s dt:(CGFloat)dt {
+    if (s.kind == 0) {
+        CLDKonataView *left = s.cats[0], *right = s.cats[1];
+        if (s.phase == 0) {
+            s.t += dt;
+            BOOL l = [self walk:left dt:dt], r = [self walk:right dt:dt];
+            if (l && r) { s.phase = 1; left.dir = 1; right.dir = -1; }
+            else if (s.t > 10) { [self releaseCats:s.cats]; return YES; }
+            return NO;
+        }
+        s.hold += dt;
+        CGFloat ease = CLDKSmooth(s.hold / 0.45) * CLDKSmooth((s.total - s.hold) / 0.35);
+        CGFloat lean = (s.kiss ? 11 : 7) * ease;
+        left.lean = lean; right.lean = -lean;
+        CGFloat top = MAX(left.h, right.h);
+        if (s.kiss) {
+            CGFloat off = left.h * 0.12 * ease;
+            left.x = left.tx + off; right.x = right.tx - off;
+            left.lifted = left.h * 0.05 * ease; right.lifted = right.h * 0.05 * ease;
+            left.blush = MAX(left.blush, ease); right.blush = MAX(right.blush, ease);
+            if (s.hold > 0.75 && s.nextHeart > 0) {
+                s.nextHeart = -1;
+                CGFloat mid = (left.x + right.x) / 2;
+                [self heartAtX:mid y:[self groundY:mid] - top * 1.25 big:YES];
+                [self heartAtX:mid - 22 y:[self groundY:mid] - top * 1.0 big:NO];
+                [self heartAtX:mid + 22 y:[self groundY:mid] - top * 1.05 big:NO];
+            }
+        } else {
+            CGFloat sq = 1 + 0.045 * ease * sin(s.hold * 8);
+            left.sx = sq; left.sy = 1 / sq;
+            right.sx = 1 + 0.045 * ease * sin(s.hold * 8 + 1.5); right.sy = 1 / right.sx;
+            if (s.hold > s.nextHeart) {
+                s.nextHeart += 0.5;
+                CGFloat mid = (left.x + right.x) / 2 + CLDRand(-0.5, 0.5) * 30;
+                [self heartAtX:mid y:[self groundY:mid] - top * 1.2 big:NO];
+            }
+        }
+        if (s.hold >= s.total) {
+            [self releaseCats:s.cats];
+            left.dir = -1; right.dir = 1;
+            return YES;
+        }
+        return NO;
+    }
+    if (s.kind == 1) {
+        NSArray<CLDKonataView *> *trio = s.cats;
+        if (s.phase == 0) {
+            s.t += dt;
+            BOOL done = YES;
+            for (CLDKonataView *k in trio) done &= [self walk:k dt:dt];
+            if (done) { s.phase = 1; s.t = 0; trio[0].dir = 1; trio[1].dir = 1; trio[2].dir = -1; }
+            else if (s.t > 10) { [self releaseCats:trio]; return YES; }
+            return NO;
+        }
+        s.t += dt;
+        for (NSUInteger i = 0; i < trio.count; i++) {
+            CGFloat lift = 0;
+            for (int r = 0; r <= 1 && !lift; r++) {
+                CGFloat start = r * 0.8 + i * 0.12, u = (s.t - start) / 0.62;
+                if (u >= 0 && u <= 1) lift = 4 * 52 * u * (1 - u);
+            }
+            if (!lift) { CGFloat u = (s.t - 1.75) / 0.85; if (u >= 0 && u <= 1) lift = 4 * 100 * u * (1 - u); }
+            trio[i].lifted = lift;
+        }
+        if (!s.fired && s.t > 1.75 + 0.425) {
+            s.fired = YES;
+            uint32_t acc = 0xFF000000;
+            CGFloat r = 0, g = 0, b = 0, a = 1;
+            if ([CLDTheme.shared.accentBright getRed:&r green:&g blue:&b alpha:&a]) acc |= ((uint32_t)lround(r * 255) << 16) | ((uint32_t)lround(g * 255) << 8) | (uint32_t)lround(b * 255);
+            const uint32_t sparks[5] = {acc, 0xFFFF7EB6, 0xFFFFC857, 0xFF8B7CFF, 0xFFFFFFFF};
+            for (NSUInteger i = 0; i < trio.count; i++) {
+                CLDKonataView *k = trio[i];
+                [self burstAtX:k.x y:[self groundY:k.x] - k.lifted - k.h * 1.6 - 18 colour:sparks[(i * 2) % 5]];
+            }
+        }
+        if (s.t > 3.1) { [self releaseCats:trio]; return YES; }
+        return NO;
+    }
+    CLDKonataView *k = s.cats.firstObject;
+    s.t += dt;
+    if (s.phase == 0) {
+        CGFloat q = CLDKSmooth(s.t / 0.5);
+        k.sy = 1 - 0.3 * q; k.sx = 1 / k.sy;
+        if (s.t >= 0.5) { s.phase = 1; s.t = 0; }
+    } else if (s.phase == 1) {
+        CGFloat u = MAX(0, MIN(1, s.t / 1.8));
+        k.lifted = 4 * s.peak * u * (1 - u);
+        k.sceneRot = -k.dir * 720 * u;
+        k.sy = 1 + 0.12 * sin(u * M_PI); k.sx = 1 / k.sy;
+        if (s.t >= 1.8) { s.phase = 2; s.t = 0; k.lifted = 0; k.sceneRot = 0; [self dustAtX:k.x y:[self groundY:k.x]]; }
+    } else {
+        CGFloat q = CLDKSmooth(s.t / 0.4);
+        k.sy = 0.7 + 0.3 * q; k.sx = 1 / k.sy;
+        if (s.t >= 0.4) { [self releaseCats:@[k]]; return YES; }
+    }
+    return NO;
+}
+
+#pragma mark the frame
+
+- (void)step:(CADisplayLink *)link {
+    CFTimeInterval now = CACurrentMediaTime();
+    CGFloat dt = self.last > 0 ? MIN(now - self.last, 0.1) : 0;
+    self.last = now;
+    CLDKonataStage *st = self.stage;
+    if (!st) return;
+    // their screen has begun to leave: they stand on the one under it before it is seen
+    UIViewController *mine = self.hostVC;
+    if (mine.isBeingDismissed && [st isDescendantOfView:mine.viewIfLoaded ?: st]) [self look];
+    // Zero-g (Развлечения → Невесомость): the konatas float with the rest of the screen and fall back when it lands.
+    BOOL zeroG = CLDZeroGFloating();
+    if (zeroG != self.floating) {
+        self.floating = zeroG;
+        if (zeroG) { [self releaseAll]; self.scene = nil; }
+        for (CLDKonataView *k in st.konatas) {
+            if (k.held) continue;
+            if (zeroG) {
+                k.fy = [self centreY:k];
+                double dir = CLDRand(0, 2 * M_PI), speed = CLDRand(250, 600);
+                k.vx = cos(dir) * speed; k.vy = sin(dir) * speed; k.turn = CLDRand(-170, 170);
+                k.floating = YES; k.flying = NO; k.busy = YES;
+            } else if (k.floating) {
+                k.floating = NO; k.flying = YES;
+            }
+        }
+    }
+    CGPoint pull = zeroG ? CLDZeroGPull() : CGPointZero;
+    if (!zeroG) {
+        if (self.scene) { if ([self sceneStep:self.scene dt:dt]) self.scene = nil; }
+        else { self.nextScene -= dt; if (self.nextScene <= 0) [self startScene]; }
+    }
+    for (CLDKonataView *k in st.konatas) {
+        if (k.floating) [self floatK:k dt:dt pull:pull];
+        else if (k.flying) [self fly:k dt:dt];
+        else if (!k.busy) [self live:k dt:dt];
+        k.blush = MAX(0, k.blush - dt * 0.25);
+        k.laugh = MAX(0, k.laugh - dt);
+        k.full = MAX(0, k.full - dt);
+        if (k.sayLeft > 0) k.sayLeft -= dt;
+    }
+    for (CLDKonataView *k in st.konatas) [self stroke:k dt:dt];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [self treatsStep:dt];
+    // the konatas, smallest first (the biggest on top)
+    NSArray *order = [st.konatas sortedArrayUsingComparator:^NSComparisonResult(CLDKonataView *a, CLDKonataView *b) {
+        return a.h < b.h ? NSOrderedAscending : a.h > b.h ? NSOrderedDescending : NSOrderedSame;
+    }];
+    for (CLDKonataView *k in order) {
+        CGFloat w = [k w];
+        CGFloat breathe = sin(k.phase * 2 * M_PI * (k.rest > 0 || k.still ? 0.5 : 1));
+        CGFloat plump = 1 + 0.12 * CLDKSmooth(k.full / 1.5);
+        CGFloat sy = (1 + 0.05 * breathe) * k.sy, sx = k.sx / (1 + 0.05 * breathe) * plump;
+        CGFloat cy, rot;
+        if ([k loose]) {
+            cy = k.fy;
+            rot = k.held ? sin(now * 14) * 9 : k.angle;   // held, it dangles and wriggles
+        } else {
+            cy = [self groundY:k.x] - [self lift:k] - k.h / 2;
+            rot = k.lean + k.sceneRot;
+            if (!k.still) rot += atan([self slope:k.x]) * 180 / M_PI + sin(k.phase * 2 * M_PI) * 3;
+            if (k.air >= 0 && k.spin) rot += -k.dir * 360 * (k.air / k.airDur);
+        }
+        if (k.laugh > 0) rot += sin(k.laugh * 36) * 7 * MIN(1, k.laugh);
+        if (!CGSizeEqualToSize(k.bounds.size, CGSizeMake(w, k.h))) k.bounds = CGRectMake(0, 0, w, k.h);
+        k.layer.position = CGPointMake(k.x, cy);
+        CGAffineTransform t = CGAffineTransformMakeRotation(rot * M_PI / 180);
+        k.transform = CGAffineTransformScale(t, k.dir * sx, sy);
+        objc_setAssociatedObject(k, kKCentreKey, [NSValue valueWithCGPoint:CGPointMake(k.x, cy)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // the cheeks either side of the nose
+        if (k.blush > 0.02) {
+            CGFloat r = k.h * 0.055;
+            k.cheeks.frame = CGRectMake(0, 0, w, k.h);
+            CGPoint at[2] = { CGPointMake(w * 0.28, k.h * 0.62), CGPointMake(w * 0.72, k.h * 0.62) };
+            for (int i = 0; i < 2 && i < (int)k.cheeks.sublayers.count; i++) {
+                CALayer *o = k.cheeks.sublayers[(NSUInteger)i];
+                o.bounds = CGRectMake(0, 0, r * 2.8, r * 2);
+                o.cornerRadius = r;
+                o.position = at[i];
+            }
+            k.cheeks.opacity = 150.0 / 255 * MIN(1, k.blush);
+        } else if (k.cheeks.opacity != 0) k.cheeks.opacity = 0;
+    }
+    // hearts, sparks, crumbs and dust
+    for (CLDKPart *p in [self.parts copy]) {
+        p.life -= dt;
+        if (p.life <= 0) { [p.layer removeFromSuperlayer]; [self.parts removeObject:p]; continue; }
+        if (p.heart) {
+            p.y -= 38 * dt;
+            p.x += sin(p.life * 5) * 12 * dt;
+        } else {
+            p.vy += 130 * dt;
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+        }
+        CGFloat a = MAX(0, MIN(1, p.life / (p.max * 0.45)));
+        p.layer.opacity = a;
+        p.layer.position = CGPointMake(p.x, p.y);
+        CGFloat s = p.heart ? p.size : p.size * (0.5 + 0.5 * a);
+        p.layer.transform = CATransform3DMakeScale(s, s, 1);
+    }
+    [CATransaction commit];
+    // the words over their heads
+    for (CLDKonataView *k in order) {
+        if (k.sayLeft <= 0 || !k.say.length) { if (k.bubble.superview) [k.bubble removeFromSuperview]; continue; }
+        UILabel *b = k.bubble;
+        if (!b) {
+            b = [UILabel new];
+            b.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
+            b.textColor = [UIColor colorWithRed:0x2B / 255.0 green:0x2B / 255.0 blue:0x2B / 255.0 alpha:1];
+            b.backgroundColor = [UIColor colorWithWhite:1 alpha:0xF2 / 255.0];
+            b.textAlignment = NSTextAlignmentCenter;
+            b.clipsToBounds = YES;
+            b.userInteractionEnabled = NO;
+            b.layer.zPosition = 70;   // the words over everything
+            k.bubble = b;
+        }
+        if (![b.text isEqualToString:k.say]) b.text = k.say;
+        CGFloat tw = [b.text sizeWithAttributes:@{ NSFontAttributeName: b.font }].width;
+        CGFloat bw = ceil(tw) + 16, bh = 22, cy = [self centreY:k] - k.h * 0.75 - 12;
+        b.bounds = CGRectMake(0, 0, bw, bh);
+        b.layer.cornerRadius = bh / 2;
+        b.center = CGPointMake(k.x, cy);
+        b.alpha = MIN(1, k.sayLeft / 0.3);
+        if (b.superview != st) [st addSubview:b];
     }
 }
 
 #pragma mark reactions
 
 // 0.84 (owner: «конатам можно менять список фраз при нажатии, но с лимитом по символам»): the
-// phrases live in konata.phrases (up to 12, each up to 16 characters); empty → the standard ones.
+// phrases live in konata.phrases (up to 12, each up to 16 characters); empty → the reference's «мур».
 static const NSUInteger kPhraseMax = 16, kPhraseCount = 12;
 static NSArray<NSString *> *CLDKonataDefaultPhrases(void) { return @[CLDL(@"мур"), CLDL(@"ням!"), CLDL(@"ня~"), CLDL(@"мур-мур")]; }
 static NSArray<NSString *> *CLDKonataPhrases(void) {
@@ -920,61 +1564,7 @@ static NSArray<NSString *> *CLDKonataParsePhrases(NSString *text) {
     return out;
 }
 
-- (void)bubbleOver:(CLDKonataView *)k {
-    NSArray *words = CLDKonataPhrases();
-    UILabel *b = [UILabel new];
-    b.text = words[arc4random_uniform((uint32_t)words.count)];
-    b.font = [CLDTheme.shared displayFontOfSize:13 weight:UIFontWeightBold];
-    b.textColor = [UIColor colorWithWhite:0.12 alpha:1];
-    b.backgroundColor = UIColor.whiteColor;
-    b.textAlignment = NSTextAlignmentCenter;
-    b.layer.cornerRadius = 11;
-    b.layer.cornerCurve = kCACornerCurveContinuous;
-    b.clipsToBounds = YES;
-    CGSize s = [b sizeThatFits:CGSizeMake(200, 40)];
-    b.bounds = CGRectMake(0, 0, s.width + 18, 22);
-    b.center = CGPointMake(k.x, k.y - k.side - 16);
-    b.transform = CGAffineTransformMakeScale(0.3, 0.3);
-    b.alpha = 0;
-    [self.stage addSubview:b];
-    [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0.8 options:0
-                     animations:^{ b.transform = CGAffineTransformIdentity; b.alpha = 1; } completion:nil];
-    [UIView animateWithDuration:0.35 delay:1.1 options:UIViewAnimationOptionCurveEaseIn
-                     animations:^{ b.alpha = 0; b.transform = CGAffineTransformMakeTranslation(0, -10); }
-                     completion:^(__unused BOOL f) { [b removeFromSuperview]; }];
-}
 
-- (void)heartsOver:(CLDKonataView *)k {
-    UIImage *own = CLDKonataEffect();
-    for (int i = 0; i < 3; i++) {
-        UIView *h;
-        if (own) {
-            UIImageView *iv = [[UIImageView alloc] initWithImage:own];
-            iv.contentMode = UIViewContentModeScaleAspectFit;
-            CGFloat side = CLDRand(16, 26);
-            iv.bounds = CGRectMake(0, 0, side, side);
-            h = iv;
-        } else {
-            UILabel *l = [UILabel new];
-            l.text = @"♥";
-            l.font = [UIFont systemFontOfSize:CLDRand(12, 19) weight:UIFontWeightBold];
-            l.textColor = [UIColor colorWithRed:1.0 green:0.42 blue:0.62 alpha:1];
-            [l sizeToFit];
-            h = l;
-        }
-        h.center = CGPointMake(k.x + CLDRand(-k.side * 0.3, k.side * 0.3), k.y - k.side * 0.8);
-        h.alpha = 0;
-        [self.stage addSubview:h];
-        CGFloat dx = CLDRand(-22, 22), dy = CLDRand(40, 72);
-        [UIView animateWithDuration:0.2 delay:0.08 * i options:0 animations:^{ h.alpha = 1; } completion:nil];
-        [UIView animateWithDuration:1.2 delay:0.08 * i options:UIViewAnimationOptionCurveEaseOut animations:^{
-            h.center = CGPointMake(h.center.x + dx, h.center.y - dy);
-            h.transform = CGAffineTransformMakeScale(1.2, 1.2);
-        } completion:nil];
-        [UIView animateWithDuration:0.45 delay:0.85 + 0.08 * i options:0 animations:^{ h.alpha = 0; }
-                         completion:^(__unused BOOL f) { [h removeFromSuperview]; }];
-    }
-}
 
 - (void)reloadImages {
     gImage = nil;
@@ -1088,6 +1678,10 @@ static void CLDKonataExportSound(AVAsset *asset, CMTimeRange range, void (^done)
     _length.value = _length.maximumValue;
     for (UISlider *s in @[_start, _length]) {
         s.minimumTrackTintColor = t.accentBright;
+        if (t.design == CLDDesignMaterial) {   // 23.12: the Material slider, a gap at the handle
+            CLDStyleSlider(s, t.bg);
+            [s.heightAnchor constraintEqualToConstant:44].active = YES;
+        }
         [s addTarget:self action:@selector(changed) forControlEvents:UIControlEventValueChanged];
     }
     _info = [UILabel new];
@@ -1442,16 +2036,28 @@ void CLDKonataResetImage(void) {
     [CLDKonataDirector.shared reloadImages];
 }
 
+static void CLDKonataLookNow(void) { [CLDKonataDirector.shared look]; }
+
 void CLDKonataInit(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [CLDKonataDirector.shared refresh];
         [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(__unused NSNotification *n) { [CLDKonataDirector.shared refresh]; }];
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-        [nc addObserverForName:UIKeyboardWillShowNotification object:nil queue:NSOperationQueue.mainQueue
-                    usingBlock:^(__unused NSNotification *n) { gKeyboardUp = YES; [CLDKonataDirector.shared look]; }];
-        [nc addObserverForName:UIKeyboardWillHideNotification object:nil queue:NSOperationQueue.mainQueue
-                    usingBlock:^(__unused NSNotification *n) { gKeyboardUp = NO; }];
+        // only a keyboard that takes room counts: fields TikTok wakes early announce one of no height
+        void (^keys)(NSNotification *) = ^(NSNotification *n) {
+            CGRect f = [n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+            BOOL up = f.size.height > 120 && CGRectGetMinY(f) < UIScreen.mainScreen.bounds.size.height - 60 && ![n.name isEqualToString:UIKeyboardWillHideNotification];
+            if (up == gKeyboardUp) return;
+            gKeyboardUp = up;
+            if (up) { CLDKonataLookNow(); return; }
+            gKeyboardDownAt = CACurrentMediaTime();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.32 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDKonataLookNow(); });
+        };
+        for (NSNotificationName name in @[UIKeyboardWillShowNotification, UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification])
+            [nc addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:keys];
+        [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                    usingBlock:^(__unused NSNotification *n) { CLDKonataLookNow(); }];
     });
 }
 
@@ -1461,7 +2067,7 @@ void CLDKonataInit(void) {
 // and the konatas on it; drag up / down to move their line, double tap for the default.
 static const CGFloat kRealH = 300;   // the preview shows the bottom 300 pt of the screen
 
-@interface CLDKonataPreview : UIView
+@interface CLDKonataPreview : UIView <CLDRethemed>
 @property (nonatomic) NSInteger count;
 @property (nonatomic) CGFloat offset;
 @property (nonatomic, copy) void (^onOffset)(CGFloat offset, BOOL done);
@@ -1507,6 +2113,10 @@ static const CGFloat kRealH = 300;   // the preview shows the bottom 300 pt of t
         _wave.lineWidth = 2.8;
         [self.layer addSublayer:_wave];
         _ks = [NSMutableArray array];
+        [self cldRetheme];
+        self.isAccessibilityElement = YES;
+        self.accessibilityLabel = CLDL(@"Где ходят");
+        self.accessibilityTraits = UIAccessibilityTraitAdjustable;
         [self addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pan:)]];
         UITapGestureRecognizer *dbl = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(reset)];
         dbl.numberOfTapsRequired = 2;
@@ -1515,6 +2125,21 @@ static const CGFloat kRealH = 300;   // the preview shows the bottom 300 pt of t
     return self;
 }
 
+// 23.12: Material 3 draws the phone's foot in the colours of the pictures at the head of its pages.
+- (void)cldRetheme {
+    CLDTheme *t = CLDTheme.shared;
+    if (t.design != CLDDesignMaterial) return;
+    self.layer.cornerRadius = 24;
+    _bg.colors = @[(id)[t role:CLDRolePreviewStart].CGColor, (id)[t role:CLDRolePreviewEnd].CGColor];
+    UIColor *ink = [t role:CLDRoleOnContainer];
+    _cap1.backgroundColor = [ink colorWithAlphaComponent:0.5];
+    _cap2.backgroundColor = [ink colorWithAlphaComponent:0.28];
+    for (UIView *d in _dots) d.backgroundColor = [ink colorWithAlphaComponent:0.22];
+    _bar.backgroundColor = [t role:CLDRoleContainerHigh];
+    _bar.layer.borderWidth = 0;
+}
+- (void)accessibilityIncrement { self.offset = _offset - 10; if (self.onOffset) self.onOffset(_offset, YES); }
+- (void)accessibilityDecrement { self.offset = _offset + 10; if (self.onOffset) self.onOffset(_offset, YES); }
 - (void)setCount:(NSInteger)count { _count = count; [self setNeedsLayout]; }
 - (void)setOffset:(CGFloat)offset { _offset = MIN(40, MAX(-220, offset)); [self setNeedsLayout]; }
 
@@ -1536,7 +2161,7 @@ static const CGFloat kRealH = 300;   // the preview shows the bottom 300 pt of t
     _bar.layer.cornerRadius = 27 * s;
     CGFloat ground = (barTop + 20 + _offset) * s;
     UIBezierPath *p = [UIBezierPath bezierPath];
-    CGFloat A = 3.5, lambda = 110;   // the menu preview, as the real wave
+    CGFloat A = kKWaveA, lambda = kKWaveLambda;   // the menu preview, as the real wave
     [p moveToPoint:CGPointMake(0, ground)];
     for (CGFloat x = 0; x <= w; x += 2) [p addLineToPoint:CGPointMake(x, ground + CLDKonataWaveY(x, lambda, A))];
     CLDKonataPaintWave(_wave, 0.6);
@@ -1722,7 +2347,7 @@ static BOOL CLDKonataPresetActive(NSDictionary *p) {
     [ps enumerateObjectsUsingBlock:^(NSDictionary *p, NSUInteger i, __unused BOOL *stop) {
         NSString *img = p[@"image"];
         UIImage *pic = [img isKindOfClass:NSString.class] && img.length
-            ? [UIImage imageWithContentsOfFile:[CLDKonataDir() URLByAppendingPathComponent:img].path] : nil;
+            ? CLDPictureFile(CLDKonataInside(img).path, 300) : nil;
         if (!pic) pic = CLDKonataBuiltinImage();
         NSString *name = [p[@"name"] isKindOfClass:NSString.class] && [p[@"name"] length] ? p[@"name"] : CLDL(@"Пресет");
         UIButton *b = [self presetTile:name image:pic symbol:@"photo" active:CLDKonataPresetActive(p) tag:(NSInteger)i];
@@ -1780,7 +2405,12 @@ static BOOL CLDKonataPresetActive(NSDictionary *p) {
     [CLDSheet showConfirmFrom:self title:[NSString stringWithFormat:CLDL(@"Удалить пресет «%@»?"), p[@"name"] ?: @""] message:nil
                  confirmTitle:CLDL(@"Удалить") cancelTitle:CLDL(@"Отмена") onConfirm:^{
         BOOL wasOn = CLDKonataPresetActive(p);
-        [NSFileManager.defaultManager removeItemAtURL:[CLDKonataDir() URLByAppendingPathComponent:[@"presets" stringByAppendingPathComponent:p[@"id"]]] error:nil];
+        {
+            NSString *pid = [p[@"id"] isKindOfClass:NSString.class] ? p[@"id"] : @"";
+            BOOL digits = pid.length > 0 && [pid rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound;
+            NSURL *dir = digits ? CLDKonataInside([@"presets" stringByAppendingPathComponent:pid]) : nil;
+            if (dir) [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
+        }
         NSMutableArray *rest = [NSMutableArray array];
         for (NSDictionary *e in CLDKonataPresets()) if (![e[@"id"] isEqual:p[@"id"]]) [rest addObject:e];
         [CLDSettings.shared setObject:rest forKey:kPresetsKey];
@@ -1880,7 +2510,7 @@ static NSArray<NSString *> *CLDWaveHexes(void) {
     [count.heightAnchor constraintEqualToConstant:40].active = YES;
 
     // What a touch does (owner 0.35): everything / tap only / drag only / nothing.
-    UISegmentedControl *touch = [[UISegmentedControl alloc] initWithItems:@[CLDL(@"Всё"), CLDL(@"Нажатие"), CLDL(@"Перенос"), CLDL(@"Нет")]];
+    UISegmentedControl *touch = [[UISegmentedControl alloc] initWithItems:@[CLDL(@"Всё"), CLDL(@"Нажатие"), CLDL(@"Перенос"), CLDL(@"Ничего")]];
     touch.selectedSegmentIndex = CLDKonataTouch();
     touch.selectedSegmentTintColor = t.accentBright;
     [touch setTitleTextAttributes:@{NSForegroundColorAttributeName: t.textPrimary,
@@ -2149,6 +2779,336 @@ void CLDKonataShowSettings(UIViewController *host) {
     vc.modalPresentationStyle = UIModalPresentationPageSheet;
     vc.sheetPresentationController.prefersGrabberVisible = YES;
     CLDPresentWhenFree(host, vc, 0);
+}
+
+#pragma mark - the pages of Material 3 (23.12)
+
+// The owner's design package, frames 25 and 27: the konatas' settings are pages of the menu with its own rows. Everything the
+// sheet above has is here; what a frame does not show stands under it in the same rows.
+@protocol CLDRowMaker
+- (CLDRowView *)sliderRow:(NSString *)symbol title:(NSString *)title min:(float)min max:(float)max step:(float)step value:(float)value
+                   format:(NSString *(^)(float))format onChange:(void (^)(float))onChange;
+- (void)openFunctionPage:(NSString *)page;
+- (void)rebuild;
+- (void)say:(NSString *)title text:(NSString *)text;
+@end
+typedef UIViewController<CLDRowMaker> CLDKonataHostVC;
+
+static CLDRowView *CLDKRow(NSString *sym, NSString *title, NSString *value, void (^tap)(void)) {
+    CLDRowView *r = [[CLDRowView alloc] initWithSymbol:sym title:title subtitle:nil trailing:value ? CLDTrailingValueChevron : CLDTrailingChevron];
+    r.value = value;
+    r.onTap = tap;
+    return r;
+}
+static CLDRowView *CLDKSwitch(NSString *sym, NSString *title, BOOL on, void (^set)(BOOL on)) {
+    CLDRowView *r = [[CLDRowView alloc] initWithSymbol:sym title:title subtitle:nil trailing:CLDTrailingToggle];
+    r.on = on;
+    r.onToggle = set;
+    return r;
+}
+static NSString *CLDKWhere(void) {
+    CGFloat o = CLDKonataOffset();
+    return o < -2 ? CLDL(@"Выше") : o > 2 ? CLDL(@"Ниже") : CLDL(@"Внизу");
+}
+
+// Frame 25's card: how many and how large, 178 high.
+@interface CLDKonataSizes : UIView
+@end
+@implementation CLDKonataSizes {
+    UILabel *_names[2], *_says[2];
+    UISlider *_slides[2];
+}
+static CGFloat CLDKTall(CGFloat h) { return round(h * MAX(1, CLDMenuTextScale())); }
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    CLDTheme *t = CLDTheme.shared;
+    self.layer.cornerRadius = 25;
+    self.layer.cornerCurve = kCACornerCurveContinuous;
+    CLDWear(self, CLDRoleContainer, -1);
+    for (int i = 0; i < 2; i++) {
+        UILabel *n = _names[i] = [UILabel new], *v = _says[i] = [UILabel new];
+        n.text = i ? CLDL(@"Размер") : CLDL(@"Количество");
+        n.font = [t m3FontOfSize:15 wght:600];
+        v.font = [t m3FontOfSize:14 wght:600];
+        v.textAlignment = NSTextAlignmentRight;
+        CLDWear(n, -1, CLDRoleOnSurface);
+        CLDWear(v, -1, CLDRolePrimary);
+        n.isAccessibilityElement = v.isAccessibilityElement = NO;   // the slider says both
+        UISlider *s = _slides[i] = [UISlider new];
+        s.minimumValue = i ? 0.6 : 1;
+        s.maximumValue = i ? 1.8 : 10;
+        s.value = i ? CLDKonataSize() : CLDKonataCount();
+        s.accessibilityLabel = n.text;
+        CLDStyleSlider(s, [t role:CLDRoleContainer]);
+        [s addTarget:self action:@selector(moved:) forControlEvents:UIControlEventValueChanged];
+        [s addTarget:self action:@selector(left:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+        for (UIView *x in @[n, v, s]) [self addSubview:x];
+    }
+    [self.heightAnchor constraintEqualToConstant:178 + 2 * (CLDKTall(21) - 21)].active = YES;
+    [self say];
+    return self;
+}
+- (float)snapped:(int)i { return i ? roundf(_slides[1].value * 20) / 20 : roundf(_slides[0].value); }
+- (void)say {
+    _says[0].text = [NSString stringWithFormat:CLDL(@"%ld из %ld"), (long)[self snapped:0], 10L];
+    _says[1].text = [NSString stringWithFormat:@"%ld %%", lround([self snapped:1] * 100)];
+    for (int i = 0; i < 2; i++) _slides[i].accessibilityValue = _says[i].text;
+}
+- (void)moved:(UISlider *)s {
+    NSString *was = _says[0].text;
+    [self say];
+    if (s == _slides[0] && ![was isEqualToString:_says[0].text]) [[UISelectionFeedbackGenerator new] selectionChanged];
+    if (!s.isTracking) [self left:s];   // VoiceOver
+}
+- (void)left:(UISlider *)s {
+    int i = s == _slides[1];
+    [s setValue:[self snapped:i] animated:YES];
+    [CLDSettings.shared setObject:i ? @([self snapped:1]) : @((NSInteger)[self snapped:0]) forKey:i ? @"konata.size" : @"konata.count"];
+    [self say];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat W = self.bounds.size.width - 40, lh = CLDKTall(21), y = 20;
+    for (int i = 0; i < 2; i++) {
+        _names[i].frame = CGRectMake(20, y, W * 0.64, lh);
+        _says[i].frame = CGRectMake(20 + W * 0.64, y, W * 0.36, lh);
+        _slides[i].frame = CGRectMake(20, y + lh - 3, W, 44);   // the track's middle 19 under the words
+        y += lh + 58;
+    }
+}
+@end
+
+static UIImage *CLDKSmall(UIImage *img, CGFloat side) {
+    CGFloat k = MIN(1.0, side / MAX(img.size.width, img.size.height));
+    CGSize z = CGSizeMake(MAX(1, img.size.width * k), MAX(1, img.size.height * k));
+    UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
+    f.opaque = NO; f.scale = 1;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:z format:f] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) { [img drawInRect:CGRectMake(0, 0, z.width, z.height)]; }];
+}
+// A picture for the tap: the hearts' (effect.png) or the konata's own for a moment (tap.png).
+static void CLDKPicture(CLDKonataHostVC *host, BOOL hearts) {
+    __weak CLDKonataHostVC *wh = host;
+    NSString *key = hearts ? @"konata.effect" : @"konata.tapImage", *name = hearts ? @"effect" : @"tap";
+    BOOL own = CLDKonataFile(key) != nil;
+    void (^forget)(void) = ^{ if (hearts) { gEffect = nil; gEffectLooked = NO; } else { gTapImage = nil; gTapLooked = NO; } };
+    CLDPanel *p = [[CLDPanel withTitle:hearts ? CLDL(@"Эффект при нажатии") : CLDL(@"Картинка при нажатии")]
+                   subtitle:hearts ? CLDL(@"Своя картинка (PNG без фона) вместо сердечек.") : CLDL(@"На миг меняется на эту и возвращается.")];
+    [p option:hearts ? CLDL(@"Сердечки") : CLDL(@"Без картинки") chosen:!own stay:NO tap:^{
+        CLDRemoveFiles([name stringByAppendingString:@"."]);
+        [CLDSettings.shared setObject:@"" forKey:key];
+        forget();
+        [wh rebuild];
+    }];
+    [p option:CLDL(@"Своя картинка") chosen:own stay:NO tap:^{
+        if (!wh) return;
+        CLDKonataPickMediaEx(wh, NO, ^(NSString *status) { if (status.length) [wh say:CLDL(@"Конаты") text:status]; }, ^(UIImage *img) {
+            if (!img) return;
+            NSString *file = [name stringByAppendingString:@".png"];
+            CLDRemoveFiles([name stringByAppendingString:@"."]);
+            if ([UIImagePNGRepresentation(CLDKSmall(img, hearts ? 96 : 360)) writeToURL:[CLDKonataDir() URLByAppendingPathComponent:file] atomically:YES]) {
+                [CLDSettings.shared setObject:file forKey:key];
+                forget();
+            }
+            [wh rebuild];
+        });
+    }];
+    [p quiet:CLDL(@"Отмена") tap:nil];
+    [p show];
+}
+static void CLDKSoundPanel(CLDKonataHostVC *host) {
+    __weak CLDKonataHostVC *wh = host;
+    void (^done)(NSString *) = ^(NSString *status) { [wh rebuild]; if (status.length) [wh say:CLDL(@"Конаты") text:status]; };
+    CLDPanel *p = [[CLDPanel withTitle:CLDL(@"Звук при нажатии")] subtitle:CLDL(@"Файл или звук из видео в «Фото». Длиннее 4 с обрежешь сам.")];
+    [p item:@"folder" title:CLDL(@"Выбрать файл") detail:nil tap:^{ if (wh) CLDKonataPickSound(wh, done); }];
+    [p item:@"film" title:CLDL(@"Взять из видео") detail:nil tap:^{ if (wh) CLDKonataPickVideoSound(wh, done); }];
+    if (CLDKonataHasCustomSound()) [p danger:@"arrow.counterclockwise" title:CLDL(@"Вернуть стандартный") detail:nil tap:^{ CLDKonataResetSound(); done(CLDL(@"Вернул стандартный звук")); }];
+    [p quiet:CLDL(@"Закрыть") tap:nil];
+    [p show];
+}
+static void CLDKPhrases(CLDKonataHostVC *host) {
+    __weak CLDKonataHostVC *wh = host;
+    CLDPanel *p = [[CLDPanel withTitle:CLDL(@"Фразы конат")] subtitle:[NSString stringWithFormat:CLDL(@"Через запятую, до %lu штук, каждая до %lu символов."),
+                                                                        (unsigned long)kPhraseCount, (unsigned long)kPhraseMax]];
+    UITextField *f = [p field:CLDL(@"мур, ня~, привет!") text:[CLDKonataPhrases() componentsJoinedByString:@", "]];
+    [p primary:CLDL(@"Сохранить") keepOpen:NO tap:^{
+        [CLDSettings.shared setObject:CLDKonataParsePhrases(f.text ?: @"") forKey:@"konata.phrases"];
+        [wh rebuild];
+    }];
+    [p quiet:CLDL(@"Стандартные") tap:^{ [CLDSettings.shared setObject:@[] forKey:@"konata.phrases"]; [wh rebuild]; }];
+    [p quiet:CLDL(@"Отмена") tap:nil];
+    [p show];
+}
+static void CLDKPresetPut(NSDictionary *p) {
+    [CLDSettings.shared setObject:[p[@"image"] isKindOfClass:NSString.class] ? p[@"image"] : @"" forKey:@"konata.image"];
+    [CLDSettings.shared setObject:[p[@"sound"] isKindOfClass:NSString.class] ? p[@"sound"] : @"" forKey:@"konata.sound"];
+    [CLDKonataDirector.shared reloadImages];
+}
+static void CLDKPresetDrop(NSDictionary *p) {
+    BOOL wasOn = CLDKonataPresetActive(p);
+    NSString *pid = [p[@"id"] isKindOfClass:NSString.class] ? p[@"id"] : @"";
+    BOOL digits = pid.length > 0 && [pid rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound;
+    NSURL *dir = digits ? CLDKonataInside([@"presets" stringByAppendingPathComponent:pid]) : nil;
+    if (dir) [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
+    NSMutableArray *rest = [NSMutableArray array];
+    for (NSDictionary *e in CLDKonataPresets()) if (![e[@"id"] isEqual:p[@"id"]]) [rest addObject:e];
+    [CLDSettings.shared setObject:rest forKey:kPresetsKey];
+    if (wasOn) CLDKPresetPut(@{});
+}
+static void CLDKPresetSave(CLDKonataHostVC *host) {
+    __weak CLDKonataHostVC *wh = host;
+    NSArray *ps = CLDKonataPresets();
+    if (ps.count >= kPresetMax) { [host say:CLDL(@"Пресеты") text:[NSString stringWithFormat:CLDL(@"Пресетов уже %lu, удали лишний"), (unsigned long)kPresetMax]]; return; }
+    if (!CLDKonataHasCustomImage() && !CLDKonataHasCustomSound()) { [host say:CLDL(@"Пресеты") text:CLDL(@"Сейчас стандартные картинка и звук: поставь свои, потом сохрани")]; return; }
+    NSString *def = [NSString stringWithFormat:CLDL(@"Пресет %lu"), (unsigned long)ps.count + 1];
+    CLDPanel *p = [[CLDPanel withTitle:CLDL(@"Название пресета")] subtitle:CLDL(@"Сохранит картинку и звук, которые стоят сейчас.")];
+    UITextField *f = [p field:def text:nil];
+    [p primary:CLDL(@"Сохранить") keepOpen:NO tap:^{
+        NSString *name = [f.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!name.length) name = def;
+        if (name.length > 20) name = [name substringToIndex:[name rangeOfComposedCharacterSequenceAtIndex:19].location];
+        NSString *pid = [NSString stringWithFormat:@"%lld", (long long)(NSDate.date.timeIntervalSince1970 * 1000)];
+        NSString *rel = [@"presets" stringByAppendingPathComponent:pid];
+        [NSFileManager.defaultManager createDirectoryAtURL:[CLDKonataDir() URLByAppendingPathComponent:rel] withIntermediateDirectories:YES attributes:nil error:nil];
+        NSDictionary *one = @{ @"id": pid, @"name": name, @"image": CLDKonataCopyIn(@"konata.image", rel, @"image"), @"sound": CLDKonataCopyIn(@"konata.sound", rel, @"sound") };
+        [CLDSettings.shared setObject:[CLDKonataPresets() arrayByAddingObject:one] forKey:kPresetsKey];
+        [wh rebuild];
+    }];
+    [p quiet:CLDL(@"Отмена") tap:nil];
+    [p show];
+}
+static void CLDKPresetPanel(CLDKonataHostVC *host, NSDictionary *preset) {
+    __weak CLDKonataHostVC *wh = host;
+    CLDPanel *p = [[CLDPanel withTitle:[preset[@"name"] isKindOfClass:NSString.class] ? preset[@"name"] : CLDL(@"Пресет")] subtitle:CLDL(@"Картинка и звук вместе.")];
+    [p primary:CLDL(@"Включить") keepOpen:NO tap:^{ CLDKPresetPut(preset); [wh rebuild]; CLDKonataPlaySound(); }];
+    [p quiet:CLDL(@"Удалить") tap:^{
+        CLDPanel *q = [[CLDPanel withTitle:[NSString stringWithFormat:CLDL(@"Удалить пресет «%@»?"), preset[@"name"] ?: @""]] subtitle:CLDL(@"Вернуть его будет нельзя.")];
+        [q danger:@"trash" title:CLDL(@"Удалить") detail:nil tap:^{ CLDKPresetDrop(preset); [wh rebuild]; }];
+        [q quiet:CLDL(@"Отмена") tap:nil];
+        [q show];
+    }];
+    [p quiet:CLDL(@"Отмена") tap:nil];
+    [p show];
+}
+
+UIView *CLDKonataSizesCard(void) { return [[CLDKonataSizes alloc] initWithFrame:CGRectMake(0, 0, 360, 178)]; }
+UIImage *CLDKonataPictureNow(void) { return CLDKonataImage(); }
+
+// The page's lists: @[ @[name of the group or @"", rows] … ]
+NSArray<NSArray *> *CLDKonataRowGroups(UIViewController *vc) {
+    CLDKonataHostVC *host = (CLDKonataHostVC *)vc;
+    __weak CLDKonataHostVC *wh = host;
+    CLDSettings *s = CLDSettings.shared;
+    CLDRowView *walk = CLDKRow(@"arrow.up.and.down.and.arrow.left.and.right", CLDL(@"Где ходят"), CLDKWhere(),
+                               ^{ [wh openFunctionPage:[@"fn:" stringByAppendingString:CLDL(@"Где ходят")]]; });
+    CLDRowView *sound = CLDKSwitch(@"speaker.wave.3", CLDL(@"Звук"), CLDKonataVolume() > 0.001, ^(BOOL on) {
+        id was = [CLDSettings.shared objectForKey:@"konata.volumeWas"];
+        if (!on) [CLDSettings.shared setObject:@(CLDKonataVolume()) forKey:@"konata.volumeWas"];
+        float back = [was respondsToSelector:@selector(floatValue)] && [was floatValue] > 0.001 ? [was floatValue] : 0.8f;
+        [CLDSettings.shared setObject:@(on ? back : 0) forKey:@"konata.volume"];
+        [wh rebuild];
+        if (on) CLDKonataPlaySound();
+    });
+    CLDRowView *pic = CLDKRow(@"photo", CLDL(@"Картинка"), CLDKonataHasCustomImage() ? CLDL(@"Своя") : CLDL(@"Коната"),
+                              ^{ [wh openFunctionPage:[@"fn:" stringByAppendingString:CLDL(@"Коната")]]; });
+    pic.picture = CLDKonataImage();
+
+    NSArray *touches = @[CLDL(@"Всё"), CLDL(@"Только нажатие"), CLDL(@"Только перенос"), CLDL(@"Ничего")];
+    NSInteger touchNow = MAX(0, MIN(3, CLDKonataTouch()));
+    CLDRowView *touch = CLDKRow(@"hand.tap", CLDL(@"Касание"), touches[(NSUInteger)touchNow], ^{
+        CLDPanel *p = [[CLDPanel withTitle:CLDL(@"Касание")] subtitle:CLDL(@"Нажатие включает звук, перенос поднимает и бросает. «Ничего» пропускает касания насквозь.")];
+        for (NSUInteger i = 0; i < touches.count; i++)
+            [p option:touches[i] chosen:(NSInteger)i == touchNow stay:NO tap:^{ [CLDSettings.shared setObject:@(i) forKey:@"konata.touch"]; [wh rebuild]; }];
+        [p quiet:CLDL(@"Отмена") tap:nil];
+        [p show];
+    });
+    CLDRowView *effect = CLDKRow(@"heart.fill", CLDL(@"Эффект при нажатии"), CLDKonataFile(@"konata.effect") ? CLDL(@"Свой") : CLDL(@"Сердечки"), ^{ if (wh) CLDKPicture(wh, YES); });
+    CLDRowView *tapPic = CLDKRow(@"photo.on.rectangle", CLDL(@"Картинка при нажатии"), CLDKonataFile(@"konata.tapImage") ? CLDL(@"Своя") : CLDL(@"Нет"), ^{ if (wh) CLDKPicture(wh, NO); });
+    CLDRowView *words = CLDKRow(@"text.bubble", CLDL(@"Фразы"), [NSString stringWithFormat:@"%lu", (unsigned long)CLDKonataPhrases().count], ^{ if (wh) CLDKPhrases(wh); });
+    CLDRowView *chance = [host sliderRow:@"dial.medium" title:CLDL(@"Как часто фраза") min:0 max:100 step:5 value:CLDKonataPhraseChance()
+                                  format:^NSString *(float v) { return [NSString stringWithFormat:@"%.0f %%", v]; }
+                                onChange:^(float v) { [CLDSettings.shared setObject:@(lround(v)) forKey:@"konata.phraseChance"]; }];
+
+    CLDRowView *file = CLDKRow(@"music.note", CLDL(@"Звук при нажатии"), CLDKonataHasCustomSound() ? CLDL(@"Свой") : CLDL(@"Стандартный"), ^{ if (wh) CLDKSoundPanel(wh); });
+    CLDRowView *vol = [host sliderRow:@"speaker.wave.2.fill" title:CLDL(@"Громкость") min:0 max:100 step:5 value:CLDKonataVolume() * 100
+                               format:^NSString *(float v) { return [NSString stringWithFormat:@"%.0f %%", v]; }
+                             onChange:^(float v) { [CLDSettings.shared setObject:@(v / 100) forKey:@"konata.volume"]; CLDKonataPlaySound(); }];
+    CLDRowView *vary = CLDKSwitch(@"waveform", CLDL(@"Разная высота звука"), [s integerForKey:@"konata.soundVary"] == 1, ^(BOOL on) { [CLDSettings.shared setInteger:on forKey:@"konata.soundVary"]; });
+
+    id wv = [s objectForKey:@"konata.wave"];
+    CLDRowView *wave = CLDKSwitch(@"water.waves", CLDL(@"Волна под конатами"), !wv || [wv boolValue], ^(BOOL on) { [CLDSettings.shared setObject:@(on) forKey:@"konata.wave"]; });
+    NSArray *hexes = CLDWaveHexes();
+    NSArray *names = @[CLDL(@"Цвет акцента"), CLDL(@"Белый"), CLDL(@"Розовый"), CLDL(@"Красный"), CLDL(@"Оранжевый"), CLDL(@"Жёлтый"), CLDL(@"Зелёный"), CLDL(@"Голубой"), CLDL(@"Фиолетовый")];
+    NSUInteger at = [hexes indexOfObject:CLDKonataWaveHex() ?: @""];
+    CLDRowView *colour = CLDKRow(@"paintpalette", CLDL(@"Цвет волны"), at < names.count ? names[at] : CLDKonataWaveHex(), ^{
+        NSMutableArray *sw = [NSMutableArray array];
+        for (NSString *h in hexes) {
+            unsigned v = 0;
+            if (h.length) [[NSScanner scannerWithString:[h substringFromIndex:1]] scanHexInt:&v];
+            [sw addObject:h.length ? [CLDTheme colorFromHex:v] : CLDTheme.shared.accentBright];
+        }
+        if (wh) [CLDSheet showOptionsFrom:wh title:CLDL(@"Цвет волны") options:names swatches:sw selected:at < names.count ? (NSInteger)at : -1 onPick:^(NSInteger i) {
+            [CLDSettings.shared setObject:hexes[(NSUInteger)i] forKey:@"konata.waveColor"];
+            [wh rebuild];
+        }];
+    });
+
+    NSMutableArray *presets = [NSMutableArray array];
+    for (NSDictionary *p in CLDKonataPresets()) {
+        BOOL on = CLDKonataPresetActive(p);
+        NSString *name = [p[@"name"] isKindOfClass:NSString.class] && [p[@"name"] length] ? p[@"name"] : CLDL(@"Пресет");
+        CLDRowView *r = CLDKRow(@"photo", name, on ? CLDL(@"Включён") : nil, ^{ if (wh) CLDKPresetPanel(wh, p); });
+        NSString *img = p[@"image"];
+        r.picture = ([img isKindOfClass:NSString.class] && img.length ? [UIImage imageWithContentsOfFile:CLDKonataInside(img).path] : nil) ?: CLDKonataBuiltinImage();
+        [presets addObject:r];
+    }
+    [presets addObject:CLDKRow(@"plus", CLDL(@"Сохранить картинку и звук"), nil, ^{ if (wh) CLDKPresetSave(wh); })];
+    return @[
+        @[@"", @[walk, sound, pic]],
+        @[CLDL(@"По нажатию"), @[touch, effect, tapPic, words, chance]],
+        @[CLDL(@"Звук"), @[file, CLDKRow(@"play.circle", CLDL(@"Послушать"), nil, ^{ CLDKonataPlaySound(); }), vol, vary]],
+        @[CLDL(@"Волна"), @[wave, colour]],
+        @[CLDL(@"Пресеты"), presets],
+    ];
+}
+// «Где ходят»: the phone's foot with the konatas on it, dragged up and down; the words under it say how far.
+UIView *CLDKonataWalk(void) {
+    CLDKonataPreview *pre = [CLDKonataPreview new];
+    pre.count = CLDKonataCount();
+    pre.offset = CLDKonataOffset();
+    [pre.heightAnchor constraintEqualToConstant:263].active = YES;
+    UILabel *level = [UILabel new];
+    level.font = [CLDTheme.shared m3FontOfSize:14 wght:600];
+    level.textAlignment = NSTextAlignmentCenter;
+    CLDWear(level, -1, CLDRolePrimary);
+    void (^show)(CGFloat) = ^(CGFloat offset) {
+        long n = lround(fabs(offset));
+        level.text = n < 2 ? CLDL(@"Чуть выше таббара") : [NSString stringWithFormat:CLDL(@"%@ на %ld"), offset < 0 ? CLDL(@"Выше") : CLDL(@"Ниже"), n];
+    };
+    show(pre.offset);
+    __weak CLDKonataPreview *wp = pre;
+    pre.accessibilityValue = level.text;
+    pre.onOffset = ^(CGFloat offset, BOOL done) {
+        show(offset);
+        wp.accessibilityValue = level.text;
+        if (done) [CLDSettings.shared setObject:@(round(offset)) forKey:@"konata.offset"];
+    };
+    UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[pre, level]];
+    all.axis = UILayoutConstraintAxisVertical;
+    all.spacing = 14;
+    return all;
+}
+// Frame 27's two rows.
+NSArray<CLDRowView *> *CLDKonataPictureRows(UIViewController *vc) {
+    __weak CLDKonataHostVC *wh = (CLDKonataHostVC *)vc;
+    CLDRowView *own = CLDKRow(@"photo", CLDL(@"Своя картинка"), nil, ^{
+        if (wh) CLDKonataPickImage(wh, ^(NSString *status) { [wh rebuild]; if (status.length) [wh say:CLDL(@"Коната") text:status]; });
+    });
+    CLDRowView *back = CLDKRow(@"arrow.counterclockwise", CLDL(@"Вернуть конату"), nil, ^{
+        if (!CLDKonataHasCustomImage()) { [wh say:CLDL(@"Коната") text:CLDL(@"Стандартная картинка уже стоит")]; return; }
+        CLDKonataResetImage();
+        [wh rebuild];
+    });
+    return @[own, back];
 }
 
 // 2.1.1 version gate: a revoked version installs none of these hooks (explicit %ctor instead of Logos auto-init).

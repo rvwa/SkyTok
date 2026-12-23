@@ -5,8 +5,15 @@ import Network
 /// Minimal HTTP/1.1 file server bound to 127.0.0.1 only. iOS' installer (installd) fetches the
 /// signed IPA from here after it reads the HTTPS manifest. Nothing is reachable from the network.
 final class LocalServer {
-    static let port: UInt16 = 47555
-    static let ipaPath = "/skytok.ipa"
+    /// 1.4.3 (owner 05.12: «Локальный сервер не запустился (порт 47555): Address already in use»): SkyStore has two of
+    /// these (SkyTok's install and the app store), and a stopped listener frees its port only a moment later. The first
+    /// free port of 47555–47574 is taken; the manifest names it (server: install/manifest.plist?port=).
+    static let ports: ClosedRange<UInt16> = 47555...47574
+    private(set) var port: UInt16 = 47555
+    /// 1.4.4 (own audit): a random path per start (the manifest names it, ?t=): while the server runs, another app on
+    /// the phone could otherwise fetch the signed IPA (with the user's profile) from the fixed /skytok.ipa.
+    private(set) var token = ""
+    var ipaPath: String { "/\(token).ipa" }
 
     enum Event {
         case requested
@@ -27,22 +34,46 @@ final class LocalServer {
 
     func start(serving file: URL, onEvent: @escaping (Event) -> Void) throws {
         stop()
+        guard let free = Self.ports.first(where: Self.isFree) else {
+            throw NSError(domain: "LocalServer", code: 48, userInfo: [NSLocalizedDescriptionKey:
+                T("Локальный сервер не запустился: порты %@–%@ заняты. Закрой SkyStore из переключателя приложений и открой снова.",
+                  String(Self.ports.lowerBound), String(Self.ports.upperBound))])
+        }
+        port = free
+        token = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
         self.file = file
         self.fileSize = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
         self.onEvent = onEvent
 
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
-        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: Self.port)!)
+        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!)
         let l = try NWListener(using: params)
         l.newConnectionHandler = { [weak self] conn in self?.accept(conn) }
+        let chosen = port
         l.stateUpdateHandler = { [weak self] state in
             if case .failed(let err) = state {
-                self?.onEvent?(.failed(T("Локальный сервер не запустился (порт %@): %@", String(Self.port), err.localizedDescription)))
+                self?.onEvent?(.failed(T("Локальный сервер не запустился (порт %@): %@", String(chosen), err.localizedDescription)))
             }
         }
         l.start(queue: queue)
         listener = l
+    }
+
+    /// Whether 127.0.0.1:port can be bound right now (a plain socket, closed again at once).
+    private static func isFree(_ port: UInt16) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return true }
+        defer { close(fd) }
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        return withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
+        }
     }
 
     func stop() {
@@ -52,24 +83,51 @@ final class LocalServer {
 
     // MARK: - HTTP
 
+    /// 1.4.21 (review P2): a request's header is at most this long and must arrive within headerTimeout, before any parsing.
+    private static let headerMax = 16 * 1024
+    private static let headerTimeout: Double = 15
+    private final class Pending { var done = false }
+
     private func accept(_ conn: NWConnection) {
         conn.start(queue: queue)
-        readHeader(conn, buffer: Data())
+        let pending = Pending()
+        queue.asyncAfter(deadline: .now() + Self.headerTimeout) { if !pending.done { pending.done = true; conn.cancel() } }
+        readHeader(conn, buffer: Data(), pending: pending)
     }
 
-    private func readHeader(_ conn: NWConnection, buffer: Data) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [weak self] data, _, done, error in
-            guard let self else { return }
+    private func readHeader(_ conn: NWConnection, buffer: Data, pending: Pending) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: Self.headerMax + 4 - buffer.count) { [weak self] data, _, done, error in
+            guard let self, !pending.done else { return }
             var buf = buffer
             if let data { buf.append(data) }
-            if let end = buf.range(of: Data("\r\n\r\n".utf8)) {
+            if let end = buf.range(of: Data("\r\n\r\n".utf8)), end.lowerBound <= Self.headerMax {
+                pending.done = true
                 self.handle(conn, header: String(decoding: buf[..<end.lowerBound], as: UTF8.self))
-            } else if error != nil || done || buf.count > 64 * 1024 {
+            } else if error != nil || done || buf.count >= Self.headerMax + 4 {
+                pending.done = true
                 conn.cancel()
             } else {
-                self.readHeader(conn, buffer: buf)
+                self.readHeader(conn, buffer: buf, pending: pending)
             }
         }
+    }
+
+    /// One valid byte range of a file of `size` bytes: "bytes=a-b", "bytes=a-" or "bytes=-n". nil = not satisfiable.
+    static func byteRange(_ spec: String, size: Int64) -> ClosedRange<Int64>? {
+        let v = spec.trimmingCharacters(in: .whitespaces)
+        guard size > 0, v.lowercased().hasPrefix("bytes="), !v.contains(",") else { return nil }
+        let ab = v.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
+        guard ab.count == 2 else { return nil }
+        let a = ab[0].trimmingCharacters(in: .whitespaces), b = ab[1].trimmingCharacters(in: .whitespaces)
+        let digits = { (x: String) in !x.isEmpty && x.count <= 18 && x.allSatisfy(\.isASCII) && x.allSatisfy(\.isNumber) }
+        if a.isEmpty {
+            guard digits(b), let n = Int64(b), n > 0 else { return nil }
+            return max(0, size - n)...(size - 1)
+        }
+        guard digits(a), let start = Int64(a), start < size else { return nil }
+        if b.isEmpty { return start...(size - 1) }
+        guard digits(b), let end = Int64(b), end >= start else { return nil }
+        return start...min(end, size - 1)
     }
 
     private func handle(_ conn: NWConnection, header: String) {
@@ -79,20 +137,23 @@ final class LocalServer {
         let method = String(parts[0])
         let path = String(parts[1]).components(separatedBy: "?").first ?? ""
         guard method == "GET" || method == "HEAD" else { return respond(conn, status: "405 Method Not Allowed") }
-        guard path == Self.ipaPath, let file, fileSize > 0 else { return respond(conn, status: "404 Not Found") }
+        guard !token.isEmpty, path == ipaPath, let file, fileSize > 0 else { return respond(conn, status: "404 Not Found") }
 
-        // Optional single range "bytes=a-" / "bytes=a-b" in case installd resumes.
+        // Optional single range in case installd resumes; 1.4.21 (review P2): anything else is 416, the file is not read.
         var start: Int64 = 0
         var end: Int64 = fileSize - 1
         var partial = false
-        if let range = lines.first(where: { $0.lowercased().hasPrefix("range:") }) {
-            let spec = range.split(separator: "=").last.map(String.init) ?? ""
-            let ab = spec.split(separator: "-", omittingEmptySubsequences: false).map { Int64($0.trimmingCharacters(in: .whitespaces)) }
-            if ab.count == 2, let a = ab[0], a < fileSize {
-                start = a
-                if let b = ab[1] { end = min(b, fileSize - 1) }
-                partial = start <= end
+        let ranges = lines.filter { $0.lowercased().hasPrefix("range:") }
+        if !ranges.isEmpty {
+            guard ranges.count == 1, let r = Self.byteRange(String(ranges[0].dropFirst(6)), size: fileSize) else {
+                let h = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(fileSize)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                conn.send(content: Data(h.utf8), contentContext: .finalMessage, isComplete: true,
+                          completion: .contentProcessed { _ in conn.cancel() })
+                return
             }
+            start = r.lowerBound
+            end = r.upperBound
+            partial = true
         }
         let length = end - start + 1
         var head = "HTTP/1.1 \(partial ? "206 Partial Content" : "200 OK")\r\n"

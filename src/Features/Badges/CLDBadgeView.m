@@ -1,12 +1,16 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+#import "CLDPicture.h"
 #import "CLDInfoCard.h"
 #import "CLDBadgeView.h"
 #import "CLDLoc.h"
 #import "CLDRegistry.h"
 #import "CLDTheme.h"
 #import "CLDBadgeAssets.h"
+#import "CLDBadgeArt.h"
 
-static CGFloat CLDGap(CGFloat h) { return floor(h * 0.25); }
+// 19.12 (owner, Saved 331892: «как в идеале должен выглядеть комментарий: красиво расположены бейджи»): 3 pt between badges,
+// as the reference sets each badge picture in the name's text (BadgeSpan, gap 3 dp).
+static CGFloat CLDGap(CGFloat h) { (void)h; return 3; }
 
 // Custom badge pictures: memory + Caches/skytok-badges (URLs are versioned, so a file
 // never goes stale). The callback runs on the main queue, possibly right away.
@@ -14,7 +18,7 @@ void CLDBadgeImage(NSString *url, void (^cb)(UIImage *img)) {
     static NSCache *mem;
     static NSMutableDictionary<NSString *, NSMutableArray *> *waiting;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ mem = [NSCache new]; waiting = [NSMutableDictionary dictionary]; });
+    dispatch_once(&once, ^{ mem = CLDPictureCache(8); waiting = [NSMutableDictionary dictionary]; });
     if (!url.length) return;
     UIImage *hit = [mem objectForKey:url];
     if (hit) { cb(hit); return; }
@@ -22,12 +26,12 @@ void CLDBadgeImage(NSString *url, void (^cb)(UIImage *img)) {
                      stringByAppendingPathComponent:@"skytok-badges"];
     NSString *file = [dir stringByAppendingPathComponent:
         [[url componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet] componentsJoinedByString:@"_"]];
-    UIImage *disk = [UIImage imageWithContentsOfFile:file];
-    if (disk) { [mem setObject:disk forKey:url]; cb(disk); return; }
+    UIImage *disk = CLDPictureFile(file, 400);
+    if (disk) { CLDPictureKeep(mem, disk, url); cb(disk); return; }
     if (waiting[url]) { [waiting[url] addObject:[cb copy]]; return; }
     waiting[url] = [NSMutableArray arrayWithObject:[cb copy]];
     [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:url] completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        UIImage *img = d.length && d.length < 512 * 1024 ? [UIImage imageWithData:d] : nil;
+        UIImage *img = d.length && d.length < 512 * 1024 ? CLDPictureData(d, 400) : nil;
         if (img) {
             [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
             [d writeToFile:file atomically:YES];
@@ -36,7 +40,7 @@ void CLDBadgeImage(NSString *url, void (^cb)(UIImage *img)) {
             NSArray *cbs = waiting[url];
             [waiting removeObjectForKey:url];
             if (!img) return;
-            [mem setObject:img forKey:url];
+            CLDPictureKeep(mem, img, url);
             for (void (^c)(UIImage *) in cbs) c(img);
         });
     }] resume];
@@ -89,36 +93,52 @@ static UIImage *CLDDrawnGlyph(NSString *name, CGFloat pointSize) {
             // 2.1.62 (owner: «бейдж баг-хантера странно нарисован»): the net hung over its own handle and its mesh turned
             // to mush at badge size. Now: a hoop, the bag hanging to the right of it (half-filled: it reads lighter), one
             // strand down the bag, and the handle from the lower left into the hoop — nothing crosses.
+            // 2.1.74 (owner: «верни старые бейджики, но пофикси баг-хантера: он будто лупа с сеткой, и сетка криво сделана»): a
+            // round hoop on a handle reads as a magnifier. Now a butterfly net seen from the side: the hoop a tilted ellipse at
+            // the top right, the bag a cone hanging from it to the lower right with a straight, even diamond mesh clipped inside
+            // it, and a long thin handle from the lower left.
             [UIColor.blackColor setStroke];
-            CGFloat lw = MAX(1.2, S * 0.08);
-            CGPoint hc = CGPointMake(S * 0.46, S * 0.40);
-            CGFloat hr = S * 0.21;
-            CGPoint (^on)(CGFloat) = ^CGPoint(CGFloat deg) { CGFloat t = deg * M_PI / 180; return CGPointMake(hc.x + hr * cos(t), hc.y + hr * sin(t)); };
-            CGPoint p1 = on(-62), p2 = on(78), tip = CGPointMake(S * 0.93, S * 0.80);
+            CGFloat lw = MAX(1.2, S * 0.075);
+            CGPoint hc = CGPointMake(S * 0.60, S * 0.30);
+            CGFloat ra = S * 0.30, rb = S * 0.14, tilt = -28 * M_PI / 180;
+            CGPoint (^on)(CGFloat) = ^CGPoint(CGFloat deg) {
+                CGFloat t = deg * M_PI / 180, x = ra * cos(t), y = rb * sin(t);
+                return CGPointMake(hc.x + x * cos(tilt) - y * sin(tilt), hc.y + x * sin(tilt) + y * cos(tilt));
+            };
+            CGPoint tip = CGPointMake(S * 0.84, S * 0.90);
             UIBezierPath *bag = [UIBezierPath bezierPath];
-            [bag moveToPoint:p1];
-            [bag addQuadCurveToPoint:tip controlPoint:CGPointMake(S * 0.98, S * 0.30)];
-            [bag addQuadCurveToPoint:p2 controlPoint:CGPointMake(S * 0.70, S * 0.86)];
-            [bag addArcWithCenter:hc radius:hr startAngle:78 * M_PI / 180 endAngle:-62 * M_PI / 180 clockwise:NO];
+            [bag moveToPoint:on(180)];
+            for (int d = 180; d >= 0; d -= 10) [bag addLineToPoint:on(d)];   // the hoop's near (lower) half
+            [bag addQuadCurveToPoint:tip controlPoint:CGPointMake(S * 0.98, S * 0.52)];
+            [bag addQuadCurveToPoint:on(180) controlPoint:CGPointMake(S * 0.50, S * 0.78)];
             [bag closePath];
-            [[UIColor colorWithWhite:0 alpha:0.45] setFill];
+            [[UIColor colorWithWhite:0 alpha:0.32] setFill];
             [bag fill];
-            bag.lineWidth = lw * 0.7;
+            CGContextSaveGState(cx);
+            [bag addClip];
+            UIBezierPath *mesh = [UIBezierPath bezierPath];
+            CGFloat step = S * 0.16;
+            for (CGFloat k = -S; k < 2 * S; k += step) {   // two families of straight lines at ±45°
+                [mesh moveToPoint:CGPointMake(k, 0)]; [mesh addLineToPoint:CGPointMake(k + S, S)];
+                [mesh moveToPoint:CGPointMake(k, S)]; [mesh addLineToPoint:CGPointMake(k + S, 0)];
+            }
+            mesh.lineWidth = MAX(0.6, S * 0.03);
+            [mesh stroke];
+            CGContextRestoreGState(cx);
+            bag.lineWidth = lw * 0.55;
             bag.lineJoinStyle = kCGLineJoinRound;
             [bag stroke];
-            UIBezierPath *strand = [UIBezierPath bezierPath];
-            [strand moveToPoint:on(8)];
-            [strand addQuadCurveToPoint:tip controlPoint:CGPointMake(S * 0.84, S * 0.52)];
-            strand.lineWidth = lw * 0.5;
-            [strand stroke];
-            UIBezierPath *hoop = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(hc.x - hr, hc.y - hr, hr * 2, hr * 2)];
+            UIBezierPath *hoop = [UIBezierPath bezierPath];
+            for (int d = 0; d <= 360; d += 10) { CGPoint q = on(d); if (d == 0) [hoop moveToPoint:q]; else [hoop addLineToPoint:q]; }
+            [hoop closePath];
             hoop.lineWidth = lw;
+            hoop.lineJoinStyle = kCGLineJoinRound;
             [hoop stroke];
-            CGPoint h0 = CGPointMake(S * 0.08, S * 0.92), h1 = on(135);
+            CGPoint h0 = CGPointMake(S * 0.06, S * 0.95), h1 = on(200);
             UIBezierPath *handle = [UIBezierPath bezierPath];
             [handle moveToPoint:h0];
             [handle addLineToPoint:h1];
-            handle.lineWidth = lw * 1.25;
+            handle.lineWidth = lw * 1.1;
             handle.lineCapStyle = kCGLineCapRound;
             [handle stroke];
             if ([name isEqualToString:@"cld:net2"]) {
@@ -290,34 +310,252 @@ static UIImage *CLDTinted(UIImage *img, uint32_t hex) {
     return out ?: img;
 }
 
-// The symbol, or the badge's own picture once it is loaded (filling the chip).
-static void CLDSetGlyph(UIImageView *glyph, CLDBadgeDef *def) {
-    // Big enough to be the whole badge (it is the mask of the badge's gradient since 0.45).
-    glyph.image = CLDBadgeSymbol(def, 48);
-    glyph.tag = 1;
-    if (!def.imageURL) return;
-    NSString *want = def.imageURL;
-    glyph.accessibilityIdentifier = want;
-    __weak UIImageView *wg = glyph;
-    CLDBadgeImage(want, ^(UIImage *img) {
-        UIImageView *g = wg;
-        if (!g || ![g.accessibilityIdentifier isEqualToString:want]) return;   // reused for another badge
-        g.image = def.hasTint ? CLDTinted(img, def.tintHex) : [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-        g.tag = 2;
-        [g.superview setNeedsLayout];
-        [g.superview.superview setNeedsLayout];
+// 2.1.97 (owner: «переделай бейджи… они без фона должны быть, прям все перенеси», the sheet «Бейджи SkyTok»): each built-in
+// badge is the owner's drawing itself — no shape, no gradient, no symbol (glyph tag 3: drawn as it is, never clipped round).
+// Bug Hunter II has its golden net. Custom and other mods' badges keep their own pictures.
+static UIImage *CLDBadgeArt(CLDBadgeDef *def) {
+    if (!def.bid.length || def.custom || def.external || def.imageURL) return nil;
+    NSString *key = [def.symbol isEqualToString:@"cld:net2"] ? @"bughunter2" : def.bid;
+    static NSMutableDictionary<NSString *, id> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    id hit = cache[key];
+    if (hit) return hit == NSNull.null ? nil : hit;
+    const unsigned char *bytes = NULL; size_t length = 0;
+    UIImage *img = CLDBadgeArtData(key, &bytes, &length)
+        ? [UIImage imageWithData:[NSData dataWithBytesNoCopy:(void *)bytes length:length freeWhenDone:NO] scale:3] : nil;
+    img = [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    cache[key] = img ?: (id)NSNull.null;
+    return img;
+}
+
+// 23.12 (owner: «размер и положение бейджей возьми с эталона», «сделай отображение более чётким и безошибочным в любых
+// ситуациях»). One picture of a badge for every place that shows it, made as the reference makes its own:
+//  - the empty margin round the drawing is cut off, so a badge is as tall as the letters beside it whatever its file is;
+//  - as wide as the drawing's proportions ask, never squeezed into a square;
+//  - drawn once at the exact pixels it takes on the screen (a layer shrinking a 288 px file to 40 px blurred and shimmered).
+static CGRect CLDInkRect(CGImageRef cg, BOOL *solid) {   // where the picture has anything, in its pixels; solid: no see-through corner
+    size_t W = cg ? CGImageGetWidth(cg) : 0, H = cg ? CGImageGetHeight(cg) : 0;
+    CGRect all = CGRectMake(0, 0, W, H);
+    if (solid) *solid = NO;
+    if (!W || !H) return CGRectZero;
+    CGImageAlphaInfo ai = CGImageGetAlphaInfo(cg);
+    if (ai == kCGImageAlphaNone || ai == kCGImageAlphaNoneSkipLast || ai == kCGImageAlphaNoneSkipFirst) { if (solid) *solid = YES; return all; }
+    CGFloat k = MIN(1, 512.0 / MAX(W, H));   // big files are measured on a small copy
+    size_t w = MAX((size_t)1, (size_t)lround(W * k)), h = MAX((size_t)1, (size_t)lround(H * k));
+    uint8_t *a = calloc(w * h, 1);
+    CGContextRef c = a ? CGBitmapContextCreate(a, w, h, 8, w, NULL, (CGBitmapInfo)kCGImageAlphaOnly) : NULL;
+    if (!c) { free(a); return all; }
+    CGContextDrawImage(c, CGRectMake(0, 0, w, h), cg);
+    CGContextRelease(c);
+    size_t l = w, t = h, r = 0, b = 0;
+    for (size_t y = 0; y < h; y++) for (size_t x = 0; x < w; x++) {
+        if (a[y * w + x] < 8) continue;
+        l = MIN(l, x); r = MAX(r, x + 1); t = MIN(t, y); b = MAX(b, y + 1);
+    }
+    if (solid && r > l && b > t) *solid = a[t * w + l] > 200 && a[t * w + r - 1] > 200 && a[(b - 1) * w + l] > 200 && a[(b - 1) * w + r - 1] > 200;
+    free(a);
+    if (r <= l || b <= t) return all;
+    return CGRectIntersection(all, CGRectIntegral(CGRectMake(l / k, t / k, (r - l) / k, (b - t) / k)));
+}
+@interface CLDBadgeSource : NSObject
+@property (nonatomic, strong) UIImage *image;   // the drawing without its margin, whole resolution
+@property (nonatomic) BOOL solid;               // a photo: it gets soft corners
+@property (nonatomic) CGFloat aspect;           // width / height, 0.5 … 2.5
+@end
+@implementation CLDBadgeSource @end
+static CLDBadgeSource *CLDBadgeCut(UIImage *img) {
+    CGImageRef cg = img.CGImage;
+    if (!cg) return nil;
+    BOOL solid = NO;
+    CGRect ink = CLDInkRect(cg, &solid);
+    if (ink.size.width < 1 || ink.size.height < 1) return nil;
+    CGImageRef part = CGImageCreateWithImageInRect(cg, ink);
+    if (!part) return nil;
+    CLDBadgeSource *s = [CLDBadgeSource new];
+    s.image = [UIImage imageWithCGImage:part scale:1 orientation:img.imageOrientation];
+    s.solid = solid;
+    s.aspect = MAX(0.5, MIN(2.5, ink.size.width / ink.size.height));
+    CGImageRelease(part);
+    return s;
+}
+static NSString *CLDBadgeKey(CLDBadgeDef *d) {
+    return [NSString stringWithFormat:@"%@|%@|%@|%x|%x|%d%x", d.bid ?: @"", d.symbol ?: @"", d.imageURL ?: @"", d.c1, d.c2, d.hasTint, d.hasTint ? d.tintHex : 0];
+}
+static UIImage *CLDGlyphPicture(CLDBadgeDef *d, CGFloat side);
+// nil only when the badge has nothing to draw; waiting: its own picture is on its way, this is its sign meanwhile.
+static CLDBadgeSource *CLDBadgeSourceOf(CLDBadgeDef *d, BOOL *waiting) {
+    static NSCache<NSString *, CLDBadgeSource *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 80; });
+    if (waiting) *waiting = NO;
+    if (!d) return nil;
+    NSString *key = CLDBadgeKey(d);
+    CLDBadgeSource *hit = [cache objectForKey:key];
+    if (hit) return hit;
+    UIImage *art = CLDBadgeArt(d);
+    __block UIImage *own = nil;
+    if (!art && d.imageURL.length) {
+        __block BOOL now = YES;
+        CLDBadgeImage(d.imageURL, ^(UIImage *img) { if (now) own = img; });   // in memory or on disk: this very call
+        now = NO;
+        if (own && d.hasTint) own = CLDTinted(own, d.tintHex);
+    }
+    CLDBadgeSource *s = CLDBadgeCut(art ?: own);
+    if (s) { [cache setObject:s forKey:key]; return s; }
+    if (d.imageURL.length && !art && !own) {
+        if (waiting) *waiting = YES;
+        CLDBadgeSource *sign = [cache objectForKey:[key stringByAppendingString:@"|sign"]];
+        if (!sign && (sign = CLDBadgeCut(CLDGlyphPicture(d, 64)))) [cache setObject:sign forKey:[key stringByAppendingString:@"|sign"]];
+        return sign;
+    }
+    if ((s = CLDBadgeCut(CLDGlyphPicture(d, 64)))) [cache setObject:s forKey:key];
+    return s;
+}
+static CGFloat CLDPixel(CGFloat v) { CGFloat k = UIScreen.mainScreen.scale ?: 3; return round(v * k) / k; }
+static UIImage *CLDBadgeDraw(CLDBadgeSource *s, CGSize box, CGRect at) {
+    if (!s.image || box.width <= 0 || box.height <= 0) return nil;
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    fmt.scale = UIScreen.mainScreen.scale ?: 3;
+    UIImage *out = [[[UIGraphicsImageRenderer alloc] initWithSize:box format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+        CGContextSetInterpolationQuality(rc.CGContext, kCGInterpolationHigh);
+        if (s.solid) [[UIBezierPath bezierPathWithRoundedRect:at cornerRadius:MIN(at.size.width, at.size.height) * 0.22] addClip];
+        [s.image drawInRect:at];
+    }];
+    return [out imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+static CGRect CLDFitRect(CGSize img, CGSize box) {   // the proportions kept, centred
+    if (img.width <= 0 || img.height <= 0) return CGRectMake(0, 0, box.width, box.height);
+    CGFloat k = MIN(box.width / img.width, box.height / img.height);
+    CGFloat w = img.width * k, h = img.height * k;
+    return CGRectMake((box.width - w) / 2, (box.height - h) / 2, w, h);
+}
+CGFloat CLDBadgeWidth(CLDBadgeDef *d, CGFloat h) {
+    CLDBadgeSource *s = CLDBadgeSourceOf(d, NULL);
+    return MAX(1, CLDPixel(h * (s ? s.aspect : 1)));
+}
+UIImage *CLDBadgeShot(CLDBadgeDef *d, CGFloat h, BOOL *waiting) {
+    static NSCache<NSString *, UIImage *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 160; });
+    BOOL wait = NO;
+    CLDBadgeSource *s = CLDBadgeSourceOf(d, &wait);
+    if (waiting) *waiting = wait;
+    if (!s || h <= 0) return nil;
+    NSString *key = [NSString stringWithFormat:@"%@|%d|%.2f", CLDBadgeKey(d), wait, h];
+    UIImage *hit = [cache objectForKey:key];
+    if (hit) return hit;
+    CGSize box = CGSizeMake(MAX(1, CLDPixel(h * s.aspect)), h);
+    UIImage *img = CLDBadgeDraw(s, box, CLDFitRect(s.image.size, box));
+    if (img) [cache setObject:img forKey:key];
+    return img;
+}
+// `then` once, on the main queue, when a badge's own picture has come (never when it is here already or cannot be had).
+void CLDBadgeWhenHere(CLDBadgeDef *d, void (^then)(void)) {
+    BOOL wait = NO;
+    CLDBadgeSourceOf(d, &wait);
+    if (!wait || !then) return;
+    CLDBadgeImage(d.imageURL, ^(__unused UIImage *img) { dispatch_async(dispatch_get_main_queue(), then); });
+}
+
+// 2.1.72 (owner sent the sheet of badges back redrawn: every badge a Material 3 Expressive shape — cookies, flowers,
+// clovers, bursts, an arch, a pill, a hexagon — in its gradient, with a dark symbol on it). The shape of each built-in
+// badge, in a box; nil for a badge with no shape of its own (custom pictures keep theirs).
+static BOOL gShapesForAll = NO;
+static BOOL CLDBadgeShapesOn(void) { return gShapesForAll; }
+UIBezierPath *CLDCoverShape(NSString *bid, CGRect r);
+static UIBezierPath *CLDWavyShape(CGRect r, int n, CGFloat amp, CGFloat phase, CGFloat sharp) {
+    CGPoint c = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+    CGFloat R = MIN(r.size.width, r.size.height) / 2;
+    UIBezierPath *p = [UIBezierPath bezierPath];
+    const int steps = 240;
+    for (int i = 0; i <= steps; i++) {
+        CGFloat th = 2 * M_PI * i / steps - M_PI_2;
+        CGFloat t = (cos(n * (th + M_PI_2) + phase) + 1) / 2;   // 1 at a bump, 0 between
+        CGFloat k = 1 - amp * (1 - pow(t, sharp));
+        CGPoint q = CGPointMake(c.x + cos(th) * R * k, c.y + sin(th) * R * k);
+        if (i == 0) [p moveToPoint:q]; else [p addLineToPoint:q];
+    }
+    [p closePath];
+    return p;
+}
+static UIBezierPath *CLDArchShape(CGRect r, CGFloat top) {
+    CGFloat w = r.size.width, h = r.size.height, x = r.origin.x, y = r.origin.y, rt = w * top, rb = w * 0.14;
+    UIBezierPath *p = [UIBezierPath bezierPath];
+    [p moveToPoint:CGPointMake(x, y + rt)];
+    [p addArcWithCenter:CGPointMake(x + rt, y + rt) radius:rt startAngle:M_PI endAngle:-M_PI_2 clockwise:YES];
+    [p addLineToPoint:CGPointMake(x + w - rt, y)];
+    [p addArcWithCenter:CGPointMake(x + w - rt, y + rt) radius:rt startAngle:-M_PI_2 endAngle:0 clockwise:YES];
+    [p addLineToPoint:CGPointMake(x + w, y + h - rb)];
+    [p addArcWithCenter:CGPointMake(x + w - rb, y + h - rb) radius:rb startAngle:0 endAngle:M_PI_2 clockwise:YES];
+    [p addLineToPoint:CGPointMake(x + rb, y + h)];
+    [p addArcWithCenter:CGPointMake(x + rb, y + h - rb) radius:rb startAngle:M_PI_2 endAngle:M_PI clockwise:YES];
+    [p closePath];
+    return p;
+}
+static UIBezierPath *CLDRoundedPolygon(CGRect r, int sides, CGFloat rot, CGFloat round) {
+    CGPoint c = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+    CGFloat R = MIN(r.size.width, r.size.height) / 2;
+    NSMutableArray<NSValue *> *pts = [NSMutableArray array];
+    for (int i = 0; i < sides; i++) {
+        CGFloat a = rot + 2 * M_PI * i / sides;
+        [pts addObject:[NSValue valueWithCGPoint:CGPointMake(c.x + cos(a) * R, c.y + sin(a) * R)]];
+    }
+    UIBezierPath *p = [UIBezierPath bezierPath];
+    for (int i = 0; i < sides; i++) {
+        CGPoint a = pts[(i + sides - 1) % sides].CGPointValue, b = pts[i].CGPointValue, n = pts[(i + 1) % sides].CGPointValue;
+        CGPoint p1 = CGPointMake(b.x + (a.x - b.x) * round, b.y + (a.y - b.y) * round);
+        CGPoint p2 = CGPointMake(b.x + (n.x - b.x) * round, b.y + (n.y - b.y) * round);
+        if (i == 0) [p moveToPoint:p1]; else [p addLineToPoint:p1];
+        [p addQuadCurveToPoint:p2 controlPoint:b];
+    }
+    [p closePath];
+    return p;
+}
+UIBezierPath *CLDBadgeShape(NSString *bid, CGRect r) {
+    if (!bid.length || r.size.width < 2) return nil;
+    if (!CLDBadgeShapesOn()) return nil;   // 2.1.74 (owner: «верни старые бейджики»): the shapes stay for the player's cover only
+    static NSDictionary<NSString *, NSArray *> *wavy;   // id → {bumps, depth, phase, sharpness}
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        wavy = @{ @"owner":     @[@12, @0.06, @0, @1.0],      // cookie, twelve soft scallops
+                  @"developer": @[@8, @0.07, @0, @1.0],       // cookie of eight
+                  @"supporter": @[@8, @0.11, @0, @0.8],       // flower
+                  @"old":       @[@4, @0.12, @(M_PI), @0.7],  // puffy square
+                  @"bughunter": @[@4, @0.20, @(M_PI), @0.6],  // four-leaf clover
+                  @"tester":    @[@4, @0.14, @(M_PI), @0.7],
+                  @"manager":   @[@4, @0.12, @(M_PI), @0.8],
+                  @"helper":    @[@8, @0.14, @0, @1.6],       // sunny
+                  @"idea":      @[@8, @0.06, @0, @0.7],       // puffy
+                  @"media":     @[@10, @0.20, @0, @3.0],      // burst
+                  @"dolbaeb":   @[@16, @0.18, @0, @3.0] };
     });
+    NSArray *w = wavy[bid];
+    if (w) return CLDWavyShape(r, [w[0] intValue], [w[1] doubleValue], [w[2] doubleValue], [w[3] doubleValue]);
+    CGFloat side = MIN(r.size.width, r.size.height);
+    if ([bid isEqualToString:@"friend"]) return [UIBezierPath bezierPathWithOvalInRect:r];
+    if ([bid isEqualToString:@"sweet"]) return CLDArchShape(r, 0.5);
+    if ([bid isEqualToString:@"zhyrny"]) return CLDArchShape(r, 0.42);
+    if ([bid isEqualToString:@"promocoder"] || [bid isEqualToString:@"promocoder_secret"])
+        return [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:side * 0.28];
+    if ([bid isEqualToString:@"burgerking"]) return CLDRoundedPolygon(r, 6, -M_PI_2, 0.22);
+    if ([bid isEqualToString:@"artist"]) {   // a pill lying from the lower left to the upper right
+        CGFloat len = side * 1.18, thick = side * 0.66;
+        UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(-len / 2, -thick / 2, len, thick) cornerRadius:thick / 2];
+        [p applyTransform:CGAffineTransformMakeRotation(-M_PI_4)];
+        [p applyTransform:CGAffineTransformMakeTranslation(CGRectGetMidX(r), CGRectGetMidY(r))];
+        return p;
+    }
+    return nil;
 }
-
-static CAGradientLayer *CLDChipGradient(CLDBadgeDef *d) {
-    CAGradientLayer *g = [CAGradientLayer layer];
-    g.colors = @[ (id)[CLDTheme colorFromHex:d.c1].CGColor, (id)[CLDTheme colorFromHex:d.c2].CGColor ];
-    g.startPoint = CGPointMake(0, 0);
-    g.endPoint = CGPointMake(1, 1);
-    return g;
+UIBezierPath *CLDCoverShape(NSString *bid, CGRect r) {   // the same shapes for pictures that are not badges (the player's cover)
+    BOOL was = gShapesForAll;
+    gShapesForAll = YES;
+    UIBezierPath *p = CLDBadgeShape(bid, r);
+    gShapesForAll = was;
+    return p;
 }
-
-void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
 // 2.1.22 (owner: «сделай, что бейджи листаются, но только если их, например, «6+»»): a row with more badges than room
 // fills the room and scrolls sideways under a finger (the chips sit in a clipping strip, so the particles above the row
 // are not cut off); «+N» is left only for a room too small for two badges.
@@ -332,6 +570,7 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
     UIView *_strip;          // 2.1.22: holds the chips, clips them while the row scrolls
     CGFloat _scroll, _panFrom;
     BOOL _scrolls, _panning;
+    CGFloat _room;           // the width the last -widthForHeight:maxWidth: was asked for
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -362,57 +601,68 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
 
 - (void)applyBadges:(NSArray<CLDBadgeDef *> *)defs {
     BOOL same = defs.count == _defs.count;
-    for (NSUInteger i = 0; same && i < defs.count; i++)
-        same = [defs[i].bid isEqualToString:_defs[i].bid] && defs[i].c1 == _defs[i].c1 &&
-               (defs[i].imageURL == _defs[i].imageURL || [defs[i].imageURL isEqualToString:_defs[i].imageURL]);
+    for (NSUInteger i = 0; same && i < defs.count; i++) same = [CLDBadgeKey(defs[i]) isEqualToString:CLDBadgeKey(_defs[i])];
     _defs = [defs copy];
     self.hidden = defs.count == 0;
-    @try { CLDBadgeParticles(self, _defs); } @catch (__unused NSException *e) {}
     if (same) return;   // called on every layout pass; rebuild only on change
     for (UIView *c in _chips) [c removeFromSuperview];
     [_chips removeAllObjects];
     for (CLDBadgeDef *def in defs) {
+        // a plain view with the picture in its layer: no image view of TikTok's or the mod's rules for them touches it
         UIView *chip = [UIView new];
-        chip.clipsToBounds = YES;
-        [chip.layer addSublayer:CLDChipGradient(def)];
-        UIImageView *glyph = [UIImageView new];
-        glyph.tintColor = UIColor.whiteColor;
-        glyph.contentMode = UIViewContentModeScaleAspectFit;   // 2.1.62 (owner: «бейджи всё так же растягивает»): never filled and cut
-        glyph.clipsToBounds = YES;
-        CLDSetGlyph(glyph, def);
-        [chip addSubview:glyph];
+        chip.layer.contentsGravity = kCAGravityResize;
         chip.isAccessibilityElement = YES;
         chip.accessibilityLabel = def.title;
         chip.accessibilityTraits = UIAccessibilityTraitButton;
         [_strip addSubview:chip];
         [_chips addObject:chip];
+        __weak typeof(self) ws = self;
+        CLDBadgeWhenHere(def, ^{ [ws pictureCame:def]; });
     }
+    _scroll = 0;
     [self setNeedsLayout];
+}
+// A badge's own picture has come: it may be wider or narrower than the sign that stood for it.
+- (void)pictureCame:(CLDBadgeDef *)def {
+    if (![_defs containsObject:def]) return;
+    CGFloat h = self.bounds.size.height, w = h > 0 && _room > 0 ? [self widthForHeight:h maxWidth:_room] : 0;
+    if (w > 0 && fabs(w - self.bounds.size.width) > 0.2) { CGRect f = self.frame; f.size.width = w; self.frame = f; }
+    [self setNeedsLayout];
+    [self.superview setNeedsLayout];
 }
 
 // 2.1.48 (owner: «как должны отображаться бейджики в профиле: если их больше двух, первый и второй отображаются, а
 // остальные сворачиваются в такие точки, и при нажатии — окно», photo 25): two chips and a dots chip, everywhere.
 // 2.1.54 (owner: «убери эти точки вместо бейджей, сделай как раньше» / «сделай, что точки вместо значков можно
 // вырубить»): the folding is a switch now (badges.fold, off by default) and its dots show every badge's colours.
-- (BOOL)folds { return _defs.count > 2 && [CLDSettings.shared boolForKey:@"badges.fold"]; }
+// 2.1.126 (owner 10.12: «как у эталона сделай такие же кружки, если значков много»): as the reference — from three badges on,
+// the first stays and the rest become one chip of four circles in a diagonal blend of their colours; on by default.
+// 18.12 (the kit, 4/9: «от трёх оставь первый, остальные всегда сверни в точки без переключателя badges.fold»): always.
+- (BOOL)folds { return _defs.count > 2; }
+- (CGFloat)widthOfFirst:(NSUInteger)n height:(CGFloat)h {   // n badges with the gaps between them
+    CGFloat w = 0;
+    for (NSUInteger i = 0; i < n && i < _defs.count; i++) w += CLDBadgeWidth(_defs[i], h) + (i ? CLDGap(h) : 0);
+    return w;
+}
 - (NSUInteger)fitCount:(CGFloat)h maxWidth:(CGFloat)maxW {
-    if ([self folds]) return MIN((NSUInteger)2, maxW >= 3 * (h + CLDGap(h)) - CLDGap(h) ? 2 : maxW >= 2 * (h + CLDGap(h)) - CLDGap(h) ? 1 : 0);
+    if ([self folds]) return maxW >= [self widthOfFirst:1 height:h] + CLDGap(h) + h ? 1 : 0;
     NSUInteger n = _defs.count;
-    CGFloat step = h + CLDGap(h);
-    CGFloat all = n ? n * step - CLDGap(h) : 0;
-    if (all <= maxW) return n;
-    // Not all fit: with room for two or more the row scrolls (all chips, 2.1.22); with less, «+N» only.
-    return maxW >= 2 * step - CLDGap(h) ? n : 0;
+    if ([self widthOfFirst:n height:h] <= maxW) return n;
+    if (n == 1) return maxW >= h - 0.5 ? 1 : 0;   // one wide badge in a narrow place: drawn smaller, never swapped for a dot
+    // Not all fit: with room for two or more the row scrolls (all chips, 2.1.22); with less, the dots only.
+    return n > 2 && maxW >= [self widthOfFirst:2 height:h] ? n : 0;
 }
 
 - (CGFloat)widthForHeight:(CGFloat)h maxWidth:(CGFloat)maxW {
     NSUInteger n = _defs.count;
+    _room = maxW;
     if (!n || h <= 0) return 0;
-    if ([self folds]) { NSUInteger k = [self fitCount:h maxWidth:maxW]; return maxW >= h ? (k + 1) * (h + CLDGap(h)) - CLDGap(h) : 0; }
+    maxW += 0.01;
     NSUInteger k = [self fitCount:h maxWidth:maxW];
-    CGFloat all = n * (h + CLDGap(h)) - CLDGap(h);
-    if (k == n) return MIN(all, floor(maxW));   // all of them, or as many as the room shows (the rest scrolls)
-    return maxW >= h ? h : 0;   // only "+N"
+    if (n == 1 && k == 1 && [self widthOfFirst:1 height:h] > maxW) return h;
+    if (![self folds] && k == n) return MIN([self widthOfFirst:n height:h], floor(maxW));   // all of them, or as many as the room shows (the rest scrolls)
+    if (k == 1) return [self widthOfFirst:1 height:h] + CLDGap(h) + h;
+    return maxW >= h ? h : 0;   // the dots alone
 }
 
 - (CGFloat)widthForHeight:(CGFloat)h { return [self widthForHeight:h maxWidth:CGFLOAT_MAX]; }
@@ -422,76 +672,66 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
     CGFloat h = self.bounds.size.height;
     if (h <= 0) return;
     _visible = [self fitCount:h maxWidth:self.bounds.size.width + 0.5];
-    CGFloat allW = _defs.count * (h + CLDGap(h)) - CLDGap(h);
-    _scrolls = _visible == _defs.count && allW > self.bounds.size.width + 0.5;
+    CGFloat allW = [self widthOfFirst:_defs.count height:h];
+    _scrolls = _defs.count > 1 && _visible == _defs.count && allW > self.bounds.size.width + 0.5;
     if (!_scrolls) _scroll = 0;
     else if (!_panning) _scroll = MAX(0, MIN(_scroll, allW - self.bounds.size.width));
-    // the strip reaches a little above and below the row: the bigger pictures of other mods' badges are not cut
-    CGFloat pad = round(h * 0.2);
-    _strip.frame = CGRectInset(self.bounds, 0, -pad);
+    _strip.frame = self.bounds;
     _strip.clipsToBounds = _scrolls;
-    CGFloat x = -_scroll, g = floor(h * 0.58);
+    CGFloat x = -_scroll;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     for (NSUInteger i = 0; i < _chips.count; i++) {
         UIView *chip = _chips[i];
         chip.hidden = i >= _visible;
         if (chip.hidden) continue;
-        chip.frame = CGRectMake(x, pad, h, h);
-        // 0.45 redesign (owner, photo 14): no circle — the badge IS its glyph, filled with the
-        // badge's gradient (a picture badge shows its picture with soft corners).
-        chip.layer.cornerRadius = 0;
-        chip.clipsToBounds = NO;
-        CALayer *grad = chip.layer.sublayers.firstObject;
-        UIImageView *glyph = (UIImageView *)chip.subviews.firstObject;
-        if (glyph.tag == 2 || !glyph.image.CGImage) {
-            grad.hidden = glyph.tag == 2;
-            glyph.hidden = NO;
-            grad.frame = chip.bounds;
-            grad.cornerRadius = h / 2.0;
-            glyph.frame = glyph.tag == 2 ? chip.bounds : CGRectMake((h - g) / 2.0, (h - g) / 2.0, g, g);
-            glyph.layer.cornerRadius = glyph.tag == 2 ? h * 0.22 : 0;
-            // 0.101 (owner: «бейджи эталон слишком мелкие по сравнению с обычными»): the reference's pictures carry their own
-            // transparent margin, so they are drawn ~30 % bigger than the chip (centred, nothing clips them).
-            if (glyph.tag == 2 && i < _defs.count && _defs[i].external) {
-                CGFloat e = round(h * 0.15);
-                glyph.frame = CGRectInset(chip.bounds, -e, -e);
-                glyph.layer.cornerRadius = 0;
-            }
-        } else {
-            grad.hidden = NO;
-            grad.cornerRadius = 0;
-            grad.frame = chip.bounds;
-            CALayer *m = grad.mask ?: [CALayer layer];
-            m.frame = grad.bounds;
-            m.contents = (__bridge id)glyph.image.CGImage;
-            m.contentsGravity = kCAGravityResizeAspect;
-            m.contentsScale = glyph.image.scale;
-            grad.mask = m;
-            glyph.hidden = YES;
+        CGFloat w = CLDBadgeWidth(_defs[i], h), bh = h, bx = x, by = 0;
+        if (_defs.count == 1) {   // a box of a fixed size (menus): the badge whole, in its middle
+            CGFloat room = self.bounds.size.width;
+            if (w > room + 0.5) { bh = CLDPixel(h * room / w); w = room; by = CLDPixel((h - bh) / 2); }
+            bx = CLDPixel(MAX(0, (room - w) / 2));
         }
-        x += h + CLDGap(h);
+        UIImage *shot = CLDBadgeShot(_defs[i], bh, NULL);
+        chip.frame = CGRectMake(bx, by, w, bh);
+        if (chip.layer.contents != (__bridge id)shot.CGImage) { chip.layer.contents = (__bridge id)shot.CGImage; chip.layer.contentsScale = shot.scale ?: 1; }
+        x += w + CLDGap(h);
     }
     [CATransaction commit];
     NSUInteger rest = _defs.count - _visible;
-    if ([self folds]) {
+    // 2.1.138 (owner 15.12, Saved 324914: «везде замени «2+», где значки не вмещаются, на точки значков»)
+    if ([self folds] || rest > 0) {
         _more.hidden = YES;
         _dots.hidden = NO;
         _dots.frame = CGRectMake(x, 0, h, h);
-        // every badge the user has, one dot each: 2×2 up to four, 3×3 up to nine
-        NSUInteger n = MIN((NSUInteger)9, _defs.count), side = n > 4 ? 3 : 2;
-        while (_dots.subviews.count < 9) [_dots addSubview:[UIView new]];
-        CGFloat gap = floor(h * (side == 3 ? 0.08 : 0.12)), d = floor((h - gap * (side - 1)) / side);
-        CGFloat off = floor((h - (d * side + gap * (side - 1))) / 2);
-        for (NSUInteger i = 0; i < 9; i++) {
-            UIView *dot = _dots.subviews[i];
-            CLDBadgeDef *def = i < n ? _defs[i] : nil;
-            dot.hidden = def == nil;
-            if (!def) continue;
-            dot.frame = CGRectMake(off + (i % side) * (d + gap), off + (i / side) * (d + gap), d, d);
-            dot.layer.cornerRadius = d / 2;
-            dot.backgroundColor = [CLDTheme colorFromHex:def.hasTint ? def.tintHex : def.c1];
+        // 2.1.127 (owner 10.12: «если у тебя в точки скрыто два бейджа, то должно быть две точки + они под цвет бейджей»): one
+        // circle per folded badge (four at most), each in its badge's colour, in the reference's square — 86 % of the row,
+        // radius 22 % of it, centres half of it apart: two side by side, three as two over one, four as a square
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        for (UIView *dot in _dots.subviews) dot.hidden = YES;   // the old per-badge dots
+        for (CALayer *l in [_dots.layer.sublayers copy]) if ([l.name hasPrefix:@"cld.badgeDot"]) [l removeFromSuperlayer];
+        NSMutableArray<UIColor *> *cols = [NSMutableArray array];
+        for (NSUInteger i = _visible; i < _defs.count && cols.count < 4; i++) {
+            CLDBadgeDef *def = _defs[i];
+            UIColor *c = [CLDTheme colorFromHex:def.hasTint ? def.tintHex : def.c1];
+            [cols addObject:c ? [c colorWithAlphaComponent:1] : [UIColor colorWithRed:0x8D / 255.0 green:0xD1 / 255.0 blue:0xB0 / 255.0 alpha:1]];   // #8DD1B0
         }
+        CGFloat side = h * 0.86, left = (h - side) / 2, r = side * 0.22, step = side * 0.5;
+        NSUInteger n = cols.count;
+        for (NSUInteger i = 0; i < n; i++) {
+            CGFloat cx, cy;
+            if (n == 1) { cx = side * 0.5; cy = side * 0.5; }
+            else if (n == 2) { cx = side * 0.25 + i * step; cy = side * 0.5; }
+            else if (n == 3) { cx = i < 2 ? side * 0.25 + i * step : side * 0.5; cy = i < 2 ? side * 0.25 : side * 0.75; }
+            else { cx = side * 0.25 + (i % 2) * step; cy = side * 0.25 + (i / 2) * step; }
+            CAShapeLayer *d = [CAShapeLayer layer];
+            d.name = @"cld.badgeDot";
+            d.frame = CGRectMake(left, left, side, side);
+            d.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - r, cy - r, r * 2, r * 2)].CGPath;
+            d.fillColor = cols[i].CGColor;
+            [_dots.layer addSublayer:d];
+        }
+        [CATransaction commit];
         return;
     }
     _dots.hidden = YES;
@@ -512,7 +752,7 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
 }
 - (void)cldPan:(UIPanGestureRecognizer *)p {
     CGFloat h = self.bounds.size.height;
-    CGFloat allW = _defs.count * (h + CLDGap(h)) - CLDGap(h), room = MAX(0, allW - self.bounds.size.width);
+    CGFloat allW = [self widthOfFirst:_defs.count height:h], room = MAX(0, allW - self.bounds.size.width);
     if (p.state == UIGestureRecognizerStateBegan) { _panFrom = _scroll; _panning = YES; }
     CGFloat want = _panFrom - [p translationInView:self].x;
     if (want < 0) want = -sqrt(-want) * 2;                 // a little give past the ends
@@ -537,8 +777,9 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
 - (void)cldTap:(UITapGestureRecognizer *)t {
     if (!_defs.count) return;
     CGFloat x = [t locationInView:self].x, h = self.bounds.size.height;
-    NSUInteger i = (NSUInteger)MAX(0, floor((x + _scroll) / (h + CLDGap(h))));
-    if ([self folds] && i >= _visible) { [CLDBadgeCard showList:_defs]; return; }
+    NSUInteger i = 0;
+    while (i < _visible && x + _scroll > [self widthOfFirst:i + 1 height:h] + CLDGap(h) / 2) i++;
+    if (_visible < _defs.count && i >= _visible) { [CLDBadgeCard showList:[_defs subarrayWithRange:NSMakeRange(_visible, _defs.count - _visible)]]; return; }   // the folded ones
     [CLDBadgeCard showBadges:_defs startingAt:MIN(i, _defs.count - 1)];
 }
 
@@ -546,206 +787,10 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
 
 #pragma mark - Card
 
-@interface CLDBadgeCardView : UIView
-@end
-
-@implementation CLDBadgeCardView {
-    NSArray<CLDBadgeDef *> *_defs;
-    NSUInteger _index;
-    UIView *_dim, *_card, *_icon;
-    CAGradientLayer *_iconGrad, *_glow;
-    UIImageView *_glyph;
-    UILabel *_title, *_desc, *_meta, *_pager;
-}
-
-- (instancetype)initWithDefs:(NSArray<CLDBadgeDef *> *)defs index:(NSUInteger)index frame:(CGRect)frame {
-    if ((self = [super initWithFrame:frame])) {
-        _defs = defs; _index = index;
-        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        _dim = [[UIView alloc] initWithFrame:self.bounds];
-        _dim.autoresizingMask = self.autoresizingMask;
-        _dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
-        [_dim addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismiss)]];
-        [self addSubview:_dim];
-
-        CLDTheme *t = CLDTheme.shared;
-        _card = [UIView new];
-        _card.backgroundColor = t.surface;
-        _card.layer.cornerRadius = 30;
-        _card.layer.cornerCurve = kCACornerCurveContinuous;
-        _card.clipsToBounds = YES;
-        [self addSubview:_card];
-        _glow = [CAGradientLayer layer];
-        _glow.type = kCAGradientLayerRadial;
-        _glow.startPoint = CGPointMake(0.5, 0.0);
-        _glow.endPoint = CGPointMake(1.1, 0.9);
-        [_card.layer addSublayer:_glow];
-
-        _icon = [UIView new];
-        _icon.layer.cornerRadius = 38;
-        _icon.clipsToBounds = YES;
-        _iconGrad = [CAGradientLayer layer];
-        _iconGrad.startPoint = CGPointMake(0, 0); _iconGrad.endPoint = CGPointMake(1, 1);
-        [_icon.layer addSublayer:_iconGrad];
-        _glyph = [UIImageView new];
-        _glyph.contentMode = UIViewContentModeScaleAspectFit;
-        _glyph.tintColor = UIColor.whiteColor;
-        [_icon addSubview:_glyph];
-        [_card addSubview:_icon];
-
-        _title = [UILabel new];
-        _title.font = [t displayFontOfSize:24 weight:UIFontWeightHeavy];
-        _title.textColor = t.textPrimary;
-        _title.textAlignment = NSTextAlignmentCenter;
-        _desc = [UILabel new];
-        _desc.font = [t bodyFontOfSize:15 weight:UIFontWeightRegular];
-        _desc.textColor = t.textMuted;
-        _desc.numberOfLines = 0;
-        _desc.textAlignment = NSTextAlignmentCenter;
-        _meta = [UILabel new];
-        _meta.font = [t bodyFontOfSize:13 weight:UIFontWeightSemibold];
-        _meta.textColor = t.accentBright;
-        _meta.numberOfLines = 0;
-        _meta.textAlignment = NSTextAlignmentCenter;
-        _pager = [UILabel new];
-        _pager.font = [t bodyFontOfSize:12 weight:UIFontWeightMedium];
-        _pager.textColor = t.textMuted;
-        _pager.textAlignment = NSTextAlignmentCenter;
-        for (UIView *v in @[_title, _desc, _meta, _pager]) [_card addSubview:v];
-
-        // Several badges: swipe sideways between them.
-        for (NSNumber *dir in @[@(UISwipeGestureRecognizerDirectionLeft), @(UISwipeGestureRecognizerDirectionRight)]) {
-            UISwipeGestureRecognizer *s = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(swipe:)];
-            s.direction = dir.unsignedIntegerValue;
-            [_card addGestureRecognizer:s];
-        }
-        [_card addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismiss)]];
-        [self fill];
-    }
-    return self;
-}
-
-- (void)fill {
-    CLDBadgeDef *d = _defs[_index];
-    UIColor *c1 = [CLDTheme colorFromHex:d.c1], *c2 = [CLDTheme colorFromHex:d.c2];
-    _iconGrad.colors = @[ (id)c1.CGColor, (id)c2.CGColor ];
-    _glow.colors = @[ (id)[c1 colorWithAlphaComponent:0.35].CGColor, (id)[c2 colorWithAlphaComponent:0.0].CGColor ];
-    CLDSetGlyph(_glyph, d);
-    _title.text = d.title;
-    _desc.text = d.desc.length ? d.desc : CLDL(@"Кастомный бейдж skytok.");
-    NSMutableArray *meta = [NSMutableArray array];
-    // 2.1.4 (owner: «на бейдже при нажатии НЕ показывается, кто выдал — видно только в админ-панели»).
-    if (d.grantedAt) {
-        NSDateFormatter *f = [NSDateFormatter new];
-        f.locale = [NSLocale localeWithLocaleIdentifier:@"ru_RU"];
-        f.dateFormat = @"d MMMM yyyy";
-        [meta addObject:[CLDL(@"Дата: ") stringByAppendingString:[f stringFromDate:d.grantedAt]]];
-    }
-    // 0.99 (owner): another mod's badge has no grant history here — it says whose it is instead of a date.
-    if (d.external) _meta.text = CLDL(@"Значок другого мода");
-    else _meta.text = meta.count ? [meta componentsJoinedByString:@"\n"] : CLDL(@"Выдан до появления истории выдачи");
-    _pager.text = nil;   // 2.1.4: one badge per card, no paging
-    [self setNeedsLayout];
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CGFloat w = MIN(self.bounds.size.width - 48, 340), pad = 24, inner = w - pad * 2;
-    CGFloat y = 30;
-    _icon.frame = CGRectMake((w - 76) / 2.0, y, 76, 76);
-    // 0.48 (owner: the card still showed the old round chip): like the badge row — the glyph
-    // itself filled with the badge's gradient, a picture badge with soft corners, no circle.
-    _icon.layer.cornerRadius = 0;
-    _icon.clipsToBounds = NO;
-    _iconGrad.frame = _icon.bounds;
-    if (_glyph.tag == 2 || !_glyph.image.CGImage) {
-        _iconGrad.hidden = _glyph.tag == 2;
-        _iconGrad.mask = nil;
-        _iconGrad.cornerRadius = _icon.bounds.size.width / 2.0;
-        _glyph.hidden = NO;
-        _glyph.frame = _glyph.tag == 2 ? _icon.bounds : CGRectInset(_icon.bounds, 19, 19);
-        _glyph.contentMode = _glyph.tag == 2 ? UIViewContentModeScaleAspectFill : UIViewContentModeScaleAspectFit;
-        _glyph.clipsToBounds = YES;
-        _glyph.layer.cornerRadius = _glyph.tag == 2 ? _glyph.bounds.size.width * 0.22 : 0;
-    } else {
-        _iconGrad.hidden = NO;
-        _iconGrad.cornerRadius = 0;
-        CALayer *m = _iconGrad.mask ?: [CALayer layer];
-        m.frame = _iconGrad.bounds;
-        m.contents = (__bridge id)_glyph.image.CGImage;
-        m.contentsGravity = kCAGravityResizeAspect;
-        _iconGrad.mask = m;
-        _glyph.hidden = YES;
-    }
-    y += 76 + 18;
-    _title.frame = CGRectMake(pad, y, inner, 30); y += 36;
-    CGFloat dh = [_desc sizeThatFits:CGSizeMake(inner, CGFLOAT_MAX)].height;
-    _desc.frame = CGRectMake(pad, y, inner, dh); y += dh + 14;
-    CGFloat mh = [_meta sizeThatFits:CGSizeMake(inner, CGFLOAT_MAX)].height;
-    _meta.frame = CGRectMake(pad, y, inner, mh); y += mh + (_pager.text ? 12 : 26);
-    if (_pager.text) { _pager.frame = CGRectMake(pad, y, inner, 16); y += 16 + 18; }
-    _card.bounds = CGRectMake(0, 0, w, y);
-    _card.center = CGPointMake(self.bounds.size.width / 2.0, self.bounds.size.height / 2.0);
-    _glow.frame = _card.bounds;
-}
-
-- (void)swipe:(UISwipeGestureRecognizer *)s {
-    if (_defs.count < 2) return;
-    BOOL next = s.direction == UISwipeGestureRecognizerDirectionLeft;
-    _index = (_index + (next ? 1 : _defs.count - 1)) % _defs.count;
-    [[UISelectionFeedbackGenerator new] selectionChanged];
-    CGFloat dx = next ? -24 : 24;
-    [UIView animateWithDuration:0.12 animations:^{
-        self->_card.alpha = 0.0; self->_card.transform = CGAffineTransformMakeTranslation(dx, 0);
-    } completion:^(__unused BOOL f) {
-        [self fill];
-        [self layoutIfNeeded];
-        self->_card.transform = CGAffineTransformMakeTranslation(-dx, 0);
-        [UIView animateWithDuration:0.32 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.4 options:0 animations:^{
-            self->_card.alpha = 1; self->_card.transform = CGAffineTransformIdentity;
-        } completion:nil];
-    }];
-}
-
-- (void)present {
-    [self layoutIfNeeded];
-    _dim.alpha = 0;
-    _card.alpha = 0;
-    _card.transform = CGAffineTransformMakeScale(0.86, 0.86);
-    _icon.transform = CGAffineTransformMakeScale(0.4, 0.4);
-    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-    [UIView animateWithDuration:0.25 animations:^{ self->_dim.alpha = 1; }];
-    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0.5 options:0 animations:^{
-        self->_card.alpha = 1; self->_card.transform = CGAffineTransformIdentity;
-    } completion:nil];
-    [UIView animateWithDuration:0.6 delay:0.08 usingSpringWithDamping:0.55 initialSpringVelocity:0.8 options:0 animations:^{
-        self->_icon.transform = CGAffineTransformIdentity;
-    } completion:nil];
-}
-
-- (void)dismiss {
-    [UIView animateWithDuration:0.2 animations:^{
-        self->_dim.alpha = 0; self->_card.alpha = 0;
-        self->_card.transform = CGAffineTransformMakeScale(0.92, 0.92);
-    } completion:^(__unused BOOL f) { [self removeFromSuperview]; }];
-}
-
-@end
-
-// A picture of `img` size inside a box of `box`, its proportions kept, centred.
-static CGRect CLDFitRect(CGSize img, CGSize box) {
-    if (img.width <= 0 || img.height <= 0) return CGRectMake(0, 0, box.width, box.height);
-    CGFloat k = MIN(box.width / img.width, box.height / img.height);
-    CGFloat w = img.width * k, h = img.height * k;
-    return CGRectMake((box.width - w) / 2, (box.height - h) / 2, w, h);
-}
-// The badge's picture as the card shows it: a glyph filled with its gradient, or its own picture.
-static UIImage *CLDBadgePicture(CLDBadgeDef *d, CGFloat side) {
-    UIImageView *probe = [UIImageView new];
-    CLDSetGlyph(probe, d);
-    UIImage *pic = probe.image;
-    if (!pic || probe.tag == 2) return [pic imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-    pic = CLDBadgeSymbol(d, side) ?: pic;
+// The badge's sign filled with its gradient.
+static UIImage *CLDGlyphPicture(CLDBadgeDef *d, CGFloat side) {
+    UIImage *pic = CLDBadgeSymbol(d, side);
+    if (!pic.CGImage) return nil;
     UIColor *c1 = [CLDTheme colorFromHex:d.c1], *c2 = [CLDTheme colorFromHex:d.c2];
     CGSize sz = CGSizeMake(side, side);
     return [[[[UIGraphicsImageRenderer alloc] initWithSize:sz] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
@@ -760,6 +805,21 @@ static UIImage *CLDBadgePicture(CLDBadgeDef *d, CGFloat side) {
         CGContextDrawLinearGradient(c, g, CGPointZero, CGPointMake(sz.width, sz.height), 0);
         CGGradientRelease(g); CGColorSpaceRelease(cs);
     }] imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+
+// 2.1.106 (owner: «в админ-панели не поменялись иконки бейджей»): the admin lists showed the bare one-colour symbol; they
+// take the profile's picture now (the drawing, the gradient glyph or the custom picture), fitted into a `side` box.
+UIImage *CLDBadgeFit(UIImage *pic, CGFloat side) {
+    if (!pic || side <= 0) return nil;
+    CGSize sz = CGSizeMake(side, side);
+    return [[[[UIGraphicsImageRenderer alloc] initWithSize:sz] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
+        [pic drawInRect:CLDFitRect(pic.size, sz)];
+    }] imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+UIImage *CLDBadgeIcon(CLDBadgeDef *d, CGFloat side) {
+    CLDBadgeSource *s = CLDBadgeSourceOf(d, NULL);
+    CGSize box = CGSizeMake(side, side);
+    return s ? CLDBadgeDraw(s, box, CLDFitRect(s.image.size, box)) : nil;
 }
 
 // 2.1.48 (photo 25): «Значки» — every badge of a profile in a centred Material 3 dialog, five a page, «‹ 1 / 2 ›», «Понятно».
@@ -844,7 +904,9 @@ static const NSUInteger kPerPage = 5;
     _page = MIN(_page, pages - 1);
     for (NSUInteger i = _page * kPerPage; i < MIN(_defs.count, (_page + 1) * kPerPage); i++) {
         CLDBadgeDef *d = _defs[i];
-        UIImageView *icon = [[UIImageView alloc] initWithImage:CLDBadgePicture(d, 40)];
+        UIImageView *icon = [[UIImageView alloc] initWithImage:CLDBadgeIcon(d, 40)];
+        __weak UIImageView *wi = icon;
+        CLDBadgeWhenHere(d, ^{ wi.image = CLDBadgeIcon(d, 40); });
         icon.contentMode = UIViewContentModeScaleAspectFit;
         [icon.widthAnchor constraintEqualToConstant:40].active = YES;
         [icon.heightAnchor constraintEqualToConstant:40].active = YES;
@@ -935,29 +997,7 @@ static const NSUInteger kPerPage = 5;
     // 2.1.17 (owner: «переделай плашки при нажатии на бейджи, сделай более MD3 и не слопно»): the badge in the shared
     // Material 3 info card — its own picture (a glyph in its gradient), its name, what it is for, when it was given.
     CLDBadgeDef *d = defs.firstObject;
-    UIImageView *probe = [UIImageView new];
-    CLDSetGlyph(probe, d);
-    UIImage *pic = probe.image;
-    if (pic && probe.tag != 2) {   // a glyph: drawn in the badge's own gradient, as big as the popup shows it
-        pic = CLDBadgeSymbol(d, 96) ?: pic;
-        UIColor *c1 = [CLDTheme colorFromHex:d.c1], *c2 = [CLDTheme colorFromHex:d.c2];
-        CGSize sz = CGSizeMake(96, 96);
-        pic = [[[UIGraphicsImageRenderer alloc] initWithSize:sz] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-            CGContextRef c = ctx.CGContext;
-            UIImage *m = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-            CGRect r = CLDFitRect(m.size, sz);   // 2.1.52 (owner: «изображение бейджа растянуто»): the glyph's own proportions
-            CGContextSaveGState(c);
-            CGContextTranslateCTM(c, 0, sz.height); CGContextScaleCTM(c, 1, -1);
-            CGContextClipToMask(c, r, m.CGImage);
-            CGContextScaleCTM(c, 1, -1); CGContextTranslateCTM(c, 0, -sz.height);
-            CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-            CGGradientRef g = CGGradientCreateWithColors(cs, (__bridge CFArrayRef)@[(id)c1.CGColor, (id)c2.CGColor], NULL);
-            CGContextDrawLinearGradient(c, g, CGPointZero, CGPointMake(sz.width, sz.height), 0);
-            CGGradientRelease(g); CGColorSpaceRelease(cs);
-            CGContextRestoreGState(c);
-        }];
-        pic = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-    } else pic = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    UIImage *pic = CLDBadgeIcon(d, 96);
     NSMutableArray *meta = [NSMutableArray array];
     if (d.grantedAt) {
         NSDateFormatter *f = [NSDateFormatter new];
@@ -966,7 +1006,7 @@ static const NSUInteger kPerPage = 5;
         [meta addObject:[CLDL(@"Выдан: ") stringByAppendingString:[f stringFromDate:d.grantedAt]]];
     } else if (d.external) [meta addObject:CLDL(@"Значок другого мода")];
     if ([d.bid isEqualToString:@"supporter"]) [meta addObject:CLDL(@"Вместе с ним — рамка «Ангельское свечение».")];
-    [CLDInfoCard showWithIcon:pic tint:[CLDTheme colorFromHex:d.c1] title:d.title
+    [CLDInfoCard showCenteredWithIcon:pic tint:[CLDTheme colorFromHex:d.c1] title:d.title
                          body:d.desc.length ? d.desc : CLDL(@"Кастомный бейдж SkyTok.") details:meta];
     (void)win;
 }

@@ -24,6 +24,7 @@
 #import "Claudetok.h"
 #import "CLDSettings.h"
 #import "CLDLogger.h"
+#import "CLDRegistry.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 
@@ -216,11 +217,18 @@ static NSArray *CLDFilterFeedOnly(NSArray *list) {
     id blockedObj = [st objectForKey:@"feed.blockedAuthors"];
     NSSet *blocked = [blockedObj isKindOfClass:NSArray.class] && [blockedObj count] ? [NSSet setWithArray:blockedObj] : nil;
     BOOL mixes = [st boolForKey:@"feed.hideMixes"], seen = [st boolForKey:@"feed.noRepeats"];
-    if ((!blocked && !mixes && !seen) || ![list isKindOfClass:NSArray.class] || !list.count) return list;
+    // 2.1.93 (owner: «дата и регион с эталона полностью, и её переключатели»): the reference's «Фильтр по дате» — nothing older
+    // than 6 h … a week, counted back from now. One's own posts, LIVE rooms and adverts are never left out.
+    NSInteger maxAge = [st integerForKey:@"feed.maxAgeHours"];
+    if (maxAge < 0 || maxAge > 24 * 365) maxAge = 0;
+    if ((!blocked && !mixes && !seen && !maxAge) || ![list isKindOfClass:NSArray.class] || !list.count) return list;
+    NSString *me = maxAge ? CLDRegistry.shared.currentUID : nil;
+    double now = NSDate.date.timeIntervalSince1970;
     if (seen) CLDSeenLoad();
+    static int pages; if (pages++ < 2) CLDLog(@"feed filter: a feed page of %lu, %lu videos remembered as seen", (unsigned long)list.count, (unsigned long)gSeen.count);
     Class awemeCls = objc_getClass("AWEAwemeModel");
     NSMutableArray *kept = [NSMutableArray arrayWithCapacity:list.count];
-    NSUInteger byAuthor = 0, byMix = 0, bySeen = 0;
+    NSUInteger byAuthor = 0, byMix = 0, bySeen = 0, byAge = 0;
     for (id a in list) {
         if ([a isKindOfClass:awemeCls]) {
             NSString *h = blocked ? CLDAuthorHandle(a) : nil;
@@ -228,12 +236,23 @@ static NSArray *CLDFilterFeedOnly(NSArray *list) {
             if (mixes && CLDInMix(a)) { byMix++; continue; }
             NSString *aid = seen ? CLDAwemeID(a) : nil;
             if (aid && [gSeen containsObject:aid] && ![gRecentShown containsObject:aid]) { bySeen++; continue; }
+            if (maxAge && !CLDIsAd(a) && !CLDIsLive(a)) {
+                id c = nil;
+                @try { c = [a valueForKey:@"createTime"]; } @catch (__unused NSException *e) {}
+                double t = [c respondsToSelector:@selector(doubleValue)] ? [c doubleValue] : 0;
+                if (t > 1e11) t /= 1000;
+                NSString *uid = nil;
+                @try { id u = [a valueForKey:@"author"]; id v = [u valueForKey:@"uid"]; uid = [v isKindOfClass:NSString.class] ? v : [v respondsToSelector:@selector(stringValue)] ? [v stringValue] : nil; } @catch (__unused NSException *e) {}
+                NSString *aid2 = CLDAwemeID(a);
+                BOOL mine = me.length && [uid isEqualToString:me], playing = aid2 && [gRecentShown containsObject:aid2];
+                if (t > 1e9 && now - t > maxAge * 3600.0 && !mine && !playing) { byAge++; continue; }
+            }
         }
         [kept addObject:a];
     }
     if (kept.count == list.count) return list;
     if (kept.count == 0) return list;   // never an empty feed page (TikTok would stop loading)
-    static int n; if (n++ < 8) CLDLog(@"feed filter: authors %lu, mixes %lu, already seen %lu", (unsigned long)byAuthor, (unsigned long)byMix, (unsigned long)bySeen);
+    static int n; if (n++ < 8) CLDLog(@"feed filter: authors %lu, mixes %lu, already seen %lu, older than %ld h %lu", (unsigned long)byAuthor, (unsigned long)byMix, (unsigned long)bySeen, (long)maxAge, (unsigned long)byAge);
     return kept;
 }
 
@@ -321,11 +340,88 @@ static NSArray *CLDFilterNotices(NSArray *list) {
 }
 %end
 
+// 2.1.72 (owner, from the users: «у вас тоже видео, которые вы уже смотрели, в реках попадаются?»): the reports show the
+// «already seen» filter never took a single video out: TikTok 48's feed no longer goes through the element above, so
+// nothing was ever marked seen. Now the feed itself is looked at: every 1.5 s while TikTok is in front, the video resting
+// on the screen (a page-sized cell of the feed list) is marked seen once it has stayed there for 2 s.
+static __weak UIScrollView *gFeedList;
+static id CLDAwemeOfFeedCell(UIView *cell) {
+    Class aw = objc_getClass("AWEAwemeModel");
+    for (NSString *k in @[@"aweme", @"awemeModel", @"model", @"viewModel", @"feedModel"]) {
+        id v = nil;
+        @try { if ([cell respondsToSelector:NSSelectorFromString(k)]) v = [cell valueForKey:k]; } @catch (__unused NSException *e) {}
+        if ([v isKindOfClass:aw]) return v;
+        for (NSString *k2 in @[@"aweme", @"model", @"awemeModel"]) {
+            id in = nil;
+            @try { if ([v respondsToSelector:NSSelectorFromString(k2)]) in = [v valueForKey:k2]; } @catch (__unused NSException *e) {}
+            if ([in isKindOfClass:aw]) return in;
+        }
+    }
+    return nil;
+}
+static UIScrollView *CLDFindFeedList(UIView *root, int depth) {
+    if (depth > 14) return nil;
+    if ([root isKindOfClass:UIScrollView.class]) {
+        UIScrollView *sv = (UIScrollView *)root;
+        NSString *n = NSStringFromClass(sv.class);
+        CGSize w = UIScreen.mainScreen.bounds.size;
+        if (([n containsString:@"Feed"] || sv.pagingEnabled) && sv.bounds.size.height >= w.height * 0.7 && sv.bounds.size.width >= w.width * 0.9 &&
+            sv.contentSize.height > sv.bounds.size.height * 1.5 && ([sv isKindOfClass:UITableView.class] || [sv isKindOfClass:UICollectionView.class])) return sv;
+    }
+    for (UIView *c in root.subviews) {
+        if (c.hidden || c.alpha < 0.05) continue;
+        UIScrollView *f = CLDFindFeedList(c, depth + 1);
+        if (f) return f;
+    }
+    return nil;
+}
+NSString *gCLDRestingAweme;          // the feed video resting on screen now
+__weak id gCLDRestingAwemeModel;     // 2.1.78: its model (the music tab takes its sound)
+static void CLDSeenTick(void) {
+    static NSString *restingID;
+    static CFTimeInterval restingSince;
+    // 2.1.79: always looked at (the music tab takes the resting video's sound); gifts and quests are gone (owner 07.12)
+    BOOL noRepeats = [CLDSettings.shared boolForKey:@"feed.noRepeats"];
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    UIScrollView *list = gFeedList;
+    if (!list.window) {
+        UIWindow *key = nil;
+        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes)
+            if ([sc isKindOfClass:UIWindowScene.class]) for (UIWindow *w in ((UIWindowScene *)sc).windows) if (w.isKeyWindow) key = w;
+        list = key ? CLDFindFeedList(key, 0) : nil;
+        gFeedList = list;
+        if (!list) return;
+    }
+    if (list.isDragging || list.isDecelerating) return;
+    CGPoint mid = CGPointMake(CGRectGetMidX(list.bounds), CGRectGetMidY(list.bounds));
+    NSArray<UIView *> *cells = [list isKindOfClass:UITableView.class] ? (NSArray<UIView *> *)((UITableView *)list).visibleCells : (NSArray<UIView *> *)((UICollectionView *)list).visibleCells;
+    id aweme = nil;
+    for (UIView *c in cells) if (CGRectContainsPoint(c.frame, mid)) { aweme = CLDAwemeOfFeedCell(c); break; }
+    NSString *aid = aweme ? CLDAwemeID(aweme) : nil;
+    if (!aid.length) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    gCLDRestingAwemeModel = aweme;
+    [NSNotificationCenter.defaultCenter postNotificationName:@"CLDFeedVideoOnScreen" object:nil];   // 2.1.79: the music steps aside
+    if (![aid isEqualToString:restingID]) { restingID = aid; restingSince = now; gCLDRestingAweme = aid; return; }
+    if (now - restingSince >= 2) {
+        if (noRepeats) {
+            CLDFeedMarkSeen(aweme);
+            static int logged; if (logged++ < 3) CLDLog(@"feed: marked a watched video seen (%lu remembered)", (unsigned long)gSeen.count);
+        }
+        restingSince = now + 1e9;   // once per stay
+    }
+}
+
+
 // 2.1.1 version gate: a revoked version installs none of these hooks (explicit %ctor instead of Logos auto-init).
 BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;
     %init;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSTimer *t = [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES block:^(__unused NSTimer *x) { @try { CLDSeenTick(); } @catch (__unused NSException *e) {} }];
+        t.tolerance = 0.5;
+    });
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(__unused NSNotification *n) { CLDSeenSave(); }];
 }

@@ -116,7 +116,7 @@
 
 + (UIBezierPath *)spinPathForShape:(NSInteger)shape inRect:(CGRect)rect {
     // How far the shape reaches from its centre, relative to half the side (1 = fits a circle).
-    CGFloat reach = shape == 1 ? 1.23 : shape == 4 ? 1.17 : shape == 6 ? 1.12 : 1.0;
+    CGFloat reach = shape == 1 ? 1.23 : shape == 4 ? 1.23 : shape == 6 ? 1.19 : shape == 10 ? 1.41 : 1.0;
     CGFloat w = MIN(rect.size.width, rect.size.height), k = w * (1 - 1 / reach) / 2;
     return [self avatarPathForShape:shape inRect:CGRectInset(rect, k, k)];
 }
@@ -152,24 +152,66 @@
     [l addAnimation:a forKey:@"cld.spin"];
 }
 
+// A polygon with soft corners, one corner up (`around` from the top, out of 1 at the corners).
+static CGFloat CLDSidedReach(int sides, double around) {
+    double slice = 2 * M_PI / sides, within = fmod(around, slice);
+    if (within < 0) within += slice;
+    double flat = cos(M_PI / sides) / cos(within - slice / 2), cap = 0.93, sharp = 36.0;
+    double soft = -log(exp(-sharp * flat) + exp(-sharp * cap)) / sharp;
+    return (CGFloat)(soft / cap);
+}
+// A closed outline whose distance from the centre (out of half the side) is reach(angle from the top).
++ (UIBezierPath *)radialIn:(CGRect)sq reach:(CGFloat (^)(double around))reach {
+    UIBezierPath *p = [UIBezierPath bezierPath];
+    CGFloat r = sq.size.width / 2;
+    CGPoint c = CGPointMake(CGRectGetMidX(sq), CGRectGetMidY(sq));
+    const int n = 144;
+    for (int i = 0; i < n; i++) {
+        double a = 2 * M_PI * i / n;
+        CGFloat k = reach(a) * r;
+        CGPoint pt = CGPointMake(c.x + k * sin(a), c.y - k * cos(a));
+        if (i == 0) [p moveToPoint:pt]; else [p addLineToPoint:pt];
+    }
+    [p closePath];
+    return p;
+}
+
+// The reference's heart: two circles overlapping at the top and a point at the bottom, from edge to edge of the square
+// (the one-curve heart left a quarter of the picture unused).
++ (UIBezierPath *)fullHeartIn:(CGRect)sq {
+    CGFloat h = sq.size.width / 2, cx = CGRectGetMidX(sq), cy = CGRectGetMidY(sq);
+    CGPoint (^at)(CGFloat, CGFloat) = ^CGPoint(CGFloat x, CGFloat y) { return CGPointMake(cx + x * h, cy + y * h); };
+    CGFloat deg = M_PI / 180;
+    UIBezierPath *p = [UIBezierPath bezierPath];
+    [p addArcWithCenter:at(-0.45, -0.45) radius:0.55 * h startAngle:-35.1 * deg endAngle:-210 * deg clockwise:NO];
+    [p addCurveToPoint:at(0, 1) controlPoint1:at(-0.70, 0.25) controlPoint2:at(-0.28, 0.70)];
+    [p addCurveToPoint:at(0.926, -0.175) controlPoint1:at(0.28, 0.70) controlPoint2:at(0.70, 0.25)];
+    [p addArcWithCenter:at(0.45, -0.45) radius:0.55 * h startAngle:30 * deg endAngle:-144.9 * deg clockwise:NO];
+    [p closePath];
+    return p;
+}
+
 + (UIBezierPath *)avatarPathForShape:(NSInteger)shape inRect:(CGRect)rect {
     CGFloat w = MIN(rect.size.width, rect.size.height);
     CGRect sq = CGRectMake(CGRectGetMidX(rect) - w / 2.0, CGRectGetMidY(rect) - w / 2.0, w, w);
     switch (shape) {
-        case 2: { // cookie — lobe tips touch the edge so the picture keeps its full size
-            const CGFloat amp = 0.07;
-            CGFloat k = w * (1.0 - 1.0 / (1.0 + amp)) / 2.0;
-            return [self sparkPathInRect:CGRectInset(sq, k, k) lobes:9 amplitude:amp];
-        }
+        // 2.1.147 (owner 16.12: «все формы аватарок также из маргита возьми»): the reference's outlines exactly — the
+        // same reach in each direction, the same corners; the story ring follows the same path, so it matches too.
+        case 2: return [self radialIn:sq reach:^CGFloat(double a) { return 0.92 + 0.08 * cos(9 * a); }];          // cookie
         case 0: return [UIBezierPath bezierPathWithOvalInRect:sq];
-        case 3: return [self hexagonPathInRect:sq];
-        case 4: return [UIBezierPath bezierPathWithRoundedRect:sq cornerRadius:w * 0.30];
+        case 3: return [self radialIn:sq reach:^CGFloat(double a) { return CLDSidedReach(6, a); }];              // hexagon
+        case 4: return [UIBezierPath bezierPathWithRoundedRect:sq cornerRadius:w * 0.22];                           // rounded
         // 0.42 (owner: «новые формы аватара»).
         case 5: return [self lobedIn:sq lobes:6 amplitude:0.14 phase:0];             // flower
-        case 6: return [self heartPathInRect:sq];                                   // heart
+        case 6: return [self fullHeartIn:sq];                                       // heart
         case 7: return [self lobedIn:sq lobes:5 amplitude:0.20 phase:-M_PI_2];      // soft star
-        case 8: return [self lobedIn:sq lobes:4 amplitude:0.17 phase:M_PI_4];       // clover
+        case 8: return [self radialIn:sq reach:^CGFloat(double a) { return 0.84 + 0.16 * cos(4 * a + M_PI); }];    // clover
         case 9: return [self superellipseIn:sq power:1.45];                         // soft diamond
+        // 2.1.78 (owner: «добавь все формы аватарки из маргит»): the shapes we did not have yet, with their numbers
+        case 10: return [UIBezierPath bezierPathWithRect:sq];                                                       // square
+        case 11: return [self radialIn:sq reach:^CGFloat(double a) { return 0.90 + 0.10 * cos(12 * a); }];        // burst
+        case 12: return [self radialIn:sq reach:^CGFloat(double a) { return 0.87 + 0.13 * cos(8 * a); }];         // sun
+        case 13: return [self radialIn:sq reach:^CGFloat(double a) { return CLDSidedReach(5, a); }];             // pentagon
         case 1:
         default: return [self squirclePathInRect:sq];
     }

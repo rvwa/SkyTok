@@ -38,6 +38,7 @@ BOOL CLDPerfMode(void);   // 2.1.40: «Режим производительно
 - (BOOL)perfMode;
 - (void)notifyChanged;                       // 2.1.52: also for the server config (CLDRemoteConfig.m)                           // 2.1.40: «Режим производительности» is on
 - (void)setBool:(BOOL)value forKey:(NSString *)key;
+- (void)setBoolFromTouch:(BOOL)value forKey:(NSString *)key;   // a switch under the finger: listeners are told 0.12 s later
 - (NSInteger)integerForKey:(NSString *)key;
 - (void)setInteger:(NSInteger)value forKey:(NSString *)key;
 - (id)objectForKey:(NSString *)key;                  // plist types (string, dict, array); may be nil

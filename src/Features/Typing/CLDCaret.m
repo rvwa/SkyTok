@@ -40,6 +40,11 @@ BOOL CLDModDisabled(void);
 @property (nonatomic, weak) UIView *floating;
 @property (nonatomic) CFTimeInterval floatLook;
 @property (nonatomic, strong) CALayer *floatMask;
+@property (nonatomic) CGRect drawn;         // 21.12: what the bar was last given (bounds origin = position), its colour
+@property (nonatomic) BOOL drawnHidden;
+@property (nonatomic, strong) UIColor *drawnTint;
+@property (nonatomic) CFTimeInterval selLook;
+@property (nonatomic) BOOL selEmpty;
 @end
 @implementation CLDCaret @end
 
@@ -143,6 +148,7 @@ static NSInteger CLDTextLength(UIView *v) {
         [c.bar removeFromSuperlayer];
         [native.superview.layer insertSublayer:c.bar above:native.layer];
         c.placed = NO;
+        c.drawn = CGRectNull;
     }
     if (native.layer.mask != c.emptyMask) native.layer.mask = c.emptyMask;
     if (now - c.floatLook > 0.12) {   // a few looks a second: is the trackpad's caret up?
@@ -159,10 +165,16 @@ static NSInteger CLDTextLength(UIView *v) {
     if (floatUp) c.lastNativeShown = now;
     // Shown while the field is edited with no text selected. UIKit's own caret hides itself for moments (its blink on
     // older iOS, a relayout): that alone no longer hides and re-places the bar — that was the rare jump.
+    // 21.12 (the DM hang while typing): the selection is asked 10 times a second, not on every frame — TikTok's DM field
+    // (stickers, mentions in its text) answers it slowly
     BOOL selEmpty = YES;
     if (!floatUp && [input conformsToProtocol:@protocol(UITextInput)]) {
-        UITextRange *r = [(id<UITextInput>)input selectedTextRange];
-        selEmpty = !r || r.isEmpty;
+        if (now - c.selLook > 0.1 || now - c.lastKey < 0.15) {
+            c.selLook = now;
+            UITextRange *r = [(id<UITextInput>)input selectedTextRange];
+            c.selEmpty = !r || r.isEmpty;
+        }
+        selEmpty = c.selEmpty;
     }
     BOOL frameOK = !CGRectIsNull(t) && !CGRectIsInfinite(t) && t.size.height >= 4;
     if (!native.hidden && native.alpha > 0.01) c.lastNativeShown = now;
@@ -209,18 +221,24 @@ static NSInteger CLDTextLength(UIView *v) {
 
     BOOL settled = span < 0.2 && speed < 1 && fabs(c.front - tx) < 0.2 && c.pulse < 0.01;
     if (settled) { c.front = c.back = tx; }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    c.bar.hidden = !shown;
-    c.bar.bounds = CGRectMake(0, 0, w, h);
-    c.bar.cornerRadius = MIN(w, h) / 2.0;
-    c.bar.position = CGPointMake(cx, c.y);
+    // 21.12 (the DM hang while typing): at rest nothing is set again — every frame used to open a transaction and give the
+    // bar the same values, a commit 60 times a second for as long as the keyboard was up
     UIColor *tint = native.tintColor ?: input.tintColor ?: UIColor.systemBlueColor;
-    c.bar.backgroundColor = [tint colorWithAlphaComponent:0.92].CGColor;
-    [CATransaction commit];
+    CGRect drawn = CGRectMake(round(cx * 4) / 4, round(c.y * 4) / 4, round(w * 4) / 4, round(h * 4) / 4);
+    if (!CGRectEqualToRect(drawn, c.drawn) || c.drawnHidden != !shown || ![tint isEqual:c.drawnTint]) {
+        c.drawn = drawn; c.drawnHidden = !shown; c.drawnTint = tint;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        c.bar.hidden = !shown;
+        c.bar.bounds = CGRectMake(0, 0, w, h);
+        c.bar.cornerRadius = MIN(w, h) / 2.0;
+        c.bar.position = CGPointMake(cx, c.y);
+        c.bar.backgroundColor = [tint colorWithAlphaComponent:0.92].CGColor;
+        [CATransaction commit];
+    }
     if (settled && shown && now - c.lastMove > 0.55 && now - c.lastKey > 0.55) CLDCaretBlink(c, YES);
     // At rest it still looks every 1/60 s (one rect compared) so a tap that moves the caret is followed at once.
-    link.preferredFramesPerSecond = settled ? 60 : 0;   // 0 = the display's own rate while it moves
+    link.preferredFramesPerSecond = settled ? 30 : 0;   // 21.12: 30 at rest is still at once to the eye   // 0 = the display's own rate while it moves
 }
 @end
 

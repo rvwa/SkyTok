@@ -36,6 +36,7 @@
     CGPoint _off, _vel;
     CGPoint _push;     // low-passed felt push: x sideways, y forward (g)
     CGPoint _steady;   // slower: a car pushes for seconds, a hand only trembles
+    double _yaw, _steadyYaw;   // 2.1.90: how fast the car turns (rad/s), and its slow twin
     CFTimeInterval _last, _moved;
     BOOL _shown;
 }
@@ -125,6 +126,7 @@ static CLDV3 CLDNorm(CLDV3 v) { double n = sqrt(CLDDot(v, v)); return n > 1e-6 ?
     _last = now;
     CMDeviceMotion *m = _mm.deviceMotion;
     double fwd = 0, side = 0;
+    _yaw = 0;
     if (m) {
         CLDV3 g = CLDNorm(CLDV(m.gravity.x, m.gravity.y, m.gravity.z));
         CLDV3 u = CLDV(m.userAcceleration.x, m.userAcceleration.y, m.userAcceleration.z);
@@ -135,13 +137,17 @@ static CLDV3 CLDNorm(CLDV3 v) { double n = sqrt(CLDDot(v, v)); return n > 1e-6 ?
         side = CLDDot(u, R);   // felt push towards the screen's right, in g
         if (fabs(fwd) < 0.012) fwd = 0;   // a still hand / a smooth road: the dots rest
         if (fabs(side) < 0.012) side = 0;
+        // 2.1.90 (owner: «функцию антиукачивания возьми с маргит»): the reference also shows the car turning — the
+        // rotation around «up», whichever way the phone is held (CoreMotion's gravity points down, hence the minus).
+        _yaw = -(m.rotationRate.x * g.x + m.rotationRate.y * g.y + m.rotationRate.z * g.z);
     }
     double lp = MIN(1.0, dt / 0.16), slow = MIN(1.0, dt * 60 * 0.08);
     _push.x += (side - _push.x) * lp;
     _push.y += (fwd - _push.y) * lp;
     _steady.x += (side - _steady.x) * slow;
     _steady.y += (fwd - _steady.y) * slow;
-    if (fabs(_steady.x) > 0.036 || fabs(_steady.y) > 0.036 || !_moved) _moved = now;   // about 0.35 m/s²
+    _steadyYaw += (_yaw - _steadyYaw) * slow;
+    if (fabs(_steady.x) > 0.036 || fabs(_steady.y) > 0.036 || fabs(_steadyYaw) > 0.06 || !_moved) _moved = now;   // 0.35 m/s², 0.06 rad/s
     BOOL want = now - _moved < 5.0;
     if (want != _shown) {
         _shown = want;
@@ -155,8 +161,10 @@ static CLDV3 CLDNorm(CLDV3 v) { double n = sqrt(CLDDot(v, v)); return n > 1e-6 ?
     }
     if (!want) { _off = _vel = CGPointZero; return; }   // faded out: nothing to move
     // Screen points: up for a forward push, outward (left / right) for a sideways one.
-    CGPoint target = CGPointMake(MAX(-38, MIN(38, _push.x * 380)), MAX(-80, MIN(80, -_push.y * 560)));
-    const CGFloat k = 34, c = 2 * sqrt(34) * 0.92;
+    // 2.1.90: the reference's numbers — 26 pt per m/s² of push (255 per g), a turn adds 2.2 × that per rad/s, at most
+    // 44 pt either way, on a spring of 26 with damping 9.
+    CGPoint target = CGPointMake(MAX(-44, MIN(44, _push.x * 255 + _yaw * 57.2)), MAX(-44, MIN(44, -_push.y * 255)));
+    const CGFloat k = 26, c = 9;
     _vel.x += ((target.x - _off.x) * k - _vel.x * c) * dt;
     _vel.y += ((target.y - _off.y) * k - _vel.y * c) * dt;
     _off.x += _vel.x * dt;

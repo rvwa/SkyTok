@@ -363,8 +363,12 @@ bool ZBundle::SignNode(jvalue& jvNode)
 	string strExePath = strBaseFolder + "/" + strBundleExe;
 	ZLog::PrintV(">>> SignFolder: %s, (%s)\n", ("/" == strFolder) ? ZUtil::GetBaseName(m_strAppFolder.c_str()) : strFolder.c_str(), strBundleExe.c_str());
 
+	// SkyTok 1.4.17 (support 11.12, iOS 15: «Can't parse BundleExecute file! …/MusicallyCore»): a nested binary nothing is
+	// injected into (frameworks, dylibs; MusicallyCore is ~900 MB) is mapped read-only. A writable map of the whole
+	// file failed on memory-limited devices; its signature now goes in with pwrite (archo.cpp).
+	bool bMayEdit = ("/" == strFolder) || (m_bInjectExtensions && !m_arrInjectDylibNames.empty() && IsAppExtensionPath(strFolder));
 	ZMachO macho;
-	if (!macho.Init(strExePath.c_str())) {
+	if (!macho.Init(strExePath.c_str(), !bMayEdit)) {
 		ZLog::ErrorV(">>> Can't parse BundleExecute file! %s\n", strExePath.c_str());
 		return false;
 	}

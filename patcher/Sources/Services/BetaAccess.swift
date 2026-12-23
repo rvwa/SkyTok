@@ -89,12 +89,14 @@ enum BetaAccess {
     /// «<nonce>\n<METHOD>\n<path>». The server binds the key to the token on first use; a captured request is then
     /// worth nothing on another phone. If the nonce cannot be had, the plain headers go (an older server).
     static func signedHeaders(_ token: String, method: String, url: URL) async -> [String: String] {
+        // 1.4.21 (review P1): nothing secret for any other address than the server's own HTTPS origin
+        guard TrustedOrigin.isTrusted(url) else { return [:] }
         if token.hasPrefix("session:") { return ["X-Skytok-Session": String(token.dropFirst(8))] }
         var h = headers(token)
         guard let key = DeviceKey.publicKey() else { return h }
         var req = URLRequest(url: URL(string: "\(ReleaseSource.base)/beta/challenge")!)
         req.cachePolicy = .reloadIgnoringLocalCacheData
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+        guard let (data, resp) = try? await SecureHTTP.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let c = try? JSONDecoder().decode(Challenge.self, from: data),
               let sig = DeviceKey.sign(Data("\(c.nonce)\n\(method.uppercased())\n\(url.path)".utf8)) else { return h }
@@ -105,7 +107,8 @@ enum BetaAccess {
     }
 
     /// Beta files (mod packages) need the same headers to download.
-    static func isBetaURL(_ url: URL) -> Bool { url.path.hasPrefix("/beta/") }
+    /// 1.4.21: only on the trusted origin (a feed entry pointing elsewhere gets no headers at all).
+    static func isBetaURL(_ url: URL) -> Bool { TrustedOrigin.isTrusted(url) && url.path.hasPrefix("/beta/") }
 
     private struct Auth: Decodable { let role: BetaRole; let name: String? }
     private struct Tokens: Decodable { let tokens: [BetaToken] }
@@ -118,7 +121,10 @@ enum BetaAccess {
     }
 
     static func releases(_ token: String) async throws -> [GHRelease] {
-        try ReleaseFeed.decode(try await raw("releases.json", token: token))
+        let (data, resp) = try await response("releases.json", token: token)
+        // 1.4.21 (review P1): the beta's checksums count only from a feed the server signed
+        guard ResponseSignature.verify(data, resp, path: "/beta/releases.json") else { throw FeedError.unsigned }
+        return try ReleaseFeed.decode(data)
     }
 
     static func tokens(_ token: String) async throws -> [BetaToken] {
@@ -144,6 +150,11 @@ enum BetaAccess {
 
     static func promote(tag: String, edit: PromoteEdit? = nil, _ token: String) async throws {
         _ = try await raw("admin/promote", method: "POST", body: body(tag: tag, edit: edit), token: token)
+    }
+
+    /// 1.4.27: the creator's beta (only the owner sees it) → the testers' beta.
+    static func toBeta(tag: String, _ token: String) async throws {
+        _ = try await raw("admin/to-beta", method: "POST", body: ["tag": tag], token: token)
     }
 
     private static func body(tag: String, edit: PromoteEdit?) -> [String: Any] {
@@ -210,6 +221,11 @@ enum BetaAccess {
 
     private static func raw(_ path: String, method: String = "GET", body: [String: Any]? = nil,
                             token: String) async throws -> Data {
+        try await response(path, method: method, body: body, token: token).0
+    }
+
+    private static func response(_ path: String, method: String = "GET", body: [String: Any]? = nil,
+                                 token: String) async throws -> (Data, URLResponse) {
         var req = URLRequest(url: URL(string: "\(ReleaseSource.base)/beta/\(path)")!)
         req.httpMethod = method
         req.cachePolicy = .reloadIgnoringLocalCacheData
@@ -221,12 +237,12 @@ enum BetaAccess {
         let data: Data
         let resp: URLResponse
         do {
-            (data, resp) = try await URLSession.shared.data(for: req)
+            (data, resp) = try await SecureHTTP.data(for: req)
         } catch {
             throw BetaError.offline(error.localizedDescription)
         }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-        if code == 200 { return data }
+        if code == 200 { return (data, resp) }
         switch (try? JSONDecoder().decode(Failure.self, from: data))?.error {
         case "bad_token": throw BetaError.badToken
         case "revoked": throw BetaError.revoked

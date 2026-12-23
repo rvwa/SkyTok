@@ -9,13 +9,20 @@
 + (instancetype)withTitle:(NSString *)title;
 - (instancetype)subtitle:(NSString *)text;
 - (instancetype)text:(NSString *)text;
+- (instancetype)section:(NSString *)title;   // a section's name above the rows that follow; nil only starts a new group
 - (instancetype)option:(NSString *)title chosen:(BOOL)chosen stay:(BOOL)stay tap:(void (^)(void))tap;
 - (instancetype)item:(NSString *)symbol title:(NSString *)title detail:(NSString *)detail tap:(void (^)(void))tap;
 - (instancetype)danger:(NSString *)symbol title:(NSString *)title detail:(NSString *)detail tap:(void (^)(void))tap;
 - (UITextField *)field:(NSString *)placeholder text:(NSString *)text;
+// 2.1.127 (owner 10.12: «сделай норм окно, где ты всё сразу заполнить можешь и отправить, и везде так»): a form in one window
+- (UITextView *)area:(NSString *)placeholder text:(NSString *)text height:(CGFloat)height;   // an outlined field of several lines
+- (instancetype)view:(UIView *)view height:(CGFloat)height;                                 // any view, the panel's width
+- (void)relayout;
 - (instancetype)primary:(NSString *)title keepOpen:(BOOL)keep tap:(void (^)(void))tap;
 - (instancetype)quiet:(NSString *)title tap:(void (^)(void))tap;
 - (void)setError:(NSString *)error;   // under the field
+@property (nonatomic, copy) void (^onClosed)(void);   // after it left, however it was closed
 - (void)show;
 - (void)close;
+- (void)closeThen:(void (^)(void))after;
 @end

@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "channel": {
+    "url": "https://t.me/SkyTok_Mod",
+    "title": { "ru": "Канал в Telegram", "en": "Telegram channel", "uk": "Канал у Telegram", "be": "Канал у Telegram" },
+    "subtitle": { "ru": "Новости и обновления: @SkyTok_Mod", "en": "News and updates: @SkyTok_Mod", "uk": "Новини та оновлення: @SkyTok_Mod", "be": "Навіны і абнаўленні: @SkyTok_Mod" }
+  },
+  "donate": { "url": "https://skytok.site/donate", "stars": "https://t.me/nebeesny" },
+  "links": { "site": "https://skytok.site", "bot": "https://t.me/SkyTok_Robot" },
+  "order": ["skytok", "skyclient"],
+  "notice": null,
+  "submit": { "enabled": true, "icon_max_kb": 256, "banner_max_kb": 600, "name_max": 40, "desc_max": 600 }
+}

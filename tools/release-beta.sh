@@ -5,16 +5,20 @@
 #   bash tools/release-beta.sh            # version from src/control, notes from build/notes-<version>.txt
 #   bash tools/release-beta.sh --no-publish   # stops after the checks (nothing goes out)
 #   bash tools/release-beta.sh --from-stage   # the build already passed the checks: stage → notes → publish only
+#   bash tools/release-beta.sh --beta         # (with any of the above) straight into the testers' beta
+# 22.12 (owner, Saved 335698): by default the build goes to the CREATOR's beta, which only the owner sees; he moves it
+# to the testers' beta from SkyStore («В бету саппортов»), the bot, or: prepare-release.sh --to-beta v<version>.
 # The patcher is not rebuilt (it stays as published). Never edit src/ while this runs: a second make would replace the
 # signed dylib.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-PUBLISH=1; FROM_STAGE=0
-[ "${1:-}" = "--no-publish" ] && PUBLISH=0
-[ "${1:-}" = "--from-stage" ] && FROM_STAGE=1
+PUBLISH=1; FROM_STAGE=0; TO=""
+for a in "$@"; do
+  case "$a" in --no-publish) PUBLISH=0 ;; --from-stage) FROM_STAGE=1 ;; --beta) TO="--beta" ;; esac
+done
 VER="$(grep -i '^Version:' src/control | awk '{print $2}')"
-IPA_IN="${SKYTOK_TIKTOK_IPA:-$HOME/work/TikTok_v48.0.0.ipa}"
+IPA_IN="${SKYTOK_TIKTOK_IPA:-$HOME/work/TikTok_v48.2.0.ipa}"   # 19.12: base TikTok 48.2.0 (owner: «выкладывай, на бете»)
 L="$ROOT/build/release-logs/$VER"; mkdir -p "$L"
 SSHK=(-i "$HOME/.ssh/skytok_server" -o BatchMode=yes -o ConnectTimeout=20)
 fail() { echo "FAIL: $1"; [ -f "$2" ] && tail -25 "$2"; exit 1; }
@@ -38,6 +42,9 @@ else
   [ -f "$L/verify-blur.log" ] && ! grep -qi FAIL "$L"/check-load.log "$L"/verify-*.log || fail "no passed checks for $VER in $L" /dev/null
   echo "checks    taken from the earlier run"
 fi
+# 23.12 (owner: «deb файл должен быть отдельным методом скачивания в скайстор»): the same signed mod for a jailbreak. Made
+# here, before the stage step, which adds it to the release; the script checks the signature and the files itself.
+step deb;     distrobox enter skytok -- bash build/make-deb.sh > "$L/deb.log" 2>&1 || fail deb "$L/deb.log"; tail -1 "$L/deb.log"
 [ $PUBLISH = 1 ] || { echo "built $VER, not published (--no-publish)"; exit 0; }
 
 # The mod-only copy of prepare-release.sh: no patcher build, the patcher stays as published.
@@ -51,9 +58,10 @@ done
 [ $ok = 1 ] || fail stage "$L/stage.log"; echo ok; grep -E "^NOTE" "$L/stage.log"
 step notes;   python3 -I patcher/release/set-notes.py "v$VER" "build/notes-$VER.txt" > "$L/notes.log" 2>&1 || fail notes "$L/notes.log"; tail -1 "$L/notes.log"
 step publish
-ok=0; for i in 1 2 3; do bash "$MO" --publish > "$L/publish.log" 2>&1 && { ok=1; break; }; sleep 5; done
+ok=0; for i in 1 2 3; do bash "$MO" --publish $TO > "$L/publish.log" 2>&1 && { ok=1; break; }; sleep 5; done
 [ $ok = 1 ] || fail publish "$L/publish.log"; echo ok
 LOCAL="$(sha256sum "patcher/release/out/skytok-mod-$VER.zip" | cut -d' ' -f1)"
-REMOTE="$(ssh "${SSHK[@]}" root@YOUR_SERVER_IP "sha256sum /var/lib/skytok/releases/beta/files/skytok-mod-$VER.zip" | cut -d' ' -f1)"
+# 15.12: the server sometimes drops the SSH right after the upload — the check is tried three times
+REMOTE=""; for i in 1 2 3; do REMOTE="$(ssh "${SSHK[@]}" root@YOUR_SERVER_IP "sha256sum /var/lib/skytok/releases/beta/files/skytok-mod-$VER.zip" | cut -d' ' -f1)"; [ -n "$REMOTE" ] && break; sleep 10; done
 [ "$LOCAL" = "$REMOTE" ] || fail "SHA differs: local $LOCAL server $REMOTE" /dev/null
-echo "published $VER to beta, SHA ${LOCAL:0:8}… matches on the server"
+echo "published $VER to $([ -n "$TO" ] && echo "the testers' beta" || echo "the creator's beta (owner only; testers: prepare-release.sh --to-beta v$VER)"), SHA ${LOCAL:0:8}… matches on the server"

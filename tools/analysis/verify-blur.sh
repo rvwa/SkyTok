@@ -3,8 +3,8 @@
 # Confirms the shipped dylib contains the Liquid Blur components and still loads.
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
-IPA="${1:-$HOME/Claudetok/build/out/Claudetok.ipa}"
-bash $HOME/Claudetok/tools/analysis/verify-download.sh "$IPA"
+IPA="${1:-$HOME/SkyTok/build/out/Claudetok.ipa}"
+bash $HOME/SkyTok/tools/analysis/verify-download.sh "$IPA"
 T="$(mktemp -d)"
 unzip -q "$IPA" 'Payload/*/Frameworks/SkyTok.dylib' -d "$T"
 D="$(find "$T" -name SkyTok.dylib | head -1)"

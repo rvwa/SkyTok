@@ -163,7 +163,7 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
 
 // A landscape video in the middle, black bars above and below; with Ambient the bars glow with the picture's colours.
 - (void)video:(CGContextRef)c w:(CGFloat)w h:(CGFloat)h {
-    UIColor *acc = CLDTheme.shared.accentBright;
+    UIColor *acc = CLDTheme.shared.menuAccent;
     CGFloat vh = w * 9 / 16, vy = h * 0.44 - vh / 2;
     CGRect band = CGRectMake(0, vy, w, vh);
     CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
@@ -280,7 +280,7 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
         CGFloat k = MAX(av.size.width / MAX(1, s.width), av.size.height / MAX(1, s.height));
         [self.avatar drawInRect:CGRectMake(CGRectGetMidX(av) - s.width * k / 2, CGRectGetMidY(av) - s.height * k / 2, s.width * k, s.height * k)];
     } else {
-        [[CLDTheme.shared.accentBright colorWithAlphaComponent:0.6] setFill];
+        [[CLDTheme.shared.menuAccent colorWithAlphaComponent:0.6] setFill];
         UIRectFill(av);
     }
     CGContextRestoreGState(c);
@@ -288,7 +288,7 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
     ring.lineWidth = 0.8 * u;
     [UIColor.whiteColor setStroke];
     [ring stroke];
-    [CLDTheme.shared.accentBright setFill];
+    [CLDTheme.shared.menuAccent setFill];
     [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(x - 2.2 * u, y - step + r - 2.2 * u, 4.4 * u, 4.4 * u)] fill];
 
     // the liked heart: TikTok's red, or the accent with «Лайк в цвет акцента»
@@ -298,7 +298,7 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
         CGPoint p = CGPointMake(x, y + i * step);
         CGFloat rr = 3.6 * u;
         UIBezierPath *icon = i == 0 ? [self heartAt:p r:rr] : i == 1 ? [self bubbleAt:p r:rr] : i == 2 ? [self bookmarkAt:p r:rr] : [self shareAt:p r:rr];
-        [(i == 0 ? CLDMix(red, CLDTheme.shared.accentBright, _liked.now) : UIColor.whiteColor) setFill];
+        [(i == 0 ? CLDMix(red, CLDTheme.shared.menuAccent, _liked.now) : UIColor.whiteColor) setFill];
         [icon fill];
         [self words:counts[i] at:CGPointMake(x, p.y + rr + 3.2 * u) size:3.6 * u alpha:1 bold:YES align:NSTextAlignmentCenter];
     }
@@ -354,7 +354,7 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
         [edge stroke];
     }
     CGFloat y = top + 6 * u;
-    UIColor *acc = CLDTheme.shared.accentBright;
+    UIColor *acc = CLDTheme.shared.menuAccent;
     for (int i = 0; i < 5; i++) {
         CGFloat x = bar.origin.x + bar.size.width * (0.1 + 0.2 * i);
         if (i == 2) {
@@ -445,7 +445,7 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
     [CATransaction setDisableActions:YES];
     _pic.frame = a;
     _pic.contents = (__bridge id)(self.picture.CGImage);
-    _pic.backgroundColor = self.picture ? nil : [CLDTheme.shared.accentBright colorWithAlphaComponent:0.5].CGColor;
+    _pic.backgroundColor = self.picture ? nil : [CLDTheme.shared.menuAccent colorWithAlphaComponent:0.5].CGColor;
     _mask.frame = _pic.bounds;
     CGRect in = _pic.bounds;
     _mask.path = (spin ? [CLDShapes spinPathForShape:shape inRect:in] : [CLDShapes avatarPathForShape:shape inRect:in]).CGPath;
@@ -457,8 +457,24 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
     _glow.contents = (__bridge id)fimg.CGImage;
     _glow.contentsGravity = kCAGravityResizeAspect;
     _glow.zPosition = [fid isEqualToString:@"rays"] ? 0 : 5;   // the glow under the picture, the others over it
+    // 2.1.82 (owner: «в предпросмотре рамки… не подстраивается рамка под форму аватара, а также тилькайо не крутится»): the
+    // glow has the avatar's own shape cut out of it, as the real frame does (CLDRaysLayout); the walker goes round in 9 s
+    if ([fid isEqualToString:@"rays"] && fimg) {
+        CGRect gb = _glow.bounds;
+        CGFloat inset = d * (span - 1) / 2;
+        CGRect hole = CGRectMake(inset, inset, d, d);
+        UIBezierPath *mp = [UIBezierPath bezierPathWithRect:CGRectInset(gb, -2, -2)];
+        [mp appendPath:shape ? (spin ? [CLDShapes spinPathForShape:shape inRect:hole] : [CLDShapes avatarPathForShape:shape inRect:hole])
+                             : [UIBezierPath bezierPathWithOvalInRect:hole]];
+        CAShapeLayer *m = [_glow.mask isKindOfClass:CAShapeLayer.class] ? (CAShapeLayer *)_glow.mask : [CAShapeLayer layer];
+        m.frame = gb;
+        m.fillRule = kCAFillRuleEvenOdd;
+        m.path = mp.CGPath;
+        _glow.mask = m;
+    } else _glow.mask = nil;
     [CATransaction commit];
-    [CLDShapes spinLayer:_glow seconds:secs on:spin && ([fid isEqualToString:@"rays"] || [fid isEqualToString:@"lace"])];
+    BOOL walker = [fid isEqualToString:@"tilkayo"];   // Pat-Pat stands still on top: no turn
+    [CLDShapes spinLayer:_glow seconds:walker ? 9 : secs on:walker || (spin && ([fid isEqualToString:@"rays"] || [fid isEqualToString:@"lace"]))];
     [CLDShapes spinLayer:_mask seconds:secs on:spin && !NO /* 2.1.31: Reduce Motion does not change the mod (owner) */ base:_pic];
 }
 @end

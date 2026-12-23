@@ -138,7 +138,7 @@ enum IPAPatcher {
                     let msg = String(cString: err)
                         .replacingOccurrences(of: ">>> ", with: "")
                         .trimmingCharacters(in: .whitespacesAndNewlines)
-                    c.resume(throwing: PatchError.failed(msg.isEmpty ? T("zsign вернул ошибку") : L10n.bridge(msg)))
+                    c.resume(throwing: PatchError.failed(withSpaceHint(msg.isEmpty ? T("zsign вернул ошибку") : L10n.bridge(msg))))
                 }
             }
             worker.qualityOfService = .userInitiated
@@ -147,20 +147,36 @@ enum IPAPatcher {
         }
     }
 
+    /// 1.4.11: a failed build on a nearly full iPhone says so (the error itself names only the step that broke).
+    static func withSpaceHint(_ msg: String) -> String {
+        let free = FileChecks.freeSpace()
+        // 1.4.18: the unpacking itself may already say the disk filled up
+        guard free < 1_500_000_000, !msg.contains(T("На iPhone кончилось место во время распаковки TikTok. Освободи 3 ГБ и повтори.")) else { return msg }
+        return msg + "\n" + T("На iPhone свободно только %@: скорее всего, не хватило места. Освободи 3 ГБ и повтори.", Format.bytes(free))
+    }
+
     /// 1.4.0 (SkyStore): sign an app as it is (`folder` holds Payload/<Name>.app, signed in place) and pack it.
     /// No credentials = ad-hoc, for the user's own installer.
-    static func signApp(folder: URL, output: URL, credentials: CertificateStore.Materialized?, zipLevel: Int32,
+    static func signApp(folder: URL, output: URL, credentials: CertificateStore.Materialized?, bundleID: String? = nil, zipLevel: Int32,
                         onStage: @escaping (PatchStage) -> Void, onProgress: @escaping (Double) -> Void) async throws {
+        // 1.4.3 (owner 05.12: «поддержка сертификатов и mobileprovision, где другая App Group»): the app finds its group by
+        // a string in its Info.plist files (SkyClient: SCAppGroupID); the signature gets the profile's groups, so those
+        // strings must name the profile's group too.
+        if let prov = credentials?.provision, let data = try? Data(contentsOf: prov),
+           let groups = try? ProvisionInfo.parse(data).appGroups, !groups.isEmpty {
+            AppGroupFix.apply(in: folder, groups: groups)
+        }
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             let worker = Thread {
                 let box = Unmanaged.passRetained(StageBox(onStage, onProgress)).toOpaque()
                 defer { Unmanaged<StageBox>.fromOpaque(box).release() }
                 var err = [CChar](repeating: 0, count: 4096)
                 let rc: Int32 = withCStrings([folder.path, output.path, credentials?.p12.path ?? "",
-                                              credentials?.password ?? "", credentials?.provision.path ?? ""]) { s in
+                                              credentials?.password ?? "", credentials?.provision.path ?? "", bundleID ?? ""]) { s in
                     var cfg = CTSignConfig()
                     cfg.folder = s[0]
                     cfg.outputIPA = s[1]
+                    cfg.bundleID = s[5]
                     if credentials != nil {
                         cfg.p12Path = s[2]
                         cfg.password = s[3]
@@ -182,7 +198,7 @@ enum IPAPatcher {
                 } else {
                     let msg = String(cString: err).replacingOccurrences(of: ">>> ", with: "")
                         .trimmingCharacters(in: .whitespacesAndNewlines)
-                    c.resume(throwing: PatchError.failed(msg.isEmpty ? T("zsign вернул ошибку") : L10n.bridge(msg)))
+                    c.resume(throwing: PatchError.failed(withSpaceHint(msg.isEmpty ? T("zsign вернул ошибку") : L10n.bridge(msg))))
                 }
             }
             worker.qualityOfService = .userInitiated
@@ -191,7 +207,10 @@ enum IPAPatcher {
         }
     }
 
-    static func unzip(_ zip: URL, to dir: URL) throws {
+    static func unzip(_ zip: URL, to dir: URL, maxFiles: Int64? = nil, maxBytes: Int64? = nil) throws {
+        if let maxFiles, let maxBytes, ct_zip_check(zip.path, maxFiles, maxBytes) != 0 {
+            throw PatchError.failed(T("Пакет %@ слишком большой или повреждён: распаковка отменена.", zip.lastPathComponent))
+        }
         if ct_unzip(zip.path, dir.path) != 0 {
             throw PatchError.failed(T("Не удалось распаковать пакет мода (%@).", zip.lastPathComponent))
         }

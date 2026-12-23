@@ -30,6 +30,8 @@ static NSMutableDictionary<NSString *, NSDictionary *> *gChats;   // key → {na
 static NSMutableArray<NSString *> *gChatOrder;                    // in TikTok's order
 static __weak id gDMSection;                                      // TikTok's chat list section
 static __weak UIView *gBar;                                       // the filter row
+static const void *kChipsKey = &kChipsKey;        // on the filter row's list: NSMutableArray<CLDFolderChip *>
+static void CLDShiftTheirs(UICollectionView *cv);
 
 #pragma mark - data
 
@@ -146,11 +148,15 @@ static void CLDNoteChat(id model, NSString *key) {
 
 #pragma mark - the list
 
+void CLDAccentWhiteSweep(UIView *root);   // CLDAccentTint.x
 static void CLDRefreshInbox(void) {
     id sc = gDMSection;
     SEL rel = NSSelectorFromString(@"reloadAnimated:completion:");
+    // 2.1.82 (owner: «в папках иногда люди стакаются, при переходе из папки в другую люди двоятся»): the chats' section was
+    // reloaded with its animation and the whole list again at the same moment — rows caught half way stayed on top of one
+    // another. The section now changes at once, without animation, and nothing else moves rows meanwhile.
     if (sc && [sc respondsToSelector:rel]) {
-        @try { ((void (*)(id, SEL, BOOL, id))objc_msgSend)(sc, rel, YES, nil); } @catch (__unused NSException *e) {}
+        @try { [UIView performWithoutAnimation:^{ ((void (*)(id, SEL, BOOL, id))objc_msgSend)(sc, rel, NO, nil); }]; } @catch (__unused NSException *e) {}
     }
     // 2.1.64 (owner's photo: in a folder a chat row lay over «Рекомендуемые аккаунты»): the chats' count changes with the
     // folder, and only the layout was asked again — the list kept the old rows. The whole list is reloaded now (its data
@@ -159,8 +165,21 @@ static void CLDRefreshInbox(void) {
     for (UIView *v = bar.superview; v; v = v.superview) {
         if ([v isKindOfClass:UICollectionView.class]) {
             UICollectionView *cv = (UICollectionView *)v;
-            [UIView performWithoutAnimation:^{ [cv reloadData]; [cv layoutIfNeeded]; }];
-            [cv setContentOffset:CGPointMake(cv.contentOffset.x, -cv.adjustedContentInset.top) animated:NO];
+            __weak UICollectionView *wcv = cv;
+            dispatch_async(dispatch_get_main_queue(), ^{   // after the section's own change, never during it
+                UICollectionView *c = wcv;
+                if (!c) return;
+                [UIView performWithoutAnimation:^{
+                    [c reloadData]; [c.collectionViewLayout invalidateLayout]; [c layoutIfNeeded];
+                    [gBar setNeedsLayout]; [gBar layoutIfNeeded];   // 2.1.112: the row painted again in the same frame
+                }];
+                [c setContentOffset:CGPointMake(c.contentOffset.x, -c.adjustedContentInset.top) animated:NO];
+                // 2.1.126 (photo 318813): white strips after a folder change — the page's tone again, now and once TikTok settles
+                UIView *page = c.superview ?: c;
+                CLDAccentWhiteSweep(page);
+                __weak UIView *wp = page;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDAccentWhiteSweep(wp); });
+            });
             break;
         }
     }
@@ -200,6 +219,18 @@ static const void *kFolderMapKey = &kFolderMapKey;
     objc_setAssociatedObject(self, kFolderMapKey, map, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return (NSInteger)map.count;
 }
+// 19.12 (owner, Saved 332564: «при «прочитать все» папка багается, текст пропадает, и одна на другую залазит»): TikTok updates
+// the chats' section by a diff of ITS whole list (read marks change every row) and applies it by its own indexes, while an
+// open folder shows only its part — rows were moved and refilled at the wrong places and lay over one another. With a folder
+// open the section is reloaded whole instead (the folder's part counted again), as when a folder is chosen.
+- (void)updateSectionAnimated:(BOOL)animated completion:(id)completion {
+    if (!gOpenFolder) { %orig; return; }
+    SEL rel = NSSelectorFromString(@"reloadAnimated:completion:");
+    if (![(id)self respondsToSelector:rel]) { %orig; return; }
+    static int told;
+    if (told++ < 3) CLDLog(@"chat folders: TikTok's diff update of the chats replaced by a whole reload (folder open)");
+    [UIView performWithoutAnimation:^{ ((void (*)(id, SEL, BOOL, id))objc_msgSend)(self, rel, NO, completion); }];
+}
 - (id)modelAtIndex:(NSInteger)i {
     if (gRawIndex || !gOpenFolder) return %orig;
     NSArray<NSNumber *> *map = objc_getAssociatedObject(self, kFolderMapKey);
@@ -217,6 +248,13 @@ static const void *kFolderMapKey = &kFolderMapKey;
         if (gOpenFolder && !objc_getAssociatedObject(self, kFolderMapKey) && !CLDFolderHoldsRow(gOpenFolder, keys, CLDRowName(model))) r.height = 0.01;
     } @catch (__unused NSException *e) {}
     return r;
+}
+%end
+
+%hook UICollectionView
+- (void)layoutSubviews {
+    %orig;
+    if (objc_getAssociatedObject(self, kChipsKey)) @try { CLDShiftTheirs((UICollectionView *)self); } @catch (__unused NSException *e) {}
 }
 %end
 
@@ -242,7 +280,6 @@ static const void *kFolderMapKey = &kFolderMapKey;
 @end
 @implementation CLDFolderChip @end
 
-static const void *kChipsKey = &kChipsKey;        // on the filter row's list: NSMutableArray<CLDFolderChip *>
 static const void *kInsetKey = &kInsetKey;        // 2.1.27: the left inset we added (room for the folders)
 
 static UIViewController *CLDHostVC(UIView *v) {
@@ -373,12 +410,51 @@ static id CLDFolderMenuEntry(id sample, NSString *key, NSString *name) {
     [gBar setNeedsLayout];
     if (!CLDMembers(c.folderID).count) CLDCompose(c.folderID, c);
 }
+// 2.1.85 (owner: «сделай возможность менять порядок вкладок: зажимать и двигать их просто, без всяких доп. меню»): held, a
+// folder lifts and follows the finger along the row, the others make way; let go, the order is kept. Held without moving,
+// its sheet opens as before.
 + (void)hold:(UILongPressGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateBegan) return;
     CLDFolderChip *c = (CLDFolderChip *)g.view;
-    if (!c.folderID) return;
-    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
-    CLDFolderSheet(c.folderID, c);
+    UIView *row = c.superview;
+    if (!c.folderID || !row) return;
+    static CGFloat startX, grabDX;
+    static BOOL moved;
+    NSMutableArray<CLDFolderChip *> *chips = [NSMutableArray array];
+    for (UIView *v in row.subviews) if ([v isKindOfClass:CLDFolderChip.class] && ((CLDFolderChip *)v).folderID && !v.hidden) [chips addObject:(CLDFolderChip *)v];
+    [chips sortUsingComparator:^NSComparisonResult(UIView *x, UIView *y) { return [@(x.frame.origin.x) compare:@(y.frame.origin.x)]; }];
+    CGFloat fx = [g locationInView:row].x;
+    switch (g.state) {
+        case UIGestureRecognizerStateBegan: {
+            startX = fx; grabDX = fx - c.center.x; moved = NO;
+            [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+            [row bringSubviewToFront:c];
+            [UIView animateWithDuration:0.2 animations:^{ c.transform = CGAffineTransformMakeScale(1.08, 1.08); c.alpha = 0.92; }];
+            break;
+        }
+        case UIGestureRecognizerStateChanged: {
+            if (fabs(fx - startX) > 8) moved = YES;
+            if (!moved) break;
+            c.center = CGPointMake(fx - grabDX, c.center.y);
+            break;
+        }
+        case UIGestureRecognizerStateEnded:
+        case UIGestureRecognizerStateCancelled: {
+            [UIView animateWithDuration:0.2 animations:^{ c.transform = CGAffineTransformIdentity; c.alpha = 1; }];
+            if (!moved) { if (g.state == UIGestureRecognizerStateEnded) CLDFolderSheet(c.folderID, c); break; }
+            // the new order: by where each chip's middle is now
+            NSArray *byX = [chips sortedArrayUsingComparator:^NSComparisonResult(UIView *x, UIView *y) { return [@(x.center.x) compare:@(y.center.x)]; }];
+            NSMutableArray *order = [NSMutableArray array];
+            for (CLDFolderChip *x in byX) [order addObject:x.folderID];
+            NSMutableArray *all = [NSMutableArray array];
+            for (NSString *fid in order) { NSDictionary *f = CLDFolder(fid); if (f) [all addObject:f]; }
+            for (NSDictionary *f in CLDFolders()) if (![order containsObject:f[@"id"]]) [all addObject:f];
+            CLDSaveFolders(all);
+            [[UISelectionFeedbackGenerator new] selectionChanged];
+            [UIView animateWithDuration:0.25 animations:^{ [gBar setNeedsLayout]; [gBar layoutIfNeeded]; }];
+            break;
+        }
+        default: break;
+    }
 }
 @end
 
@@ -404,6 +480,72 @@ static UIView *CLDChipBox(UICollectionViewCell *cell, UILabel **label) {
 }
 static const void *kPaintSavedKey = &kPaintSavedKey;   // on a TikTok chip we dressed down: its own colours
 
+static const void *kRoomKey = &kRoomKey;   // on the filter row's list: the folders' room after TikTok's first filter
+// TikTok's filters after its first one, moved right by the folders' room (it lays its cells out again on its own: asked again
+// on every layout of the row)
+static void CLDShiftTheirs(UICollectionView *cv) {
+    CGFloat room = [objc_getAssociatedObject(cv, kRoomKey) doubleValue];
+    Class tab = NSClassFromString(@"_TtC17TikTokIMImplSwift20DMInboxFilterTabCell");
+    for (UICollectionViewCell *cell in cv.visibleCells) {
+        if (tab && ![cell isKindOfClass:tab]) continue;
+        NSInteger item = [cv indexPathForCell:cell].item;
+        CGAffineTransform want = item >= 1 && room > 0.5 ? CGAffineTransformMakeTranslation(room, 0) : CGAffineTransformIdentity;
+        if (!CGAffineTransformEqualToTransform(cell.transform, want)) cell.transform = want;
+    }
+}
+
+// 2.1.96 (owner: «папки всё так же с цветом выделения проблемы»; the reference's InboxMd3.folder): with «Входящие в Material 3»
+// (on by default) every chip of the row — TikTok's filters and the folders — wears the reference's Material 3 look, decided
+// by «chosen» alone: chosen — the page mixed with the accent 30 %, no edge; not chosen — no fill and a 1 pt edge (the page
+// mixed with its ink 28 %); corners 10; the words in the page's ink. Nothing is learnt from TikTok's colours any more, so no
+// chip keeps the look of the one chosen before.
+static const void *kM3BoxKey = &kM3BoxKey;   // on a TikTok chip: the view that carries its fill (clear once we painted it)
+static BOOL CLDFoldersM3(void) { id v = [CLDSettings.shared objectForKey:@"inbox.m3"]; return !v || [v boolValue]; }
+static UIColor *CLDChipMix(UIColor *a, UIColor *b, CGFloat k) {
+    CGFloat r1 = 0, g1 = 0, b1 = 0, a1 = 1, r2 = 0, g2 = 0, b2 = 0, a2 = 1;
+    [a getRed:&r1 green:&g1 blue:&b1 alpha:&a1]; [b getRed:&r2 green:&g2 blue:&b2 alpha:&a2];
+    return [UIColor colorWithRed:r1 + (r2 - r1) * k green:g1 + (g2 - g1) * k blue:b1 + (b2 - b1) * k alpha:1];
+}
+static UIColor *CLDM3Chip(UIView *box, UILabel *t, BOOL chosen) {
+    if (!box) return nil;
+    UIColor *page = [UIColor.systemBackgroundColor resolvedColorWithTraitCollection:box.traitCollection];
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    [page getRed:&r green:&g blue:&b alpha:&a];
+    BOOL light = 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5;
+    UIColor *ink = light ? [UIColor colorWithRed:0x16 / 255.0 green:0x18 / 255.0 blue:0x23 / 255.0 alpha:1] : UIColor.whiteColor;
+    UIColor *fill = UIColor.clearColor;
+    if (chosen && CLDTheme.shared.design == CLDDesignGlass) fill = [CLDTheme glassPaint:CLDPaintOn light:light];   // 23.12: the menu's glass, as «Новый чат»
+    else if (chosen) {
+        UIColor *acc = [CLDTheme.shared.accentBright resolvedColorWithTraitCollection:box.traitCollection];
+        fill = CLDChipMix(page, acc, 0.3);
+        // 23.12: an accent of the page's own colour (black on the dark page, white on the light one) left the chosen filter with
+        // neither fill nor edge: then the fill is the page mixed with its ink
+        CGFloat fr = 0, fg = 0, fb = 0, fa = 1;
+        [fill getRed:&fr green:&fg blue:&fb alpha:&fa];
+        if (fabs(fr - r) + fabs(fg - g) + fabs(fb - b) < 0.12) fill = CLDChipMix(page, ink, 0.18);
+    }
+    if (![box.backgroundColor isEqual:fill]) box.backgroundColor = fill;
+    box.layer.cornerRadius = 10;
+    box.layer.cornerCurve = kCACornerCurveContinuous;
+    CGFloat edge = chosen ? 0 : 1;
+    if (box.layer.borderWidth != edge) box.layer.borderWidth = edge;
+    box.layer.borderColor = CLDChipMix(page, ink, 0.28).CGColor;
+    if (t && ![t.textColor isEqual:ink]) t.textColor = ink;
+    return ink;
+}
+
+// One of TikTok's filters in the Material 3 look (also at once from its own selection and layout, see BarTab: TikTok paints
+// it in its own colours there, and until the row's next layout it showed them)
+static void CLDM3PaintTheirs(UICollectionViewCell *cell, BOOL chosen) {
+    UILabel *t = nil;
+    UIView *found = CLDChipBox(cell, &t);
+    UIView *box = objc_getAssociatedObject(cell, kM3BoxKey);
+    if (!box || ![box isDescendantOfView:cell]) box = found;
+    if (box) objc_setAssociatedObject(cell, kM3BoxKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (fabs(cell.contentView.alpha - 1) > 0.01) cell.contentView.alpha = 1;
+    CLDM3Chip(box, t, chosen);
+}
+
 static void CLDLayoutChips(UIView *bar) {
     if (!bar.window) return;
     gBar = bar;
@@ -414,6 +556,10 @@ static void CLDLayoutChips(UIView *bar) {
     if (!cv || cv.bounds.size.height < 20) return;
     NSArray<NSDictionary *> *folders = CLDFolders();
     if (gOpenFolder && !CLDFolder(gOpenFolder)) gOpenFolder = nil;
+    // 2.1.112 (owner: «при переключении папок цвета дёрганные»): with the Material 3 look the old look was painted first
+    // (TikTok's colours, the 0.45 dimming) and the Material 3 one over it in the same pass — inside the reorder's animation
+    // block the colours flew from one to the other. Only the Material 3 look is painted now.
+    BOOL m3 = CLDFoldersM3();
     // TikTok's chips, left to right (by their item, not by where a shift put them)
     Class tab = NSClassFromString(@"_TtC17TikTokIMImplSwift20DMInboxFilterTabCell");
     NSMutableArray<UICollectionViewCell *> *theirs = [NSMutableArray array];
@@ -448,7 +594,28 @@ static void CLDLayoutChips(UIView *bar) {
         UICollectionViewCell *c = ip ? [cv cellForItemAtIndexPath:ip] : nil;
         if ([theirs containsObject:c]) selCell = c;
     }
-    if (!gOpenFolder && selCell && theirs.count >= 2) {
+    // 2.1.79 (owner's dump of 07.12: both folders wore 5791F9/0.24 — TikTok's chosen «Основные» — while «Запросы» had
+    // 79A4F2/0.19): TikTok 48 draws its chosen filter denser. When the fills differ in strength, the denser one is the chosen
+    // look and the lighter one the plain look (the reference takes both from TikTok's own chips the same way).
+    UICollectionViewCell *dense = nil, *light = nil;
+    CGFloat hiA = -1, loA = 2;
+    for (UICollectionViewCell *cell in theirs) {
+        UILabel *t = nil; UIView *box = CLDChipBox(cell, &t);
+        NSArray *saved = objc_getAssociatedObject(cell, kPaintSavedKey);
+        UIColor *bg = saved ? (saved[0] == NSNull.null ? nil : saved[0]) : box.backgroundColor;
+        CGFloat al = bg ? CGColorGetAlpha(bg.CGColor) : 0;
+        if (al > hiA) { hiA = al; dense = cell; }
+        if (al < loA) { loA = al; light = cell; }
+    }
+    if (!gOpenFolder && theirs.count >= 2 && dense && light && hiA - loA > 0.02) {
+        for (UICollectionViewCell *cell in @[dense, light]) {
+            UILabel *t = nil; UIView *box = CLDChipBox(cell, &t);
+            NSArray *saved = objc_getAssociatedObject(cell, kPaintSavedKey);
+            UIColor *bg = saved ? (saved[0] == NSNull.null ? nil : saved[0]) : box.backgroundColor;
+            UIColor *fg = saved ? (saved[1] == NSNull.null ? nil : saved[1]) : t.textColor;
+            if (cell == dense) { chosenLook.bg = bg; chosenLook.fg = fg; } else { plainLook.bg = bg; plainLook.fg = fg; }
+        }
+    } else if (!gOpenFolder && selCell && theirs.count >= 2) {
         for (UICollectionViewCell *cell in theirs) {
             UILabel *t = nil; UIView *box = CLDChipBox(cell, &t);
             NSArray *saved = objc_getAssociatedObject(cell, kPaintSavedKey);
@@ -481,7 +648,7 @@ static void CLDLayoutChips(UIView *bar) {
             if (gOpenFolder && cell.isSelected) cell.selected = NO;
             // 2.1.58 (owner: «вкладка, на которой ты был до папки, горит цветом»): TikTok paints its chosen tab by its own
             // state, not the cell's; while a folder is open all of TikTok's tabs are dimmed, so only the folder reads chosen
-            CGFloat wantA = gOpenFolder && !plainLook.fg ? 0.45 : 1;   // 2.1.64: dimmed only when TikTok's plain look is unknown
+            CGFloat wantA = gOpenFolder && !plainLook.fg && !m3 ? 0.45 : 1;   // 2.1.64: dimmed only when TikTok's plain look is unknown
             if (fabs(cell.contentView.alpha - wantA) > 0.01) cell.contentView.alpha = wantA;
             else if (!gOpenFolder && listChose && !cell.isSelected) cell.selected = YES;
         }
@@ -490,8 +657,9 @@ static void CLDLayoutChips(UIView *bar) {
     for (UICollectionViewCell *cell in theirs) {
         UILabel *t = nil; UIView *box = CLDChipBox(cell, &t);
         NSArray *saved = objc_getAssociatedObject(cell, kPaintSavedKey);
-        BOOL chosen = chosenLook.fg && [(saved ? saved[1] : t.textColor) isEqual:chosenLook.fg];
-        if (gOpenFolder && chosen && plainLook.fg) {
+        // 2.1.82 (owner: «при переходе из одной папки в другую цвет того, что ты сидишь на другой папке, остаётся»): while a
+        // folder is open, every one of TikTok's filters wears the plain look (not only the one guessed to be chosen)
+        if (gOpenFolder && plainLook.fg && !m3) {
             if (!saved) objc_setAssociatedObject(cell, kPaintSavedKey, @[box.backgroundColor ?: (id)NSNull.null, t.textColor ?: (id)NSNull.null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             box.backgroundColor = plainLook.bg;
             t.textColor = plainLook.fg;
@@ -531,9 +699,6 @@ static void CLDLayoutChips(UIView *bar) {
         CGFloat g = a1 ? CGRectGetMinX(a1.frame) - CGRectGetMaxX(firstFrame) : -1;
         if (g >= 0 && g <= 24) gap = g;
     } @catch (__unused NSException *e) {}
-    for (UICollectionViewCell *cell in cv.visibleCells)   // 2.1.20–2.1.26 shifted them: back where TikTok put them
-        if (!CGAffineTransformIsIdentity(cell.transform)) cell.transform = CGAffineTransformIdentity;
-    UIColor *acc = CLDTheme.shared.accentBright;
     CGFloat h = firstFrame.size.height ?: 32, y = firstFrame.origin.y;
     if (!font) font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
     NSMutableArray<NSNumber *> *widths = [NSMutableArray array];
@@ -550,17 +715,23 @@ static void CLDLayoutChips(UIView *bar) {
         // come from its chosen one. A folder is plain (neutral) unless it is the open one (the accent's tone).
         // 2.1.64 (owner: «цвета папок TikTok странные, возьми у эталона»): like the reference, a folder wears exactly TikTok's
         // own looks — the chosen one when it is open, the plain one when it is not; the accent only when TikTok's are unknown.
-        UIColor *fg = on ? (chosenLook.fg ?: acc) : (plainLook.fg ?: UIColor.labelColor);
-        UIColor *bg = on ? (chosenLook.fg ? chosenLook.bg : [acc colorWithAlphaComponent:0.2]) : (plainLook.fg ? plainLook.bg : [UIColor colorWithWhite:0.5 alpha:0.12]);
-        [c setTitleColor:fg forState:UIControlStateNormal];
-        c.backgroundColor = bg;
-        c.layer.cornerRadius = radius > 0 ? radius : h / 2;
+        // 2.1.79 (owner: «папки… возьми их полностью с эталона»): TikTok's own looks — a closed folder like TikTok's plain filter,
+        // the open one like its chosen filter; the mod's neutral / accent pill only when TikTok's looks are not known.
+        UIColor *fg = on ? (chosenLook.fg ?: CLDTheme.shared.accentPillFg) : (plainLook.fg ?: UIColor.labelColor);
+        UIColor *bg = on ? (chosenLook.fg ? chosenLook.bg : CLDTheme.shared.accentPillBg)
+                         : (plainLook.fg ? plainLook.bg : [UIColor.labelColor colorWithAlphaComponent:0.08]);
+        if (!m3) {
+            [c setTitleColor:fg forState:UIControlStateNormal];
+            c.backgroundColor = bg;
+            c.layer.cornerRadius = radius > 0 ? radius : h / 2;
+        }
         CGFloat w = MIN(180, ceil([c sizeThatFits:CGSizeMake(400, h)].width));
         [widths addObject:@(w)];
         room += w + gap;
     }
-    // in the row's content space: left of TikTok's first chip
-    CGFloat x = firstFrame.origin.x - room;
+    // 2.1.82 (owner: «все папки не первые в списке должны быть, а после «main»»): the folders stand right after TikTok's first
+    // filter («Основные»); TikTok's other filters move right by their room (CLDShiftTheirs, again on every layout of the row)
+    CGFloat x = CGRectGetMaxX(firstFrame) + gap;
     for (NSUInteger i = 0; i < chips.count; i++) {
         CLDFolderChip *c = chips[i];
         if (c.superview != cv) [cv addSubview:c];
@@ -568,14 +739,32 @@ static void CLDLayoutChips(UIView *bar) {
         x += widths[i].doubleValue + gap;
     }
     CLDFrontAll(cv, chips);
-    CGFloat had = [objc_getAssociatedObject(cv, kInsetKey) doubleValue];
+    // the room was on the left before 2.1.82: given back there, taken on the right
+    CGFloat hadLeft = [objc_getAssociatedObject(cv, kInsetKey) doubleValue];
+    if (hadLeft > 0.5) {
+        UIEdgeInsets in = cv.contentInset;
+        in.left -= hadLeft;
+        cv.contentInset = in;
+        objc_setAssociatedObject(cv, kInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGFloat had = [objc_getAssociatedObject(cv, kRoomKey) doubleValue];
     if (fabs(had - room) > 0.5) {
         UIEdgeInsets in = cv.contentInset;
-        BOOL atStart = cv.contentOffset.x <= -in.left + 1;
-        in.left += room - had;
+        in.right += room - had;
         cv.contentInset = in;
-        objc_setAssociatedObject(cv, kInsetKey, @(room), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (atStart || room > had) cv.contentOffset = CGPointMake(-in.left, cv.contentOffset.y);
+        objc_setAssociatedObject(cv, kRoomKey, @(room), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CLDShiftTheirs(cv);
+    if (m3) {
+        NSArray<NSIndexPath *> *picked = cv.indexPathsForSelectedItems ?: @[];
+        for (UICollectionViewCell *cell in theirs) {
+            NSIndexPath *ip = [cv indexPathForCell:cell];
+            CLDM3PaintTheirs(cell, !gOpenFolder && (cell.isSelected || (ip && [picked containsObject:ip])));
+        }
+        for (CLDFolderChip *c in chips) {
+            UIColor *ink = CLDM3Chip(c, nil, [gOpenFolder isEqual:c.folderID]);
+            if (ink) [c setTitleColor:ink forState:UIControlStateNormal];
+        }
     }
 }
 
@@ -593,6 +782,12 @@ static void CLDLayoutChips(UIView *bar) {
 // TikTok selects its chip again on its own (a reload of the row): not while a folder is open
 - (void)setSelected:(BOOL)selected {
     %orig(selected && gOpenFolder ? NO : selected);
+    // 2.1.112: painted in the same pass (the row's next layout came a frame later, with TikTok's colours in between)
+    if (CLDFoldersM3()) @try { CLDM3PaintTheirs((UICollectionViewCell *)self, !gOpenFolder && ((UICollectionViewCell *)self).isSelected); } @catch (__unused NSException *e) {}
+}
+- (void)layoutSubviews {
+    %orig;
+    if (CLDFoldersM3()) @try { CLDM3PaintTheirs((UICollectionViewCell *)self, !gOpenFolder && ((UICollectionViewCell *)self).isSelected); } @catch (__unused NSException *e) {}
 }
 %end
 %end

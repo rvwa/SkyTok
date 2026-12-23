@@ -12,6 +12,7 @@
 // Off: nothing is downloaded or hooked into the timing.
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <CoreHaptics/CoreHaptics.h>
 #import <objc/runtime.h>
 #import "CLDSettings.h"
 #import "CLDLogger.h"
@@ -29,7 +30,6 @@ static NSString *gCurrentKey;        // the sound of the video on screen
 static double gCurrentDuration = 0;  // its length, s
 static double gLastT = -1;
 static NSUInteger gNext = 0;
-static UIImpactFeedbackGenerator *gTap;
 
 static CLDBeatTrack *CLDAnalyse(NSURL *file) {
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:file options:nil];
@@ -126,6 +126,7 @@ static void CLDBeatPrepare(id aweme) {
     }] resume];
 }
 
+static void CLDBeatBuzz(double strength);   // below: one tap, as strong as the settings and the beat say
 // Called with the play position (s) of the video on screen.
 static void CLDBeatTick(double t) {
     if (!CLDBeatOn() || !gCurrentKey) return;
@@ -138,10 +139,7 @@ static void CLDBeatTick(double t) {
         return;
     }
     while (gNext < bt.times.count && bt.times[gNext].doubleValue <= t) {
-        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
-            if (!gTap) gTap = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
-            [gTap impactOccurredWithIntensity:MAX(0.35, bt.power[gNext].doubleValue)];
-        }
+        CLDBeatBuzz(bt.power[gNext].doubleValue);
         gNext++;
     }
     gLastT = t;
@@ -176,16 +174,68 @@ static void CLDBeatFromSlider(UISlider *s) {
 
 // 2.1.6: the taps come from the sound that is playing (CLDSponsorAudio.m: CLDBeatAudioRun). The file analysis above
 // stays only as a fallback for a player whose output the mod cannot hear (no beat for 4 s while a video plays).
-void CLDBeatAudioRun(BOOL on, void (^onBeat)(double power));
+// 22.12 (owner: «вибрация под музыку… из эталона»): as the reference does it — «Басы» or «Весь ритм», three strengths
+// (a tap of 14 / 22 / 32 ms whose strength follows the beat's), never in the camera (it would shake the recording), and
+// nothing felt when nothing is heard (media volume at zero).
+void CLDBeatAudioRun(BOOL on, int mode, void (^onBeat)(double power));
+static int CLDBeatMode(void) { return (int)MAX(0, MIN(1, [CLDSettings.shared integerForKey:@"vibe.beatMode"])); }
+static int CLDBeatPower(void) {
+    id v = [CLDSettings.shared objectForKey:@"vibe.beatPower"];
+    return v ? (int)MAX(0, MIN(2, [v integerValue])) : 1;
+}
+static volatile BOOL gCameraOn;
+static CHHapticEngine *gEngine;
+static BOOL gEngineBroken;
+static CHHapticEngine *CLDBeatEngine(void) {
+    if (gEngine || gEngineBroken) return gEngine;
+    if (!CHHapticEngine.capabilitiesForHardware.supportsHaptics) { gEngineBroken = YES; return nil; }
+    NSError *e = nil;
+    CHHapticEngine *made = [[CHHapticEngine alloc] initAndReturnError:&e];
+    if (!made) { gEngineBroken = YES; CLDLog(@"beat: no haptic engine (%@)", e.localizedDescription); return nil; }
+    made.playsHapticsOnly = YES;
+    made.autoShutdownEnabled = YES;   // the engine sleeps between songs and wakes for the next tap
+    __weak CHHapticEngine *wm = made;
+    made.resetHandler = ^{ [wm startAndReturnError:nil]; };
+    gEngine = made;
+    return gEngine;
+}
+static void CLDBeatBuzz(double strength) {
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive || gCameraOn) return;
+    if (AVAudioSession.sharedInstance.outputVolume <= 0.001) return;   // nothing heard, nothing felt
+    static const double kLength[] = { 0.014, 0.022, 0.032 }, kTop[] = { 110 / 255.0, 190 / 255.0, 1.0 };
+    int p = CLDBeatPower();
+    double s = MAX(0, MIN(1, strength)), level = MAX(0.05, MIN(1, kTop[p] * (0.35 + 0.65 * s)));
+    CHHapticEngine *engine = CLDBeatEngine();
+    if (engine) {
+        NSError *e = nil;
+        CHHapticEvent *tap = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[
+            [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:(float)level],
+            [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:CLDBeatMode() == 0 ? 0.25f : 0.55f],
+        ] relativeTime:0 duration:kLength[p]];
+        CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[tap] parameters:@[] error:&e];
+        id<CHHapticPatternPlayer> player = pattern ? [engine createPlayerWithPattern:pattern error:&e] : nil;
+        if (player) [engine startAndReturnError:nil];   // already running: a no-op; asleep: it wakes
+        if (player && [player startAtTime:CHHapticTimeImmediate error:&e]) return;
+        static int n; if (n++ < 3) CLDLog(@"beat: haptic engine refused (%@), plain taps from now on", e.localizedDescription);
+        gEngine = nil; gEngineBroken = YES;
+    }
+    static UIImpactFeedbackGenerator *taps[3];
+    if (!taps[p]) taps[p] = [[UIImpactFeedbackGenerator alloc] initWithStyle:p == 0 ? UIImpactFeedbackStyleLight : p == 1 ? UIImpactFeedbackStyleMedium : UIImpactFeedbackStyleHeavy];
+    [taps[p] impactOccurredWithIntensity:0.35 + 0.65 * s];
+    [taps[p] prepare];
+}
 static void CLDBeatLiveSync(void) {
-    CLDBeatAudioRun(CLDBeatOn(), ^(double power) {
+    CLDBeatAudioRun(CLDBeatOn(), CLDBeatMode(), ^(double power) {
         gLiveBeatAt = CACurrentMediaTime();
-        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
-        if (!gTap) { gTap = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium]; [gTap prepare]; }
-        [gTap impactOccurredWithIntensity:power];
-        [gTap prepare];
+        CLDBeatBuzz(power);
     });
 }
+
+// the camera: a capture session that runs is the camera on screen
+%hook AVCaptureSession
+- (void)startRunning { %orig; gCameraOn = YES; }
+- (void)stopRunning { %orig; gCameraOn = NO; }
+%end
 
 BOOL CLDModDisabled(void);
 %ctor {
@@ -197,8 +247,10 @@ BOOL CLDModDisabled(void);
         if (was) CLDBeatLiveSync();
         [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(__unused NSNotification *n) {
+            static int wasMode = -1;
             BOOL on = CLDBeatOn();
-            if (on != was) { was = on; CLDBeatLiveSync(); }
+            int mode = CLDBeatMode();
+            if (on != was || (on && mode != wasMode)) { was = on; wasMode = mode; CLDBeatLiveSync(); }
         }];
     });
 }

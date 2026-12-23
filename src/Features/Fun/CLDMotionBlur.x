@@ -77,6 +77,8 @@ static const CGFloat kSqueeze = 4;                // how much longer the blur is
 
 static NSHashTable<CLDMotionVeil *> *gVeils;
 static CADisplayLink *gLink;
+static __weak UIScrollView *gWant;   // the list that began to move: its veil is made by the clock, never inside a layout pass
+static void CLDVeilOver(UIScrollView *sv);
 static const void *kVeilKey = &kVeilKey;
 
 static void CLDDropVeil(CLDMotionVeil *v) {
@@ -97,6 +99,9 @@ static CGPoint CLDShownOffset(UIScrollView *sv) {
 @implementation CLDMotionClock
 + (void)tick:(CADisplayLink *)l {
     CFTimeInterval now = CACurrentMediaTime();
+    UIScrollView *want = gWant;
+    gWant = nil;
+    if (want && gOn) @try { CLDVeilOver(want); } @catch (__unused NSException *e) {}
     for (CLDMotionVeil *v in gVeils.allObjects) {
         UIScrollView *sv = v.source;
         if (!gOn || !sv || !sv.window || !sv.superview || sv.hidden || NSProcessInfo.processInfo.lowPowerModeEnabled) { CLDDropVeil(v); continue; }
@@ -130,7 +135,7 @@ static CGPoint CLDShownOffset(UIScrollView *sv) {
         else if (!v.idleSince) v.idleSince = now;
         else if (now - v.idleSince > 0.4) CLDDropVeil(v);   // still for a while: gone until it moves again
     }
-    if (!gVeils.count) { [l invalidate]; gLink = nil; }
+    if (!gVeils.count && !gWant) { [l invalidate]; gLink = nil; }
 }
 @end
 
@@ -169,8 +174,26 @@ static BOOL CLDBlurPlace(UIScrollView *sv) {
     return ok;
 }
 
+// 23.12 (owner: «зависание в лс … на секунду зависает, а потом открывается клавиатура»; reports of 2.1.182): this was the
+// chat's freeze. The input keeps two grids, the emoji board and the «+» board; TikTok resets a grid's layout each time its
+// board is laid out, and a reset grid sets its own offset. The veil was put over the grid right there, inside the layout, and
+// taken off the other grid (one veil at a time): both boards had their parts changed, so both were laid out again, each
+// taking the veil back from the other, for ever. Now an offset set by a layout is not a motion at all (it has to change,
+// with a finger on the list, a glide or an animation), and the veil is put on by the clock, outside every layout pass.
+static BOOL CLDMovesNow(UIScrollView *sv) {
+    if (sv.isTracking || sv.isDragging || sv.isDecelerating || UIView.inheritedAnimationDuration > 0) return YES;
+    SEL s = NSSelectorFromString(@"isScrollAnimating");   // iOS 17.4
+    return [sv respondsToSelector:s] && ((BOOL (*)(id, SEL))objc_msgSend)(sv, s);
+}
 static void CLDBlurNoteOffset(UIScrollView *sv) {
-    if (objc_getAssociatedObject(sv, kVeilKey)) return;   // already watched: the clock reads it every frame
+    if (gWant == sv || objc_getAssociatedObject(sv, kVeilKey)) return;   // already watched: the clock reads it every frame
+    if (!CLDMovesNow(sv)) return;
+    if (sv.bounds.size.width < 200 || sv.bounds.size.height < 200 || !sv.window) return;
+    gWant = sv;
+    CLDStartClock();
+}
+static void CLDVeilOver(UIScrollView *sv) {
+    if (objc_getAssociatedObject(sv, kVeilKey)) return;
     if (sv.bounds.size.width < 200 || sv.bounds.size.height < 200 || !sv.window || !sv.superview) return;
     if ([sv isKindOfClass:UITextView.class] || NSProcessInfo.processInfo.lowPowerModeEnabled) return;
     for (UIView *v = sv; v; v = v.superview) if ([NSStringFromClass(v.class) hasPrefix:@"CLD"]) return;
@@ -193,13 +216,15 @@ static void CLDBlurNoteOffset(UIScrollView *sv) {
     [gVeils addObject:veil];
     static int logged;
     if (logged++ < 3) CLDLog(@"motion blur: over %@", NSStringFromClass(sv.class));
-    CLDStartClock();
 }
 
 %hook UIScrollView
 - (void)setContentOffset:(CGPoint)offset {
+    if (!gOn) { %orig; return; }
+    CGPoint was = ((UIScrollView *)self).contentOffset;
     %orig;
-    if (!gOn) return;
+    CGPoint is = ((UIScrollView *)self).contentOffset;
+    if (fabs(is.x - was.x) < 0.5 && fabs(is.y - was.y) < 0.5) return;
     @try { CLDBlurNoteOffset((UIScrollView *)self); } @catch (__unused NSException *e) {}
 }
 %end

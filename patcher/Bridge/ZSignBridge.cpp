@@ -30,6 +30,8 @@
 
 extern void (*g_zsign_log_hook)(int nColor, const char *szLog);
 
+extern bool g_skytok_strip_apple_ents;   // vendor/zsign/src/archo.cpp
+extern bool g_skytok_zip_nospace;         // vendor/zsign/src/common/archive.cpp
 namespace {
 std::mutex gLock;
 std::string gErrors;    // red (colour 12) zsign lines of the current run
@@ -242,6 +244,99 @@ bool PackFolder(const std::string &folder, const std::string &out, int level, CT
     return ok;
 }
 
+
+// 1.4.3 (owner 05.12, SkyClient on iOS 15.8.5: «dyld: Library not loaded: SwiftUICore»): apps built with the iOS 18 SDK
+// may name /System/Library/Frameworks/SwiftUICore.framework directly, and before iOS 18 there is no such framework, so
+// they die at launch. Those symbols live in SwiftUI itself before iOS 18, and from iOS 18 SwiftUI re-exports SwiftUICore,
+// so the load command is pointed at SwiftUI: the app starts on iOS 15–17 and stays the same on 18+. Every Mach-O of the
+// app (thin or fat) is fixed before signing. Returns how many load commands changed.
+const char *kSwiftUICore = "/System/Library/Frameworks/SwiftUICore.framework/SwiftUICore";
+const char *kSwiftUI = "/System/Library/Frameworks/SwiftUI.framework/SwiftUI";
+
+static uint32_t Rd32(const uint8_t *p, bool swap) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return swap ? __builtin_bswap32(v) : v;
+}
+
+static int FixSlice(uint8_t *base, size_t size) {
+    if (size < 32) return 0;
+    uint32_t magic;
+    memcpy(&magic, base, 4);
+    bool is64 = magic == 0xfeedfacf, is32 = magic == 0xfeedface;
+    if (!is64 && !is32) return 0;
+    uint32_t ncmds = Rd32(base + 16, false), sizeofcmds = Rd32(base + 20, false);
+    size_t off = is64 ? 32 : 28;
+    if (off + sizeofcmds > size) return 0;
+    int changed = 0;
+    for (uint32_t i = 0; i < ncmds && off + 8 <= size; i++) {
+        uint32_t cmd = Rd32(base + off, false), cmdsize = Rd32(base + off + 4, false);
+        if (cmdsize < 8 || off + cmdsize > size) break;
+        // a weak load (0x80000018) of a missing SwiftUICore does no harm: it stays as it is (SkyClient 0.6.7 had that, with
+        // its imports already on SwiftUI; pointing it at SwiftUI would only load SwiftUI twice)
+        bool dylib = cmd == 0xc || cmd == 0x8000001f || cmd == 0x20 || cmd == 0x80000023;
+        if (dylib && cmdsize >= 24) {
+            uint32_t nameOff = Rd32(base + off + 8, false);
+            if (nameOff < cmdsize) {
+                char *name = (char *)(base + off + nameOff);
+                size_t room = cmdsize - nameOff;
+                if (strnlen(name, room) < room && strcmp(name, kSwiftUICore) == 0 && strlen(kSwiftUI) < room) {
+                    memset(name, 0, room);
+                    memcpy(name, kSwiftUI, strlen(kSwiftUI));
+                    uint32_t compat = 0x10000;   // 1.0.0: SwiftUI of iOS 15 is that or newer
+                    memcpy(base + off + 20, &compat, 4);
+                    changed++;
+                }
+            }
+        }
+        off += cmdsize;
+    }
+    return changed;
+}
+
+int FixSwiftUICore(const std::string &appDir) {
+    int total = 0;
+    ZFile::EnumFolder(appDir.c_str(), true, NULL, [&](bool bFolder, const string &path) {
+        if (bFolder) return false;
+        FILE *fp = fopen(path.c_str(), "rb");
+        if (!fp) return false;
+        uint8_t head[4] = {0};
+        size_t got = fread(head, 1, 4, fp);
+        uint32_t m;
+        memcpy(&m, head, 4);
+        bool fat = m == 0xbebafeca, thin = m == 0xfeedfacf || m == 0xfeedface;
+        if (got != 4 || (!fat && !thin)) { fclose(fp); return false; }
+        fseek(fp, 0, SEEK_END);
+        long len = ftell(fp);
+        if (len <= 0 || len > 1024L * 1024 * 1024) { fclose(fp); return false; }
+        std::vector<uint8_t> buf((size_t)len);
+        fseek(fp, 0, SEEK_SET);
+        bool ok = fread(buf.data(), 1, buf.size(), fp) == buf.size();
+        fclose(fp);
+        if (!ok) return false;
+        int n = 0;
+        if (thin) n = FixSlice(buf.data(), buf.size());
+        else {
+            uint32_t narch = Rd32(buf.data() + 4, true);
+            for (uint32_t i = 0; i < narch && 8 + (i + 1) * 20 <= buf.size(); i++) {
+                const uint8_t *a = buf.data() + 8 + i * 20;
+                uint32_t o = Rd32(a + 8, true), sz = Rd32(a + 12, true);
+                if ((size_t)o + sz <= buf.size()) n += FixSlice(buf.data() + o, sz);
+            }
+        }
+        if (n) {
+            FILE *w = fopen(path.c_str(), "r+b");
+            if (w) {
+                fwrite(buf.data(), 1, buf.size(), w);
+                fclose(w);
+                total += n;
+            }
+        }
+        return false;
+    });
+    return total;
+}
+
 bool FindApp(const std::string &folder, std::string &app) {
     std::string payload = folder + "/Payload";
     bool found = false;
@@ -309,6 +404,27 @@ extern "C" int ct_unzip(const char *zipPath, const char *outDir) {
     return Zip::Extract(zipPath, outDir) ? 0 : -1;
 }
 
+// 1.4.21 (security review P1): the archive's own central directory is read before anything is unpacked: at most maxFiles
+// entries and maxBytes unpacked in all, so a broken or hostile package cannot fill the phone. 0 = within the limits.
+extern "C" int ct_zip_check(const char *zipPath, long long maxFiles, long long maxBytes) {
+    unzFile uf = unzOpen64(zipPath);
+    if (!uf) return -1;
+    long long files = 0, bytes = 0;
+    int rc = 0;
+    char name[1024];
+    unz_file_info64 fi;
+    int r = unzGoToFirstFile(uf);
+    for (; r == UNZ_OK; r = unzGoToNextFile(uf)) {
+        if (unzGetCurrentFileInfo64(uf, &fi, name, sizeof(name), NULL, 0, NULL, 0) != UNZ_OK) { rc = -2; break; }
+        files += 1;
+        bytes += (long long)fi.uncompressed_size;
+        if (files > maxFiles || bytes > maxBytes || (long long)fi.uncompressed_size < 0) { rc = -3; break; }
+    }
+    if (rc == 0 && r != UNZ_END_OF_LIST_OF_FILE) rc = -2;
+    unzClose(uf);
+    return rc;
+}
+
 // Walks only the zip's central directory and inflates one small file, so it takes well under a second on
 // a 0.5 GB IPA. No gLock: it shares nothing with a running patch.
 extern "C" int ct_ipa_info(const char *ipaPath, char *bundleID, int bundleLen, char *version, int versionLen) {
@@ -352,6 +468,7 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
     gErrors.clear();
     gWarnings.clear();
     g_zsign_log_hook = CollectLog;
+    g_skytok_strip_apple_ents = false;   // 1.4.12: only the TikTok export turns it on, below
     struct Reset {
         ~Reset() { g_zsign_log_hook = NULL; }
     } reset;
@@ -402,6 +519,8 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
 
     if (onStage) onStage(CTStageUnzip, ctx);
     if (!Zip::Extract(cfg->tiktokIPA, folder.c_str())) {
+        if (g_skytok_zip_nospace)   // 1.4.18: the disk filled up while unpacking
+            return Fail("На iPhone кончилось место во время распаковки TikTok. Освободи 3 ГБ и повтори.", errBuf, errBufLen);
         return Fail("Не удалось распаковать IPA TikTok — файл повреждён или это не .ipa", errBuf, errBufLen);
     }
 
@@ -410,6 +529,10 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
     if (!FindApp(folder, app)) return Fail("В IPA нет Payload/*.app", errBuf, errBufLen);
     jvalue info;
     if (!info.read_plist_from_file("%s/Info.plist", app.c_str())) {
+        // 1.4.11: a missing or empty Info.plist means the unpacking stopped short (most often: no space left)
+        std::string p = app + "/Info.plist";
+        if (!ZFile::IsFileExists(p.c_str()) || ZFile::GetFileSize(p.c_str()) <= 0)
+            return Fail("IPA TikTok распаковался не целиком (нет Info.plist)", errBuf, errBufLen);
         return Fail("Не читается Info.plist приложения", errBuf, errBufLen);
     }
     std::string inBundle = info["CFBundleIdentifier"].as_cstr();
@@ -587,7 +710,24 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
     if (cfg->preSigned) {
         info.read_plist_from_file("%s/Info.plist", app.c_str());
         info["TSBundlePreSigned"] = true;
+        // 1.4.13 (owner 07.12: «пофикси ошибку 175 при скачивании через джейл»): TrollStore reads TSBundlePreSigned only as
+        // the old custom-root-certificate exploit, which iOS 15.5+ / 16 (Dopamine's range) lacks, so it re-signed every
+        // binary with ldid anyway and ldid gave up on the ~900 MB MusicallyCore (error 175). TSPreAppliedExploitType 2
+        // (CMS_SIGNERINFO_V1, iOS 14.0 – 16.6.1 and 17.0) makes it skip signing there; the jailbreak runs the ad-hoc binaries.
+        info["TSPreAppliedExploitType"] = 2;
         info.style_write_plist_to_file("%s/Info.plist", app.c_str());
+    }
+    // 1.4.12 (07.12, LiveContainer: «вылетает окно аккаунта Apple при каждом входе»): the export without a certificate
+    // (ad-hoc, not the TrollStore build) loses the iCloud containers in Info.plist; the entitlements go in archo.cpp.
+    g_skytok_strip_apple_ents = adhoc && !cfg->preSigned;
+    if (g_skytok_strip_apple_ents) {
+        info.read_plist_from_file("%s/Info.plist", app.c_str());
+        std::vector<std::string> keys;
+        info.get_keys(keys);
+        int dropped = 0;
+        for (const std::string &k : keys)
+            if (k.rfind("NSUbiquitous", 0) == 0) { info.erase(k.c_str()); dropped++; }
+        if (dropped) info.style_write_plist_to_file("%s/Info.plist", app.c_str());
     }
 
     // Weak load command, same as the desktop pipeline (cyan): @rpath resolves to <app>/Frameworks.
@@ -633,6 +773,7 @@ extern "C" int ct_sign_app(const CTSignConfig *cfg, CTStageCallback onStage, voi
     gErrors.clear();
     gWarnings.clear();
     g_zsign_log_hook = CollectLog;
+    g_skytok_strip_apple_ents = false;   // 1.4.12: only the TikTok export turns it on, below
     struct Reset {
         ~Reset() { g_zsign_log_hook = NULL; }
     } reset;
@@ -657,6 +798,7 @@ extern "C" int ct_sign_app(const CTSignConfig *cfg, CTStageCallback onStage, voi
         }
     } cleanup{folder};
 
+    if (int fixed = FixSwiftUICore(app)) Warn("SwiftUICore → SwiftUI: " + std::to_string(fixed) + " (запуск на iOS 15–17)");
     if (onStage) onStage(CTStageSign, ctx);
     ZBundle bundle;
     bundle.m_bEnableDocuments = false;

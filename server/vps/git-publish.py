@@ -7,16 +7,25 @@
 # (/var/lib/skytok/git-pending/<mod version>.tar.gz, by tools/git-sync.sh --stash) and that is not on the git yet,
 # the export is committed to the server's own Forgejo (skytok/SkyTok) under the public release's tag and pushed.
 # Only what is public goes out: a beta stays a file in a root-only folder until the owner promotes it.
-import fcntl, json, os, shutil, subprocess, sys, tarfile, tempfile, time
+import base64, fcntl, json, os, re, shutil, subprocess, sys, tarfile, tempfile, time
 
 FEED = "/var/lib/skytok/releases/releases.json"
-# 2.1.19 (owner: «сделай, что даже если из патчера бету я выкладываю, то и на гите она появляется»): betas go out too.
-BETA_FEED = "/var/lib/skytok/releases/beta/releases.json"
+# 2.1.62 (owner 05.12: «на гите почисти всё, что связано с бетой, там они не должны быть»): only PUBLIC releases go to the
+# git (the 2.1.19 rule that sent betas too is gone); the history was rewritten to the public releases only.
 PENDING = "/var/lib/skytok/git-pending"
 DONE = os.path.join(PENDING, "done")
 WORK = "/var/lib/skytok/git-work"
 ENVF = "/etc/skytok/forgejo-admin.env"
 REPO = "127.0.0.1:3000/skytok/SkyTok.git"
+REPO_URL = f"http://{REPO}"
+TAG_RE = re.compile(r"v[0-9]{1,8}(?:\.[0-9]{1,8}){1,3}(?:-[A-Za-z0-9][A-Za-z0-9.-]{0,40})?")
+VERSION_RE = re.compile(r"[0-9]{1,8}(?:\.[0-9]{1,8}){1,3}")
+PRIVATE_NAMES = {".env", ".dev.vars", ".wrangler", ".netrc", "id_ed25519", "id_rsa", "id_ecdsa", "wrangler-account.json"}
+PRIVATE_SUFFIXES = {".pem", ".key", ".p12", ".pfx", ".mobileprovision"}
+TEXT_SUFFIXES = {".cfg", ".conf", ".ini", ".js", ".json", ".mjs", ".m", ".x", ".swift", ".plist", ".md", ".py", ".sh", ".toml", ".ts", ".txt", ".yaml", ".yml"}
+CREDENTIAL = re.compile(rb"-----BEGIN (?:OPENSSH |RSA |EC |ENCRYPTED )?PRIVATE KEY-----|"
+                        rb"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{28,}|github_pat_[A-Za-z0-9_]{35,}|sk_live_[A-Za-z0-9]{20,}|AKIA[A-Z0-9]{16})(?![A-Za-z0-9])|"
+                        rb"(?<![0-9])[0-9]{7,15}:[A-Za-z0-9_-]{33,45}(?![A-Za-z0-9_-])")
 KEEP = {".git", "PRIVACY.md", ".gitignore"}
 AUTHOR = ["-c", "user.name=nebeesny (небесный)", "-c", "user.email=noreply@skytok.site"]
 
@@ -27,29 +36,41 @@ def log(msg):
 
 # The work tree belongs to the service user while this runs as root: without safe.directory git refused every run
 # («detected dubious ownership»), so nothing reached git.skytok.site after 2.0.
-SAFE = ["-c", f"safe.directory={WORK}"]
-
-
-def git(*args, cwd=None, check=True):
-    r = subprocess.run(["git", *SAFE, *args], cwd=cwd or WORK, capture_output=True, text=True)
+def git(*args, cwd=None, check=True, auth=None):
+    # No credential in argv or persistent config. Disable tracing, hooks, remote redirects and unrelated protocols.
+    env = {k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    safe = ["-c", f"safe.directory={WORK}", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+            "-c", "protocol.allow=never", "-c", "protocol.http.allow=always", "-c", "http.followRedirects=false"]
+    if auth is not None:
+        payload = base64.b64encode(("skytok:" + auth).encode()).decode("ascii")
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"http.{REPO_URL}.extraHeader",
+                   GIT_CONFIG_VALUE_0="Authorization: Basic " + payload)
+    try:
+        r = subprocess.run(["git", *safe, *args], cwd=cwd or WORK, env=env, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeError(f"git {args[0]} did not complete") from None
     if check and r.returncode != 0:
-        raise RuntimeError(f"git {' '.join(a if 'skytok:' not in a else '<url>' for a in args)}: {r.stderr.strip()[:300]}")
+        raise RuntimeError(f"git {args[0]} failed (exit {r.returncode})")
     return r.stdout.strip()
 
 
 def token():
     for line in open(ENVF, encoding="utf-8"):
         if line.startswith("FORGEJO_TOKEN="):
-            return line.split("=", 1)[1].strip()
-    raise RuntimeError("no FORGEJO_TOKEN")
+            value = line.split("=", 1)[1].strip()
+            if value and len(value) <= 512:
+                return value
+    raise RuntimeError("no usable Forgejo credential")
 
 
-def ensure_work(url):
+def ensure_work(auth):
     if not os.path.isdir(os.path.join(WORK, ".git")):
         shutil.rmtree(WORK, ignore_errors=True)
-        subprocess.run(["git", *SAFE, "clone", "-q", url, WORK], check=True, capture_output=True)
-        git("remote", "set-url", "origin", f"http://{REPO}")   # the token is never stored in the clone
-    git("fetch", "-q", url, "main")
+        git("clone", "-q", REPO_URL, WORK, cwd=os.path.dirname(WORK), auth=auth)
+    # Clean up a credential-bearing origin left by an interrupted legacy run.
+    git("remote", "set-url", "origin", REPO_URL)
+    git("fetch", "-q", REPO_URL, "main", auth=auth)
     git("reset", "-q", "--hard", "FETCH_HEAD")
     git("clean", "-qfdx")
 
@@ -93,39 +114,59 @@ def scrub(root):
             open(p, "w", encoding="utf-8").write(s)
 
 
-def publish(rel, pack, url):
+def export_members(t):
+    members = []
+    total = 0
+    paths = set()
+    for m in t:
+        parts = [part for part in m.name.split("/") if part not in {"", "."}]
+        if not parts and m.isdir() and not m.name.startswith("/"):
+            continue
+        key = "/".join(parts)
+        lower = [part.casefold() for part in parts]
+        if (not parts or m.name.startswith("/") or "\\" in m.name or ".." in parts or
+                ".git" in lower or any(value in PRIVATE_NAMES or value.startswith(".env.") for value in lower) or
+                os.path.splitext(lower[-1])[1] in PRIVATE_SUFFIXES or
+                not (m.isfile() or m.isdir()) or key in paths):
+            raise RuntimeError("unsafe publish archive")
+        total += m.size
+        if len(members) >= 16000 or total > 512 * (1 << 20):
+            raise RuntimeError("publish archive exceeds its limits")
+        paths.add(key)
+        members.append(m)
+    for member in members:
+        if not member.isfile() or os.path.splitext(member.name.casefold())[1] not in TEXT_SUFFIXES:
+            continue
+        with t.extractfile(member) as f:
+            tail = b""
+            while chunk := f.read(65536):
+                chunk = tail + chunk
+                if CREDENTIAL.search(chunk):
+                    raise RuntimeError("credential-like content in publish archive")
+                tail = chunk[-1024:]
+    return members
+
+
+def publish(rel, pack, auth):
     tag = rel["tag_name"]
     name = rel.get("name") or f"SkyTok {tag.lstrip('v')}"
-    if rel.get("prerelease"):
-        name += " (бета)"
-    ensure_work(url)
-    for entry in os.listdir(WORK):
-        if entry in KEEP:
-            continue
-        p = os.path.join(WORK, entry)
-        shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
     with tarfile.open(pack) as t:
-        for m in t.getmembers():   # nothing outside the work tree, no links out of it
-            if m.name.startswith("/") or ".." in m.name.split("/") or m.issym() or m.islnk():
-                raise RuntimeError(f"unsafe entry in {pack}: {m.name}")
-        t.extractall(WORK)
+        members = export_members(t)
+        ensure_work(auth)
+        for entry in os.listdir(WORK):
+            if entry in KEEP:
+                continue
+            p = os.path.join(WORK, entry)
+            shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
+        t.extractall(WORK, members=members, filter="data")
     scrub(WORK)
     git("add", "-A")
     if git("status", "--porcelain"):
         git(*AUTHOR, "commit", "-q", "-m", f"{name}\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>")
     git("tag", "-f", tag)
-    git("push", "-q", url, "HEAD:main")
-    git("push", "-q", "-f", url, tag)
+    git("push", "-q", REPO_URL, "HEAD:main", auth=auth)
+    git("push", "-q", "-f", REPO_URL, tag, auth=auth)
     log(f"published {tag} ({name}) to git.skytok.site")
-
-
-def alias(tag, built_as, url):
-    ensure_work(url)
-    git("fetch", "-q", url, f"refs/tags/{built_as}:refs/tags/{built_as}")
-    git("tag", "-f", tag, f"{built_as}^{{commit}}")
-    git("push", "-q", "-f", url, tag)
-    log(f"tagged {tag} on {built_as} (public release of that build)")
-
 
 def main():
     os.makedirs(DONE, exist_ok=True)
@@ -139,51 +180,28 @@ def main():
     except Exception as e:
         log(f"cannot read the public feed: {e}")
         return 1
-    try:
-        beta = json.load(open(BETA_FEED, encoding="utf-8"))
-    except Exception:
-        beta = []
-    # Oldest first across both feeds, one entry per tag; a beta promoted under another number gets a second tag.
-    for rel in feed:   # a public entry is public, whatever flag it was copied with
-        rel["prerelease"] = False
-    beta_dates = {r.get("tag_name"): r.get("published_at") or "" for r in beta}
-
-    def pack_version(rel):
-        return str(rel.get("mod_version") or (rel.get("tag_name") or "").lstrip("v").split("-")[0])
-
-    # One entry per tag, the public one winning. Ordered by when the SOURCES were built (a public release made from
-    # beta 3.4 sorts where 3.4 was built, not when it was promoted), so the history follows the code.
-    by_tag = {}
-    for rel in beta + feed:
-        if rel.get("tag_name"):
-            by_tag[rel["tag_name"]] = rel
-    merged = sorted(by_tag.values(),
-                    key=lambda r: (beta_dates.get("v" + pack_version(r)) or r.get("published_at") or "",
-                                   r.get("tag_name") != "v" + pack_version(r)),   # the beta before its public alias
-                    reverse=True)
-    feed = merged
-    url = f"http://skytok:{token()}@{REPO}"
+    if not isinstance(feed, list):
+        log("invalid public feed")
+        return 1
+    auth = token()
     rc = 0
     for rel in reversed(feed):   # oldest first, so the git history follows the releases
-        tag = rel.get("tag_name") or ""
-        ver = str(rel.get("mod_version") or tag.lstrip("v").split("-")[0])
-        pack = os.path.join(PENDING, f"{ver}.tar.gz")
-        if not tag or os.path.exists(os.path.join(DONE, tag)):
+        if not isinstance(rel, dict):   # a public entry is public, whatever flag it was copied with
             continue
-        built_as = f"v{ver}"
-        if tag != built_as and os.path.exists(os.path.join(DONE, built_as)):
-            # A public release renumbered from a beta that is already on the git: its tag goes on that commit.
-            try:
-                alias(tag, built_as, url)
-                open(os.path.join(DONE, tag), "w").write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
-            except Exception as e:
-                log(f"{tag}: not tagged: {e}")
-                rc = 1
+        rel["prerelease"] = False
+        tag = rel.get("tag_name")
+        if not isinstance(tag, str) or not TAG_RE.fullmatch(tag):
+            continue
+        ver = str(rel.get("mod_version") or tag.removeprefix("v").split("-")[0])
+        if not VERSION_RE.fullmatch(ver):
+            continue
+        pack = os.path.join(PENDING, f"{ver}.tar.gz")
+        if os.path.exists(os.path.join(DONE, tag)):
             continue
         if not os.path.exists(pack):
             continue
         try:
-            publish(rel, pack, url)
+            publish(rel, pack, auth)
             open(os.path.join(DONE, tag), "w").write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
         except Exception as e:
             log(f"{tag}: not published: {e}")

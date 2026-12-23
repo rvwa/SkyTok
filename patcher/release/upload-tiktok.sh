@@ -6,7 +6,7 @@
 # KV values are limited to 25 MiB, so the file goes up as 24 MiB chunks (tiktok/<name>/<i>) + tiktok/<name>/meta;
 # worker.js streams them back as one file. Then every release in releases.json whose notes say
 # "tiktok: <that version>" gets a TikTok-<ver>.ipa asset (url, size, sha256 digest), and the feed goes up last.
-# Run from ~/Claudetok on Linux (needs node/npx + a live wrangler login).
+# Run from ~/SkyTok on Linux (needs node/npx + a live wrangler login).
 set -u
 IPA="${1:?usage: upload-tiktok.sh <tiktok.ipa>}"
 BASE="${SKYTOK_RELEASES_BASE:-https://skytok.site}"   # 0.91: own server (server/vps)

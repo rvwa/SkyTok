@@ -8,6 +8,8 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dlfcn.h>
+#import <os/lock.h>
+#import <QuartzCore/QuartzCore.h>
 
 #pragma mark - Storage Keys & Constants
 
@@ -29,6 +31,8 @@ static NSString * const kJournalKey             = @"streak.journal";
 
 static const NSTimeInterval kSendMinGap         = 3.5;   // Minimum delay between sequential sends
 static const NSTimeInterval kSendTimeoutSec     = 12.0;  // Timeout before entering uncertain verification state
+static const NSTimeInterval kSendRetryAfterSec  = 600.0; // 15.12 (ST-G03): a send not seen in the chat goes again after this
+static const NSInteger      kSendMaxAttempts    = 2;     // ... at most this many tries a streak day
 static const NSUInteger     kJournalCap         = 120;
 
 bool OBJC_autoStreakEnabled = false;
@@ -78,6 +82,27 @@ static BOOL CLDCheckInternetReachable(void) {
     BOOL needsConn = (flags & kCLDSCNetworkReachabilityFlagsConnectionRequired) != 0;
     return (reachable && !needsConn);
 }
+// 19.12 (owner: «исправь зависания в ЛС»): SCNetworkReachabilityGetFlags with a host name resolves it in place — a DNS
+// lookup — and it ran on the main thread every 30 s (the schedule's heartbeat) and before every pass. The answer is now
+// kept and asked for again on a utility queue; the main thread reads the last one (YES until the first answer, as before
+// when the framework was missing).
+static volatile BOOL gReachableCached = YES;
+static void CLDRefreshReachability(void) {
+    static volatile int32_t busy;
+    if (!__sync_bool_compare_and_swap(&busy, 0, 1)) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        gReachableCached = CLDCheckInternetReachable();
+        busy = 0;
+    });
+}
+static BOOL CLDReachableNow(void) {
+    CLDRefreshReachability();
+    return gReachableCached;
+}
+// 19.12: the last automatic pass found nothing to send and nothing unclear — the once-a-minute timer waits until then.
+static NSTimeInterval gStreakSettledUntil;
+// 19.12: TikTok's inbox is paged in once a day (the first pass), not on every pass.
+static NSString *gInboxPagedDay;
 
 #pragma mark - Dynamic Keychain Helper (via dlsym, No Extra Linker Flags Needed)
 
@@ -134,10 +159,45 @@ static BOOL CLDSig(id target, SEL s, char ret, const char *args) {
     return YES;
 }
 
+// 22.12: a read of a key the object may not have. TikTok's classes are asked for several spellings of each name; a missing one
+// raised an exception every time, for every chat of the list on every pass. Now once per class and key.
+static id CLDKey(id obj, NSString *key) {
+    if (!obj || !key.length) return nil;
+    static NSMapTable<Class, NSMutableSet<NSString *> *> *missing;
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    Class c = object_getClass(obj);
+    os_unfair_lock_lock(&lock);
+    if (!missing) missing = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality valueOptions:NSPointerFunctionsStrongMemory];
+    BOOL none = [[missing objectForKey:c] containsObject:key];
+    os_unfair_lock_unlock(&lock);
+    if (none) return nil;
+    @try {
+        return [obj valueForKey:key];
+    } @catch (NSException *e) {
+        if (![e.name isEqualToString:NSUndefinedKeyException]) return nil;
+        os_unfair_lock_lock(&lock);
+        NSMutableSet *set = [missing objectForKey:c];
+        if (!set) { set = [NSMutableSet set]; [missing setObject:set forKey:c]; }
+        [set addObject:key];
+        os_unfair_lock_unlock(&lock);
+    }
+    return nil;
+}
+// Work on the main thread in pieces of 3 ms, a frame apart.
+static void CLDSlices(NSUInteger i, NSUInteger count, void (^each)(NSUInteger i), void (^done)(void)) {
+    CFTimeInterval until = CACurrentMediaTime() + 0.003;
+    while (i < count) {
+        @autoreleasepool { each(i++); }
+        if (CACurrentMediaTime() >= until) break;
+    }
+    if (i >= count) { done(); return; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.012 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDSlices(i, count, each, done); });
+}
+
 static NSString *CLDStr(id obj, NSString *key) {
     if (!obj || !key.length) return nil;
     @try {
-        id v = [obj valueForKey:key];
+        id v = CLDKey(obj, key);
         if ([v isKindOfClass:NSString.class] && [(NSString *)v length] > 0) return v;
         if ([v isKindOfClass:NSNumber.class]) return [(NSNumber *)v stringValue];
     } @catch (__unused NSException *e) {}
@@ -147,7 +207,7 @@ static NSString *CLDStr(id obj, NSString *key) {
 static NSNumber *CLDNum(id obj, NSString *key) {
     if (!obj || !key.length) return nil;
     @try {
-        id v = [obj valueForKey:key];
+        id v = CLDKey(obj, key);
         if ([v isKindOfClass:NSNumber.class]) return v;
         if ([v isKindOfClass:NSString.class] && [(NSString *)v length] > 0) {
             return @([(NSString *)v doubleValue]);
@@ -159,7 +219,7 @@ static NSNumber *CLDNum(id obj, NSString *key) {
 static NSTimeInterval CLDTime(id obj, NSString *key) {
     if (!obj || !key.length) return 0;
     @try {
-        id v = [obj valueForKey:key];
+        id v = CLDKey(obj, key);
         double t = 0;
         if ([v isKindOfClass:NSDate.class]) {
             t = [(NSDate *)v timeIntervalSince1970];
@@ -185,7 +245,7 @@ static NSString *CLDExtractURLString(id urlObj) {
     }
     for (NSString *k in @[@"originURLList", @"urlList", @"URLList", @"urls"]) {
         @try {
-            id list = [urlObj valueForKey:k];
+            id list = CLDKey(urlObj, k);
             if ([list isKindOfClass:NSArray.class] && [(NSArray *)list count] > 0) {
                 id first = [(NSArray *)list firstObject];
                 if ([first isKindOfClass:NSString.class] && [(NSString *)first length] > 0) return first;
@@ -326,6 +386,7 @@ static id CLDStreakModelFor(NSString *cid) {
         if (CLDNum(m, @"days").integerValue > 0 && !CLDNum(m, @"isEmptyModel").boolValue) return m;
         if (!fallback) fallback = m;
     }
+    if (fallback) return fallback;   // 22.12: the service answered «no streak here»: the older spellings below have nothing to add
     // 2. Older builds: getters on AWEStreakManager (Streak v3 spellings).
     id mgr = CLDStreakManagerObj();
     for (NSString *sn in @[@"syncGetStreakModelWithConversationID:", @"getStreakModelWithConversationID:",
@@ -342,7 +403,7 @@ static id CLDStreakModelFor(NSString *cid) {
     for (NSString *key in @[@"streakModel", @"streakInfo", @"streak", @"streakViewModel"]) {
         if (!conv) break;
         @try {
-            id m = [conv valueForKey:key];
+            id m = CLDKey(conv, key);
             if (m && ![m isKindOfClass:NSString.class] && ![m isKindOfClass:NSNumber.class]) return m;
         } @catch (__unused NSException *e) {}
     }
@@ -384,13 +445,13 @@ static NSString *CLDStatusTitleForEnum(CLDStreakDialogStatus st) {
 static IMP gOrigAfterAllFetched;
 static IMP gOrigDidLoadAllConversations;
 
-static void cld_afterAllFetchedTrigger(id self, SEL _cmd, id arg) {
-    if (gOrigAfterAllFetched) ((void(*)(id, SEL, id))gOrigAfterAllFetched)(self, _cmd, arg);
+static void cld_afterAllFetchedTrigger(id self, SEL _cmd, void *arg) {   // an object or a number (CLDInstallTrigger): passed on as it is
+    if (gOrigAfterAllFetched) ((void(*)(id, SEL, void *))gOrigAfterAllFetched)(self, _cmd, arg);
     [CLDStreak.shared handleInboxDidFetchChatList];
 }
 
-static void cld_didLoadAllTrigger(id self, SEL _cmd, id arg) {
-    if (gOrigDidLoadAllConversations) ((void(*)(id, SEL, id))gOrigDidLoadAllConversations)(self, _cmd, arg);
+static void cld_didLoadAllTrigger(id self, SEL _cmd, void *arg) {   // an object or a number (CLDInstallTrigger): passed on as it is
+    if (gOrigDidLoadAllConversations) ((void(*)(id, SEL, void *))gOrigDidLoadAllConversations)(self, _cmd, arg);
     [CLDStreak.shared handleInboxDidFetchChatList];
 }
 
@@ -424,9 +485,17 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
 
 #pragma mark - CLDStreak Implementation
 
+// 2.1.140: when this launch started the engine (an «inflight» older than it was left by the previous launch)
+static double CLDStreakLaunchTS(void) {
+    static double t;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ t = NSDate.date.timeIntervalSince1970; });
+    return t;
+}
+
 @implementation CLDStreak {
     NSUserDefaults *_db;
-    dispatch_queue_t _workQueue;
+    NSTimeInterval _stickersReadAt;
     dispatch_source_t _scheduleTimer;
     BOOL _networkReachable;
     BOOL _waitingForNetworkToRun;
@@ -457,8 +526,7 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
 - (instancetype)init {
     if ((self = [super init])) {
         _db = [[NSUserDefaults alloc] initWithSuiteName:kSuite] ?: NSUserDefaults.standardUserDefaults;
-        _workQueue = dispatch_queue_create("com.skytok.streak.work", DISPATCH_QUEUE_SERIAL);
-        _networkReachable = CLDCheckInternetReachable();
+        _networkReachable = CLDReachableNow();
         _cachedEntries = [NSMutableArray array];
         _modelMissLogged = [NSMutableSet set];
         _seenCIDs = [NSMutableOrderedSet orderedSet];
@@ -493,6 +561,7 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
         }
         _lastKnownAccountUID = [self currentAccountUID];
         OBJC_autoStreakEnabled = [self isEnabled];
+        (void)CLDStreakLaunchTS();
     }
     return self;
 }
@@ -611,7 +680,7 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
 }
 
 - (BOOL)isNetworkReachable {
-    _networkReachable = CLDCheckInternetReachable();
+    _networkReachable = CLDReachableNow();
     return _networkReachable;
 }
 
@@ -632,7 +701,7 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
         if (!mgr) continue;
         for (NSString *userKey in @[@"currentUser", @"loginUser", @"user"]) {
             @try {
-                id user = [mgr valueForKey:userKey];
+                id user = CLDKey(mgr, userKey);
                 NSString *uid = CLDStr(user, @"userID") ?: CLDStr(user, @"uid") ?: CLDStr(user, @"secUserID");
                 if (uid.length && ![uid isEqualToString:@"0"]) return uid;
             } @catch (__unused NSException *e) {}
@@ -778,10 +847,16 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
 #pragma mark - Real TikTok Sticker Discovery & Construction
 
 - (void)captureStickerCandidateFromObject:(id)obj {
-    if (!obj) return;
+    static int depth;   // main thread; a wrapper and its sticker may point at each other
+    if (!obj || depth > 2) return;
+    depth++;
+    @try { [self captureStickerFrom:obj]; } @catch (__unused NSException *e) {}
+    depth--;
+}
+- (void)captureStickerFrom:(id)obj {
     // Check if obj is a wrapper message with .emoticonModel
     @try {
-        id em = [obj valueForKey:@"emoticonModel"] ?: [obj valueForKey:@"stickerModel"];
+        id em = CLDKey(obj, @"emoticonModel") ?: CLDKey(obj, @"stickerModel");
         if (em && em != obj) {
             [self captureStickerCandidateFromObject:em];
         }
@@ -799,13 +874,13 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
     NSString *anim = nil, *stat = nil;
     for (NSString *k in @[@"animateURL", @"animateUrl", @"animateURLModel", @"stickerURL", @"stickerUrl"]) {
         @try {
-            anim = CLDExtractURLString([obj valueForKey:k]);
+            anim = CLDExtractURLString(CLDKey(obj, k));
             if (anim.length) break;
         } @catch (__unused NSException *e) {}
     }
     for (NSString *k in @[@"staticURL", @"staticUrl", @"staticURLModel", @"thumbnailURL", @"imageURL"]) {
         @try {
-            stat = CLDExtractURLString([obj valueForKey:k]);
+            stat = CLDExtractURLString(CLDKey(obj, k));
             if (stat.length) break;
         } @catch (__unused NSException *e) {}
     }
@@ -849,6 +924,9 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
     [_db setObject:toSave forKey:kCapturedStickersKey];
 }
 
+// UI/Components/CLDStickerPicker.m: puts the pictures on disk while their links still work
+void CLDStickersKeep(NSArray<CLDStreakStickerCandidate *> *list);
+static NSArray<NSString *> *CLDStickerLinks(id item);
 static NSString * const kOwnStickersKey = @"streak.stickers.own";   // [{id, name, data: archived model}]
 - (void)captureOwnStickerFromObject:(id)obj {
     if (!obj || !NSThread.isMainThread) return;
@@ -857,7 +935,7 @@ static NSString * const kOwnStickersKey = @"streak.stickers.own";   // [{id, nam
     // The candidate just captured (the model or the model inside it).
     CLDStreakStickerCandidate *cand = nil;
     for (CLDStreakStickerCandidate *c in _runtimeStickers.allValues)
-        if (c.rawEmoticonModel == obj || ([obj respondsToSelector:NSSelectorFromString(@"emoticonModel")] && c.rawEmoticonModel == [obj valueForKey:@"emoticonModel"])) { cand = c; break; }
+        if (c.rawEmoticonModel == obj || ([obj respondsToSelector:NSSelectorFromString(@"emoticonModel")] && c.rawEmoticonModel == CLDKey(obj, @"emoticonModel"))) { cand = c; break; }
     if (!cand) return;
     BOOL wasOwn = cand.isOwn;
     cand.isOwn = YES;
@@ -874,6 +952,8 @@ static NSString * const kOwnStickersKey = @"streak.stickers.own";   // [{id, nam
     [list insertObject:e atIndex:0];
     if (list.count > 24) [list removeObjectsInRange:NSMakeRange(24, list.count - 24)];
     [_db setObject:list forKey:kOwnStickersKey];
+    cand.links = CLDStickerLinks(cand.rawEmoticonModel);
+    CLDStickersKeep(@[cand]);
     if (!wasOwn || _runtimeStickers.count != before)
         [self journal:@"Свой стикер запомнен: %@ (%@)%@", name, cand.stickerID, data ? @"" : @" — только до перезапуска"];
 }
@@ -884,6 +964,19 @@ static NSString * const kOwnStickersKey = @"streak.stickers.own";   // [{id, nam
 // object its share sender takes, so each one can be sent as it is. They are kept with the own stickers (archived, so a
 // restart keeps them) under the sticker's own title or none at all: the picker shows the sticker itself, not a number.
 static id CLDKVP(id o, NSString *path) { @try { return [o valueForKeyPath:path]; } @catch (__unused NSException *e) { return nil; } }
+// every link a sticker's model carries: its small picture first, then the whole one
+static NSArray<NSString *> *CLDStickerLinks(id item) {
+    NSMutableOrderedSet *out = [NSMutableOrderedSet orderedSet];
+    for (NSString *k in @[@"base.thumbnail.urlList", @"base.image.urlList", @"thumbnail.urlList", @"image.urlList"]) {
+        id list = CLDKVP(item, k);
+        if ([list isKindOfClass:NSArray.class]) for (id u in (NSArray *)list) if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"]) [out addObject:u];
+    }
+    for (NSString *k in @[@"static_url", @"animate_url"]) {
+        id u = CLDKVP(item, k);
+        if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"]) [out addObject:u];
+    }
+    return out.array;
+}
 static NSString *CLDFirstURL(id list) {
     if ([list isKindOfClass:NSArray.class]) for (id u in (NSArray *)list) if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"]) return u;
     return nil;
@@ -907,6 +1000,7 @@ static NSString *CLDFirstURL(id list) {
         c.stickerID = sid;
         c.staticURL = thumb;
         c.animateURL = anim;
+        c.links = CLDStickerLinks(item);
         c.displayName = [title isKindOfClass:NSString.class] && [title length] ? title : @"";
         c.width = c.height = 180;
         c.rawEmoticonModel = item;
@@ -925,6 +1019,7 @@ static NSString *CLDFirstURL(id list) {
     [_db setObject:list forKey:kOwnStickersKey];
     static NSUInteger lastLogged;
     if (added != lastLogged) { lastLogged = added; [self journal:@"Избранные стикеры: %lu в кэше", (unsigned long)added]; }
+    CLDStickersKeep(self.ownStickers);
 }
 
 // TikTok loads the favourites with its sticker panel; the list of a panel that is alive right now is read again here
@@ -955,7 +1050,7 @@ __weak id gCLDFavPresenter;
         c.isOwn = YES;
         c.displayName = [d[@"name"] isKindOfClass:NSString.class] ? d[@"name"] : @"Мой стикер";
         if ([d[@"stat"] isKindOfClass:NSString.class] && [d[@"stat"] length]) c.staticURL = d[@"stat"];
-        if (model) c.rawEmoticonModel = model;
+        if (model) { c.rawEmoticonModel = model; if (!c.links.count) c.links = CLDStickerLinks(model); }
     }
 }
 
@@ -969,7 +1064,11 @@ __weak id gCLDFavPresenter;
     return out;
 }
 
-- (void)scanEmoticonManagersForRealStickers {
+// TikTok's sticker packs: at once when the user opens the choice or something is sent, else every ten minutes at most.
+- (void)scanEmoticonManagersNow:(BOOL)now {
+    NSTimeInterval t = NSDate.date.timeIntervalSince1970;
+    if (!now && t - _stickersReadAt < 600) return;
+    _stickersReadAt = t;
     [self restoreOwnStickers];
     for (NSString *cn in @[@"AWEIMEmoticonDataManager", @"TTKIMEmoticonDataManager",
                            @"AWEIMStickerDataManager", @"AWEStreakManager"]) {
@@ -979,13 +1078,13 @@ __weak id gCLDFavPresenter;
                                  @"streakGuideEmoticonModel", @"recentStickers", @"favoriteStickers",
                                  @"greetingStickers", @"allEmoticonPackages", @"emoticonPackages"]) {
             @try {
-                id val = [mgr valueForKey:prop];
+                id val = CLDKey(mgr, prop);
                 if (!val) continue;
                 if ([val isKindOfClass:NSArray.class]) {
                     for (id item in (NSArray *)val) {
                         [self captureStickerCandidateFromObject:item];
                         @try {
-                            id nested = [item valueForKey:@"emoticons"] ?: [item valueForKey:@"stickers"];
+                            id nested = CLDKey(item, @"emoticons") ?: CLDKey(item, @"stickers");
                             if ([nested isKindOfClass:NSArray.class]) {
                                 for (id em in (NSArray *)nested) {
                                     [self captureStickerCandidateFromObject:em];
@@ -1023,7 +1122,7 @@ __weak id gCLDFavPresenter;
 }
 
 - (NSArray<CLDStreakStickerCandidate *> *)availableStickers {
-    [self scanEmoticonManagersForRealStickers];
+    [self scanEmoticonManagersNow:YES];
     return [_runtimeStickers.allValues sortedArrayUsingComparator:^NSComparisonResult(CLDStreakStickerCandidate *a, CLDStreakStickerCandidate *b) {
         if (a.isOwn != b.isOwn) return a.isOwn ? NSOrderedAscending : NSOrderedDescending;
         if (a.isFireDefault != b.isFireDefault) return a.isFireDefault ? NSOrderedAscending : NSOrderedDescending;
@@ -1302,16 +1401,21 @@ static NSString *CLDConfiguredText(NSString *raw) {
         @try {
             void (^blk)(void) = ^{
                 if (step) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
-                                         strongSelf->_workQueue, step);
+                                         dispatch_get_main_queue(), step);
             };
-            ((void(*)(id, SEL, id))objc_msgSend)(inbox, loadMoreSel, blk);
+            // 19.12 (DM hangs): the inbox's data manager is TikTok's main-thread object (its list pages it in on
+            // scroll); it was paged from the streak's work queue, racing the chat that reads the same conversations.
+            dispatch_async(dispatch_get_main_queue(), ^{
+                @try { ((void(*)(id, SEL, id))objc_msgSend)(inbox, loadMoreSel, blk); }
+                @catch (__unused NSException *e) { blk(); }
+            });
         } @catch (__unused NSException *e) {
             if (completion) completion();
             step = nil;
         }
     };
 #pragma clang diagnostic pop
-    dispatch_async(_workQueue, step);
+    dispatch_async(dispatch_get_main_queue(), step);
 }
 
 - (void)resolvePeerProfileForCID:(NSString *)cid
@@ -1325,7 +1429,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
 
     if (!uid.length && conv) {
         id peer = nil;
-        @try { peer = [conv valueForKey:@"peerUser"] ?: [conv valueForKey:@"singleChatPeer"]; }
+        @try { peer = CLDKey(conv, @"peerUser") ?: CLDKey(conv, @"singleChatPeer"); }
         @catch (__unused NSException *e) {}
         uid = CLDStr(peer, @"uid") ?: CLDStr(peer, @"userID");
     }
@@ -1357,7 +1461,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
     NSString *nick = nil, *uname = nil, *avatar = nil;
     id userObj = nil;
     if (conv) {
-        @try { userObj = [conv valueForKey:@"peerUser"] ?: [conv valueForKey:@"singleChatPeer"]; }
+        @try { userObj = CLDKey(conv, @"peerUser") ?: CLDKey(conv, @"singleChatPeer"); }
         @catch (__unused NSException *e) {}
     }
 
@@ -1366,7 +1470,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
         id cm = nil;
         @synchronized (_seenCIDs) { cm = [_chatModels objectForKey:cid]; }
         if (cm) {
-            @try { userObj = [cm valueForKey:@"peerUser"]; } @catch (__unused NSException *e) {}
+            @try { userObj = CLDKey(cm, @"peerUser"); } @catch (__unused NSException *e) {}
             if (!nick) nick = CLDStr(cm, @"name") ?: CLDStr(cm, @"displayText");
         }
     }
@@ -1384,11 +1488,11 @@ static NSString *CLDConfiguredText(NSString *raw) {
                         nick = CLDStr(c, @"displayName") ?: CLDStr(c, @"name") ?: CLDStr(c, @"title");
                         for (NSString *ak in @[@"avatarURL", @"avatarThumb", @"avatarUrl"]) {
                             @try {
-                                avatar = CLDExtractURLString([c valueForKey:ak]);
+                                avatar = CLDExtractURLString(CLDKey(c, ak));
                                 if (avatar.length) break;
                             } @catch (__unused NSException *e) {}
                         }
-                        @try { userObj = [c valueForKey:@"peerUser"] ?: [c valueForKey:@"user"]; }
+                        @try { userObj = CLDKey(c, @"peerUser") ?: CLDKey(c, @"user"); }
                         @catch (__unused NSException *e) {}
                         break;
                     }
@@ -1431,7 +1535,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
         if (!avatar.length) {
             for (NSString *ak in @[@"avatarThumb", @"avatarURL", @"avatarUrl", @"avatarMedium", @"avatarLarger"]) {
                 @try {
-                    avatar = CLDExtractURLString([userObj valueForKey:ak]);
+                    avatar = CLDExtractURLString(CLDKey(userObj, ak));
                     if (avatar.length) break;
                 } @catch (__unused NSException *e) {}
             }
@@ -1450,6 +1554,17 @@ static NSString *CLDConfiguredText(NSString *raw) {
     if (avatarOut) *avatarOut = avatar;
 }
 
+static id CLDStoredLastMessage(id conv) { return CLDKey(CLDKey(conv, @"con"), @"lastMessage"); }
+// Has a message of ours come to this chat since `before` (the last message's id at the time of the sending)?
+// 1 yes, 0 no, -1 nobody can tell. By ids and not by times: the phone's clock may be set by hand.
+- (NSInteger)ownMessageCameTo:(NSString *)cid after:(NSString * _Nullable)before account:(NSString *)accountUID {
+    id last = CLDStoredLastMessage(CLDResolveConversation(cid));
+    NSString *now = CLDStr(last, @"identifier"), *sender = CLDStr(last, @"sender");
+    if (!now.length || !sender.length || !accountUID.length || [accountUID isEqualToString:@"local_account"]) return -1;
+    if (before.length && [now isEqualToString:before]) return 0;
+    if (!before.length || ![sender isEqualToString:accountUID]) return -1;   // the friend has written since: ours may stand above it
+    return CLDNum(last, @"status").integerValue == 3 ? 0 : 1;                 // 3: TikTok could not send it
+}
 - (void)inspectConversationMessages:(id)conv
                      currentAccount:(NSString *)accountUID
                     activeStartTime:(NSTimeInterval)activeStart
@@ -1463,13 +1578,17 @@ static NSString *CLDConfiguredText(NSString *raw) {
     NSMutableArray *messages = [NSMutableArray array];
     for (NSString *k in @[@"lastMessage", @"lastHintMessage"]) {
         @try {
-            id m = [conv valueForKey:k];
+            id m = CLDKey(conv, k);
             if (m) [messages addObject:m];
         } @catch (__unused NSException *e) {}
     }
+    // 2.1.186: the chat TikTok's cache hands out (AWEIMMessageConversation) has none of these itself; the last message is with
+    // the stored conversation inside it. Until now nothing was ever found here.
+    id stored = CLDStoredLastMessage(conv);
+    if (stored) [messages addObject:stored];
     for (NSString *k in @[@"messages", @"recentMessages", @"cachedMessages"]) {
         @try {
-            id arr = [conv valueForKey:k];
+            id arr = CLDKey(conv, k);
             if ([arr isKindOfClass:NSArray.class]) [messages addObjectsFromArray:arr];
         } @catch (__unused NSException *e) {}
     }
@@ -1484,15 +1603,17 @@ static NSString *CLDConfiguredText(NSString *raw) {
                                  CLDTime(msg, @"createTime") ?: CLDTime(msg, @"timestamp");
         if (created <= 0) continue;
 
+        // 15.12 (outside report, Saved 321537 ST-G03): a message TikTok failed to send stays in the chat as our own; it is
+        // neither our streak message (by its client id) nor «I wrote today».
+        NSNumber *msgState = CLDNum(msg, @"messageState") ?: CLDNum(msg, @"status");
+        BOOL failed = msgState && (msgState.integerValue < 0 || msgState.integerValue == 3);
         NSString *cMsgID = CLDStr(msg, @"clientMessageID") ?: CLDStr(msg, @"identifier") ?: CLDStr(msg, @"localMessageID");
-        if (targetClientMsgID.length && [cMsgID isEqualToString:targetClientMsgID]) {
+        if (!failed && targetClientMsgID.length && [cMsgID isEqualToString:targetClientMsgID]) {
             if (matchedClientMsgOut) *matchedClientMsgOut = YES;
         }
 
         if (created < activeStart || (endAt > 0 && created > endAt)) continue;
-
-        NSNumber *msgState = CLDNum(msg, @"messageState") ?: CLDNum(msg, @"status");
-        if (msgState && (msgState.integerValue < 0 || msgState.integerValue == 3)) continue;
+        if (failed) continue;
 
         BOOL isSelf = NO;
         NSNumber *selfFlag = CLDNum(msg, @"isSelf") ?: CLDNum(msg, @"fromSelf");
@@ -1650,8 +1771,9 @@ static NSString *CLDConfiguredText(NSString *raw) {
                             peerWrote:&peerWrote
                      matchedClientMsg:&matchedClientMsg];
 
-    if (([ledgerState isEqualToString:@"inflight"] || [ledgerState isEqualToString:@"uncertain"]) &&
-        (selfWrote || matchedClientMsg)) {
+    BOOL unfinished = [ledgerState isEqualToString:@"inflight"] || [ledgerState isEqualToString:@"submitted"] ||
+                      [ledgerState isEqualToString:@"uncertain"] || [ledgerState isEqualToString:@"failed"];
+    if (unfinished && (selfWrote || matchedClientMsg)) {
         NSMutableDictionary *updated = [ledger mutableCopy];
         updated[@"state"] = @"sent";
         [self saveLedgerRecord:updated forCID:cid account:accountUID];
@@ -1702,16 +1824,30 @@ static NSString *CLDConfiguredText(NSString *raw) {
         return entry;
     }
 
-    if ([ledgerState isEqualToString:@"uncertain"]) {
+    // 2.1.140 (outside report on 2.3.1, Saved 321537 ST-G04): an «inflight» written before this launch (the app was closed
+    // mid-send) and not found in the chat above was never sent; it no longer blocks the chat's new send for good
+    if (([ledgerState isEqualToString:@"inflight"] || [ledgerState isEqualToString:@"submitted"]) && [ledger[@"ts"] doubleValue] < CLDStreakLaunchTS() - 1) {
+        [self journal:@"%@: незавершённая отправка с прошлого запуска не найдена в чате — отправлю заново", entry.nickname ?: cid];
+        ledgerState = nil;
+    }
+    // 15.12 (outside report, Saved 321537 ST-G03): a send that TikTok turned down, or took but that never showed up in the
+    // chat (a message seen there made it «sent» above), may go once more after 10 minutes; two tries a streak day at most.
+    BOOL notDelivered = [ledgerState isEqualToString:@"uncertain"] || [ledgerState isEqualToString:@"failed"];
+    BOOL triesLeft = [ledger[@"attempts"] integerValue] < kSendMaxAttempts;
+    if (notDelivered && triesLeft && NSDate.date.timeIntervalSince1970 - [ledger[@"ts"] doubleValue] > kSendRetryAfterSec)
+        ledgerState = nil;
+    if ([ledgerState isEqualToString:@"uncertain"] || [ledgerState isEqualToString:@"failed"]) {
         entry.status = CLDStreakDialogStatusUncertainTimeout;
         entry.statusTitle = CLDStatusTitleForEnum(entry.status);
-        entry.statusDetail = @"Предыдущая отправка завершилась тайм-аутом, статус в диалоге ещё не подтверждён — повтор заблокирован во избежание дубля";
+        entry.statusDetail = triesLeft ? @"Прошлое сообщение не появилось в чате — повторю через 10 минут"
+                                       : @"Сообщение дважды не появилось в чате — повтор заблокирован во избежание дубля";
         return entry;
     }
-    if ([ledgerState isEqualToString:@"inflight"] && [_queuedCIDs containsObject:cid]) {
+    if (([ledgerState isEqualToString:@"inflight"] && [_queuedCIDs containsObject:cid]) || [ledgerState isEqualToString:@"submitted"]) {
         entry.status = CLDStreakDialogStatusInFlight;
         entry.statusTitle = CLDStatusTitleForEnum(entry.status);
-        entry.statusDetail = @"Сообщение находится в процессе отправки";
+        entry.statusDetail = [ledgerState isEqualToString:@"submitted"] ? @"Передано TikTok, жду сообщения в чате"
+                                                                         : @"Сообщение находится в процессе отправки";
         return entry;
     }
 
@@ -1754,36 +1890,26 @@ static NSString *CLDConfiguredText(NSString *raw) {
 
 - (void)reloadAllStreaksWithPagination:(BOOL)paginate
                             completion:(void (^ _Nullable)(NSArray<CLDStreakContactEntry *> *entries, BOOL success))completion {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self reloadAllStreaksWithPagination:paginate completion:completion]; });
+        return;
+    }
     [self handleAccountSwitchIfNeeded];
     NSString *accountUID = [self currentAccountUID];
 
     void (^scanBlock)(void) = ^{
-        dispatch_async(self->_workQueue, ^{
-            [self scanEmoticonManagersForRealStickers];
-            id svc = CLDContactStreakService();
-            NSString *sources = nil;
-            BOOL tiktokRead = NO;
-            NSArray<NSString *> *cids = [self streakCandidates:svc sources:&sources tiktokRead:&tiktokRead];
-
+        [self scanEmoticonManagersNow:NO];
+        [self streakCandidates:CLDContactStreakService() done:^(NSArray<NSString *> *cids, NSString *sources, BOOL tiktokRead) {
             NSMutableArray<CLDStreakContactEntry *> *results = [NSMutableArray array];
-            NSMutableSet<NSString *> *seenCIDs = [NSMutableSet set];
-
-            for (NSString *cid in cids) {
-                if (!cid.length || [seenCIDs containsObject:cid]) continue;
-                [seenCIDs addObject:cid];
-                CLDStreakContactEntry *entry = [self evaluateConversationID:cid accountUID:accountUID allowRefresh:NO];
-                if (entry) {
-                    [results addObject:entry];
-                }
-            }
-
-            [results sortUsingComparator:^NSComparisonResult(CLDStreakContactEntry *a, CLDStreakContactEntry *b) {
-                if (a.isExcluded != b.isExcluded) return a.isExcluded ? NSOrderedDescending : NSOrderedAscending;
-                if (a.days != b.days) return a.days > b.days ? NSOrderedAscending : NSOrderedDescending;
-                return [a.nickname localizedCaseInsensitiveCompare:b.nickname];
-            }];
-
-            dispatch_async(dispatch_get_main_queue(), ^{
+            CLDSlices(0, cids.count, ^(NSUInteger i) {
+                CLDStreakContactEntry *entry = [self evaluateConversationID:cids[i] accountUID:accountUID allowRefresh:NO];
+                if (entry) [results addObject:entry];
+            }, ^{
+                [results sortUsingComparator:^NSComparisonResult(CLDStreakContactEntry *a, CLDStreakContactEntry *b) {
+                    if (a.isExcluded != b.isExcluded) return a.isExcluded ? NSOrderedDescending : NSOrderedAscending;
+                    if (a.days != b.days) return a.days > b.days ? NSOrderedAscending : NSOrderedDescending;
+                    return [a.nickname localizedCaseInsensitiveCompare:b.nickname];
+                }];
                 [self->_cachedEntries removeAllObjects];
                 [self->_cachedEntries addObjectsFromArray:results];
                 NSUInteger live = 0;
@@ -1793,7 +1919,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
                 [NSNotificationCenter.defaultCenter postNotificationName:@"CLDStreakEntriesChanged" object:nil];
                 if (completion) completion([results copy], tiktokRead || results.count > 0);
             });
-        });
+        }];
     };
 
     if (paginate) {
@@ -1807,16 +1933,18 @@ static NSString *CLDConfiguredText(NSString *raw) {
     return [_cachedEntries copy];
 }
 
-- (NSArray<NSString *> *)streakCandidates:(id)svc
-                                  sources:(NSString **)sources
-                               tiktokRead:(BOOL *)tiktokRead {
+// 22.12 (freezes; the check stood next to a stall 3.8 times more often than next to a calm second, on 13 phones): TikTok's
+// streak caches, chat list and conversations are its main-thread objects, and this read them from a queue of the mod's while
+// TikTok changed them. They are read on the main thread now, a few chats a frame, and a chat found in several lists once.
+- (void)streakCandidates:(id)svc
+                    done:(void (^)(NSArray<NSString *> *cids, NSString *sources, BOOL tiktokRead))done {
     NSMutableOrderedSet<NSString *> *all = [NSMutableOrderedSet orderedSet];
     void (^add)(id) = ^(id v) {
         NSString *x = [v isKindOfClass:NSNumber.class] ? [v stringValue] : v;
         if (![x isKindOfClass:NSString.class] || !x.length) return;
         [all addObject:CLDStreakClassLookup(@"p_conversationIDForUniqueID:", x) ?: x];
     };
-    NSUInteger nSvc = 0, nCache = 0, nChats = 0;
+    NSUInteger nSvc = 0, nCache = 0;
 
     for (NSString *cid in [self streakConversationIDsFrom:svc ?: CLDStreakManagerObj()] ?: @[]) {
         add(cid);
@@ -1826,16 +1954,14 @@ static NSString *CLDConfiguredText(NSString *raw) {
     id mgr = CLDStreakManagerObj();
     NSUInteger before = all.count;
     for (NSString *key in @[@"streakServerModels", @"streakFakeModels"]) {
-        @try {
-            NSDictionary *d = [mgr valueForKey:key];
-            if (![d isKindOfClass:NSDictionary.class]) continue;
-            for (id k in d.allKeys.copy) add(k);
-            for (id m in d.allValues.copy) add(CLDStr(m, @"conversationID"));
-        } @catch (__unused NSException *e) {}
+        NSDictionary *d = CLDKey(mgr, key);
+        if (![d isKindOfClass:NSDictionary.class]) continue;
+        for (id k in d.allKeys) add(k);
+        for (id m in d.allValues) add(CLDStr(m, @"conversationID"));
     }
     @try {
-        id mem = [mgr valueForKey:@"modelMemoryCache"];
-        id lru = mem ? [mem valueForKey:@"_lru"] : nil;
+        id mem = CLDKey(mgr, @"modelMemoryCache");
+        id lru = mem ? CLDKey(mem, @"_lru") : nil;
         Ivar iv = lru ? class_getInstanceVariable([lru class], "_dic") : NULL;
         CFDictionaryRef dic = iv ? *(CFDictionaryRef *)((uint8_t *)(__bridge void *)lru + ivar_getOffset(iv)) : NULL;
         if (dic && CFGetTypeID(dic) == CFDictionaryGetTypeID()) {
@@ -1844,64 +1970,45 @@ static NSString *CLDConfiguredText(NSString *raw) {
     } @catch (__unused NSException *e) {}
     nCache = all.count - before;
 
-    before = all.count;
+    // every chat TikTok has loaded: the inbox, its conversation cache, and (0.92) every id seen this launch
+    NSMutableArray *pool = [NSMutableArray array];
     @try {
         id inbox = CLDSharedOf(@[@"AWEIMInboxDataManager"], @[@"sharedInstance"]);
         SEL allSel = NSSelectorFromString(@"getAllChatModels");
         NSArray *chats = CLDSig(inbox, allSel, '@', "") ? ((id(*)(id, SEL))objc_msgSend)(inbox, allSel) : nil;
-        if ([chats isKindOfClass:NSArray.class]) {
-            for (id c in chats) {
-                NSString *cid = CLDStr(c, @"sessionId") ?: CLDStr(c, @"ci_sessionId") ?: CLDStr(c, @"conversationID") ?: CLDStr(c, @"conversationId");
-                if (!cid) {
-                    id conv = nil;
-                    @try { conv = [c valueForKey:@"conversation"]; } @catch (__unused NSException *e) {}
-                    cid = CLDStr(conv, @"conversationID") ?: CLDStr(conv, @"conversationId");
-                }
-                if (!cid) continue;
-                id model = CLDStreakModelFor(cid);
-                if (model && !CLDNum(model, @"isEmptyModel").boolValue && CLDNum(model, @"days").integerValue > 0) {
-                    add(cid);
-                }
-            }
-        }
-    } @catch (__unused NSException *e) {}
-
-    @try {
+        if ([chats isKindOfClass:NSArray.class]) [pool addObjectsFromArray:chats];
         id convCache = CLDSharedOf(@[@"AWEIMCoreConversationUtil"], @[@"conversationCache"]);
         SEL allConvSel = NSSelectorFromString(@"allConversations");
         NSArray *convs = CLDSig(convCache, allConvSel, '@', "") ? ((id(*)(id, SEL))objc_msgSend)(convCache, allConvSel) : nil;
-        if ([convs isKindOfClass:NSArray.class]) {
-            for (id conv in convs) {
-                NSString *cid = CLDStr(conv, @"conversationID") ?: CLDStr(conv, @"conversationId");
-                if (!cid) continue;
-                id model = CLDStreakModelFor(cid);
-                if (model && !CLDNum(model, @"isEmptyModel").boolValue && CLDNum(model, @"days").integerValue > 0) {
-                    add(cid);
-                }
-            }
-        }
+        if ([convs isKindOfClass:NSArray.class]) [pool addObjectsFromArray:convs];
     } @catch (__unused NSException *e) {}
-    // 0.92 (owner's streak log: «чатов=1, cid=?»): every chat id TikTok has loaded (inbox, chat list).
-    NSArray<NSString *> *seen;
-    @synchronized (_seenCIDs) { seen = _seenCIDs.array.copy; }
-    for (NSString *cid in seen) {
-        if ([all containsObject:cid]) continue;
+    @synchronized (_seenCIDs) { [pool addObjectsFromArray:_seenCIDs.array]; }
+
+    before = all.count;
+    NSMutableSet<NSString *> *looked = [NSMutableSet set];
+    CLDSlices(0, pool.count, ^(NSUInteger i) {
+        id c = pool[i];
+        NSString *cid = [c isKindOfClass:NSString.class] ? c : nil;
+        if (!cid) cid = CLDStr(c, @"sessionId") ?: CLDStr(c, @"ci_sessionId") ?: CLDStr(c, @"conversationID") ?: CLDStr(c, @"conversationId");
+        if (!cid) {
+            id conv = CLDKey(c, @"conversation");
+            cid = CLDStr(conv, @"conversationID") ?: CLDStr(conv, @"conversationId");
+        }
+        if (!cid || [looked containsObject:cid]) return;
+        [looked addObject:cid];
+        if ([all containsObject:cid]) return;
         id model = CLDStreakModelFor(cid);
         if (model && !CLDNum(model, @"isEmptyModel").boolValue && CLDNum(model, @"days").integerValue > 0) add(cid);
-    }
-    nChats = all.count - before;
-
-    if (tiktokRead) *tiktokRead = (all.count > 0);
-    for (NSString *uid in [self contacts]) {
-        NSString *savedCID = [self cidForUID:uid];
-        if (savedCID.length) add(savedCID);
-    }
-
-    if (sources) {
-        *sources = [NSString stringWithFormat:@"сервис=%lu кеш=%lu чаты=%lu всего=%lu",
-                    (unsigned long)nSvc, (unsigned long)nCache, (unsigned long)nChats, (unsigned long)all.count];
-    }
-    return all.array;
+    }, ^{
+        NSUInteger nChats = all.count - before;
+        BOOL read = all.count > 0;
+        for (NSString *uid in [self contacts]) {
+            NSString *savedCID = [self cidForUID:uid];
+            if (savedCID.length) add(savedCID);
+        }
+        done(all.array, [NSString stringWithFormat:@"сервис=%lu кеш=%lu чаты=%lu всего=%lu",
+                         (unsigned long)nSvc, (unsigned long)nCache, (unsigned long)nChats, (unsigned long)all.count], read);
+    });
 }
 
 - (NSArray<NSString *> *)streakConversationIDsFrom:(id)target {
@@ -1973,8 +2080,11 @@ static NSString *CLDConfiguredText(NSString *raw) {
     _isPassRunning = YES;
     NSUInteger passGen = _queueGeneration;
     NSString *accountUID = [self currentAccountUID];
+    NSString *dayKey = [NSString stringWithFormat:@"%@|%ld", accountUID ?: @"", (long)floor(NSDate.date.timeIntervalSince1970 / 86400.0)];
+    BOOL paginate = manual || ![gInboxPagedDay isEqualToString:dayKey];
+    if (paginate) gInboxPagedDay = dayKey;
 
-    [self reloadAllStreaksWithPagination:YES completion:^(NSArray<CLDStreakContactEntry *> *entries, BOOL readSuccess) {
+    [self reloadAllStreaksWithPagination:paginate completion:^(NSArray<CLDStreakContactEntry *> *entries, BOOL readSuccess) {
         self->_isPassRunning = NO;
         if (passGen != self->_queueGeneration || (!manual && !self.isEnabled)) {
             if (completion) completion(@{ @"status": @"cancelled" });
@@ -2042,6 +2152,10 @@ static NSString *CLDConfiguredText(NSString *raw) {
          (unsigned long)excluded,
          (unsigned long)errors];
 
+        // 19.12 (DM hangs: this pass ran every minute until midnight, each time walking every chat through TikTok's
+        // streak service): with nothing to send and nothing unclear, the schedule's timer looks again in 10 minutes;
+        // the network coming back, a manual check and the start-up retries are not held.
+        gStreakSettledUntil = (eligible == 0 && errors == 0) ? NSDate.date.timeIntervalSince1970 + 600 : 0;
         for (NSDictionary *task in toQueue) {
             [self enqueueSendTask:task];
         }
@@ -2102,7 +2216,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
     _isSendingQueueActive = YES;
 
     // Re-verify the specific dialog immediately before sending
-    dispatch_async(_workQueue, ^{
+    dispatch_async(dispatch_get_main_queue(), ^{
         CLDStreakContactEntry *fresh = [self evaluateConversationID:cid accountUID:taskAccount allowRefresh:YES];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!self.isEnabled || taskGen != self->_queueGeneration) {
@@ -2171,6 +2285,15 @@ static NSString *CLDConfiguredText(NSString *raw) {
         CLDLoadConversation(cid);
         [self journal:@"%@: диалог не загружен TikTok — загружаю и пробую снова", name];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            // 2.1.138 (outside report on 2.3.1, Saved 321538 №4 / ST-G01): switched off, the queue cancelled or another account
+            // signed in during the wait — the retry does not send
+            NSString *nowAcc = [self currentAccountUID];
+            if (![self isEnabled] || gen != self->_queueGeneration || (accountUID.length && nowAcc.length && ![nowAcc isEqualToString:accountUID])) {
+                [retried removeObject:cid];
+                [self journal:@"%@: повтор отменён — функция выключена, очередь сброшена или сменился аккаунт", name];
+                if (completion) completion(NO);
+                return;
+            }
             [self performAtomicSendForEntry:entry accountUID:accountUID generation:gen completion:completion];
         });
         return;
@@ -2235,15 +2358,20 @@ static NSString *CLDConfiguredText(NSString *raw) {
     NSString *clientMsgID = NSUUID.UUID.UUIDString;
     [self setFirst:@[@"clientMessageID", @"identifier", @"localMessageID"] on:msg to:clientMsgID];
 
+    NSDictionary *before = [self ledgerRecordForCID:cid windowKey:windowKey account:accountUID];
+    NSInteger attempts = [before[@"attempts"] integerValue] + 1;
+    if (before[@"state"]) [self journal:@"%@: прошлое сообщение не появилось в чате — отправляю ещё раз (попытка %ld)", name, (long)attempts];
     NSDictionary *inFlightRecord = @{
         @"windowKey": windowKey,
         @"state": @"inflight",
         @"clientMsgID": clientMsgID,
         @"ts": @(NSDate.date.timeIntervalSince1970),
-        @"daysAtSend": @(entry.days)
+        @"daysAtSend": @(entry.days),
+        @"attempts": @(attempts)
     };
     [self saveLedgerRecord:inFlightRecord forCID:cid account:accountUID];
 
+    NSString *lastBefore = CLDStr(CLDStoredLastMessage(conv), @"identifier");
     BOOL sendAccepted = NO;
     @try {
         if (hasPrimary) {
@@ -2267,25 +2395,35 @@ static NSString *CLDConfiguredText(NSString *raw) {
         [self journal:@"Исключение при отправке %@: %@", name, e.reason ?: e.name];
     }
 
+    // 15.12 (outside report, Saved 321537 ST-G03): TikTok taking the call is not a delivery. The send is «submitted» until
+    // the message shows up in the chat (evaluate turns it «sent» then); not there after 12 s → «uncertain» (taken) or
+    // «failed» (turned down), both retried once after 10 minutes (see evaluate).
+    [self saveLedgerRecord:@{
+        @"windowKey": windowKey,
+        @"state": sendAccepted ? @"submitted" : @"inflight",
+        @"clientMsgID": clientMsgID,
+        @"ts": @(NSDate.date.timeIntervalSince1970),
+        @"daysAtSend": @(entry.days),
+        @"attempts": @(attempts)
+    } forCID:cid account:accountUID];
     if (sendAccepted) {
-        NSDictionary *sentRecord = @{
-            @"windowKey": windowKey,
-            @"state": @"sent",
-            @"clientMsgID": clientMsgID,
-            @"ts": @(NSDate.date.timeIntervalSince1970),
-            @"daysAtSend": @(entry.days)
-        };
-        [self saveLedgerRecord:sentRecord forCID:cid account:accountUID];
         [self markSentUID:entry.uid];
-        entry.status = CLDStreakDialogStatusSentToday;
+        [self noteSentKind:self.contentType == CLDStreakContentTypeSticker ? @"sticker" : @"text" toCID:cid];
+        entry.status = CLDStreakDialogStatusInFlight;
         entry.statusTitle = CLDStatusTitleForEnum(entry.status);
-        entry.statusDetail = @"Отправлено (ожидается ответ собеседника для зажжения огонька)";
-        [self journal:@"Отправлено сообщение для %@ (%@ · %ld дн.)",
+        entry.statusDetail = @"Передано TikTok, жду сообщения в чате";
+        [self journal:@"Передано TikTok сообщение для %@ (%@ · %ld дн.)",
          name, self.contentType == CLDStreakContentTypeSticker ? @"стикер" : @"текст", (long)entry.days];
 
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), self->_workQueue, ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             CLDStreakContactEntry *verified = [self evaluateConversationID:cid accountUID:accountUID allowRefresh:YES];
             if (verified && verified.isActiveToday) {
+                // the flame was grey before the send: lit now, the message is there
+                NSMutableDictionary *done = [([self ledgerRecordForCID:cid windowKey:windowKey account:accountUID] ?: @{}) mutableCopy];
+                if ([done[@"clientMsgID"] isEqualToString:clientMsgID]) {
+                    done[@"state"] = @"sent";
+                    [self saveLedgerRecord:done forCID:cid account:accountUID];
+                }
                 dispatch_async(dispatch_get_main_queue(), ^{
                     entry.status = CLDStreakDialogStatusConfirmedExtended;
                     entry.statusTitle = CLDStatusTitleForEnum(entry.status);
@@ -2294,44 +2432,43 @@ static NSString *CLDConfiguredText(NSString *raw) {
                 });
             }
         });
-        if (completion) completion(YES);
-    } else {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSendTimeoutSec * NSEC_PER_SEC)), self->_workQueue, ^{
-            BOOL selfWrote = NO, peerWrote = NO, matched = NO;
-            [self inspectConversationMessages:conv
-                               currentAccount:accountUID
-                              activeStartTime:entry.activeStartTime
-                                    endAtTime:entry.endAtTime
-                              clientMessageID:clientMsgID
-                                    selfWrote:&selfWrote
-                                    peerWrote:&peerWrote
-                             matchedClientMsg:&matched];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (selfWrote || matched) {
-                    [self saveLedgerRecord:@{
-                        @"windowKey": windowKey,
-                        @"state": @"sent",
-                        @"clientMsgID": clientMsgID,
-                        @"ts": @(NSDate.date.timeIntervalSince1970)
-                    } forCID:cid account:accountUID];
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSendTimeoutSec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSDictionary *now = [self ledgerRecordForCID:cid windowKey:windowKey account:accountUID];
+        if ([now[@"state"] isEqualToString:@"sent"] || ![now[@"clientMsgID"] isEqualToString:clientMsgID]) return;   // seen already, or a newer try
+        // 2.1.186 (server logs of 20–23.12: «сообщения нет в чате» after every single send and not one «доставка подтверждена»;
+        // friends got the same sticker twice, ten minutes apart): the chat is read anew and by its last message's id; a lit
+        // flame is a delivery too; and where TikTok took the message but the chat cannot be read, nothing is sent again.
+        NSInteger came = [self ownMessageCameTo:cid after:lastBefore account:accountUID];
+        BOOL lit = [self evaluateConversationID:cid accountUID:accountUID allowRefresh:NO].isActiveToday;
+        BOOL blind = came < 0 && !lit && sendAccepted;
+        BOOL seen = came > 0 || lit || blind;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self saveLedgerRecord:@{
+                @"windowKey": windowKey,
+                @"state": seen ? @"sent" : (sendAccepted ? @"uncertain" : @"failed"),
+                @"clientMsgID": clientMsgID,
+                @"ts": @(NSDate.date.timeIntervalSince1970),
+                @"daysAtSend": @(entry.days),
+                @"attempts": @(attempts)
+            } forCID:cid account:accountUID];
+            if (seen) {
+                if (entry.status != CLDStreakDialogStatusConfirmedExtended) {
                     entry.status = CLDStreakDialogStatusSentToday;
                     entry.statusTitle = CLDStatusTitleForEnum(entry.status);
-                    [self journal:@"%@: доставка подтверждена после проверки диалога", name];
-                } else {
-                    [self saveLedgerRecord:@{
-                        @"windowKey": windowKey,
-                        @"state": @"uncertain",
-                        @"clientMsgID": clientMsgID,
-                        @"ts": @(NSDate.date.timeIntervalSince1970)
-                    } forCID:cid account:accountUID];
-                    entry.status = CLDStreakDialogStatusUncertainTimeout;
-                    entry.statusTitle = CLDStatusTitleForEnum(entry.status);
-                    [self journal:@"%@: результат отправки не определён — повторная отправка заблокирована во избежание дубля", name];
+                    entry.statusDetail = @"Отправлено (ожидается ответ собеседника для зажжения огонька)";
                 }
-            });
+                [self journal:blind ? @"%@: TikTok принял сообщение, последнее в чате не прочиталось: второй раз не отправляю"
+                                    : @"%@: сообщение появилось в чате, доставка подтверждена", name];
+            } else {
+                entry.status = CLDStreakDialogStatusUncertainTimeout;
+                entry.statusTitle = CLDStatusTitleForEnum(entry.status);
+                [self journal:attempts < kSendMaxAttempts ? @"%@: сообщения нет в чате — повторю через 10 минут"
+                                                          : @"%@: сообщения снова нет в чате — больше не повторяю во избежание дубля", name];
+            }
         });
-        if (completion) completion(NO);
-    }
+    });
+    if (completion) completion(sendAccepted);
 }
 
 #pragma mark - Test message (0.98)
@@ -2393,6 +2530,27 @@ static NSString *CLDConfiguredText(NSString *raw) {
 // a streak already runs, a short text and a sticker (the streak pet's daily tasks), a few seconds apart, one person after
 // another. The same safety as the streak itself: only a real streak (days > 0) in the exact conversation, only consented
 // people, never twice a day (a mark per conversation and day).
+// 2.1.186 (server logs, every version since 2.1.65: «сообщение не ушло», «стикер не ушёл» for everybody): TikTok's controller
+// turns these messages down in the streak itself as well, and there the share sheet's sender takes over. Here nothing did.
+- (BOOL)levelUpSend:(id)msg text:(NSString * _Nullable)text sticker:(id _Nullable)sticker toEntry:(CLDStreakContactEntry *)entry why:(NSString * _Nullable * _Nullable)why {
+    if (msg && [self sendBuilt:msg toEntry:entry why:why]) return YES;
+    if (sticker) return CLDShareSendSticker(entry.conversationID, sticker, why);
+    return text.length && CLDShareSendText(entry.conversationID, text, why);
+}
+// What went to a chat today already («sticker», «text»): the level-up does not send the same kind once more.
+- (NSString *)sentKindKey:(NSString *)cid { return [@"streak.kind." stringByAppendingString:cid]; }
+static NSString *CLDTodayStamp(void) {
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    f.dateFormat = @"yyyy-MM-dd";
+    return [f stringFromDate:NSDate.date];
+}
+- (void)noteSentKind:(NSString *)kind toCID:(NSString *)cid {
+    if (cid.length) [_db setObject:[NSString stringWithFormat:@"%@ %@", CLDTodayStamp(), kind] forKey:[self sentKindKey:cid]];
+}
+- (BOOL)sentKind:(NSString *)kind todayToCID:(NSString *)cid {
+    return [[_db stringForKey:[self sentKindKey:cid]] isEqualToString:[NSString stringWithFormat:@"%@ %@", CLDTodayStamp(), kind]];
+}
 - (BOOL)sendBuilt:(id)msg toEntry:(CLDStreakContactEntry *)entry why:(NSString * _Nullable * _Nullable)why {
     id conv = CLDResolveConversation(entry.conversationID);
     if (!conv) { if (why) *why = @"диалог не найден"; return NO; }
@@ -2439,41 +2597,57 @@ static CLDPetTaskKind CLDPetTaskKindOf(NSString *d) {
     return CLDPetTaskOther;
 }
 - (void)levelUpPass:(NSArray<CLDStreakContactEntry *> *)entries {
-    NSDateFormatter *f = [NSDateFormatter new];
-    f.dateFormat = @"yyyy-MM-dd";
-    NSString *today = [f stringFromDate:NSDate.date];
+    NSString *today = CLDTodayStamp();
+    static NSCountedSet<NSString *> *failed;   // tries of this run that brought nothing: two at most
+    if (!failed) failed = [NSCountedSet set];
     NSMutableArray<CLDStreakContactEntry *> *todo = [NSMutableArray array];
     for (CLDStreakContactEntry *e in entries) {
-        if (e.days <= 0 || !e.conversationID.length || !e.uid.length) continue;
-        if (e.status == CLDStreakDialogStatusExcluded || e.status == CLDStreakDialogStatusError || e.status == CLDStreakDialogStatusUnknownState) continue;
+        // 2.1.140 (outside report on 2.3.1, Saved 321537 ST-G02): a finished series and a chat younger than three days (no flame)
+        // are left alone, as in the main engine
+        if (e.days < 3 || !e.conversationID.length || !e.uid.length) continue;
+        if (e.status == CLDStreakDialogStatusExcluded || e.status == CLDStreakDialogStatusError || e.status == CLDStreakDialogStatusUnknownState
+            || e.status == CLDStreakDialogStatusExpired) continue;
         if (![self isConsented:e.uid] || ![self shouldSendToUID:e.uid]) continue;
         if ([[_db stringForKey:[@"streak.lvl." stringByAppendingString:e.conversationID]] isEqualToString:today]) continue;
+        if ([failed countForObject:e.conversationID] >= 2) continue;
         [todo addObject:e];
     }
     if (!todo.count) return;
     [self journal:@"Автопрокачка: %lu собеседник(ов) сегодня", (unsigned long)todo.count];
     __weak typeof(self) ws = self;
+    // 2.1.140 (ST-G02): a send waiting its turn goes only while the streak and the level-up are on, the queue was not cancelled,
+    // the same account is signed in and the person is still chosen
+    NSUInteger passGen = _queueGeneration;
+    NSString *passAcc = [self currentAccountUID];
+    BOOL (^still)(CLDStreak *, CLDStreakContactEntry *) = ^BOOL(CLDStreak *s, CLDStreakContactEntry *e) {
+        if (!s || ![s isEnabled] || ![CLDSettings.shared boolForKey:@"streak.levelUp"] || s->_queueGeneration != passGen) return NO;
+        NSString *now = [s currentAccountUID];
+        if (passAcc.length && now.length && ![now isEqualToString:passAcc]) return NO;
+        return [s isConsented:e.uid] && [s shouldSendToUID:e.uid];
+    };
     for (NSUInteger i = 0; i < todo.count; i++) {
         CLDStreakContactEntry *e = todo[i];
         double at = 6.0 + i * 9.0;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(at * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             CLDStreak *s = ws;
-            if (!s || ![CLDSettings.shared boolForKey:@"streak.levelUp"]) return;
+            if (!still(s, e)) return;
             if ([[s->_db stringForKey:[@"streak.lvl." stringByAppendingString:e.conversationID]] isEqualToString:today]) return;
-            [s->_db setObject:today forKey:[@"streak.lvl." stringByAppendingString:e.conversationID]];
+            if ([failed countForObject:e.conversationID] >= 2) return;
+            NSString *mark = [@"streak.lvl." stringByAppendingString:e.conversationID];
+            [s->_db setObject:today forKey:mark];   // taken back below when nothing went
             NSString *who = e.nickname ?: e.uid;
             // today's tasks of this conversation's pet
             BOOL wantText = NO, wantSticker = NO, knewTasks = NO;
             id pet = CLDPetModelFor(e.conversationID);
             id tasks = nil;
-            @try { tasks = [pet respondsToSelector:@selector(tasks)] ? [pet valueForKey:@"tasks"] : nil; } @catch (__unused NSException *x) {}
+            @try { tasks = [pet respondsToSelector:@selector(tasks)] ? CLDKey(pet, @"tasks") : nil; } @catch (__unused NSException *x) {}
             NSArray *list = [tasks isKindOfClass:NSArray.class] ? tasks : [tasks isKindOfClass:NSDictionary.class] ? [(NSDictionary *)tasks allValues] : nil;
             NSMutableArray<NSString *> *skipped = [NSMutableArray array];
             for (id t in list) {
                 NSString *d = nil; BOOL done = NO;
                 @try {
-                    id dv = [t isKindOfClass:NSDictionary.class] ? (t[@"description"] ?: t[@"description_p"]) : ([t respondsToSelector:NSSelectorFromString(@"description_p")] ? [t valueForKey:@"description_p"] : nil);
-                    id cv = [t isKindOfClass:NSDictionary.class] ? t[@"completed"] : ([t respondsToSelector:NSSelectorFromString(@"completed")] ? [t valueForKey:@"completed"] : nil);
+                    id dv = [t isKindOfClass:NSDictionary.class] ? (t[@"description"] ?: t[@"description_p"]) : ([t respondsToSelector:NSSelectorFromString(@"description_p")] ? CLDKey(t, @"description_p") : nil);
+                    id cv = [t isKindOfClass:NSDictionary.class] ? t[@"completed"] : ([t respondsToSelector:NSSelectorFromString(@"completed")] ? CLDKey(t, @"completed") : nil);
                     d = [dv isKindOfClass:NSString.class] ? dv : nil;
                     done = [cv respondsToSelector:@selector(boolValue)] && [cv boolValue];
                 } @catch (__unused NSException *x) {}
@@ -2486,24 +2660,34 @@ static CLDPetTaskKind CLDPetTaskKindOf(NSString *d) {
                 else [skipped addObject:d];
             }
             if (!knewTasks) { wantText = YES; wantSticker = YES; }
+            // the streak's own message of today has done that task
+            if (wantText && [s sentKind:@"text" todayToCID:e.conversationID]) wantText = NO;
+            if (wantSticker && [s sentKind:@"sticker" todayToCID:e.conversationID]) wantSticker = NO;
             [s journal:@"Автопрокачка → %@: %@%@%@", who, knewTasks ? @"задания питомца найдены" : @"заданий не видно, текст и стикер",
              skipped.count ? @"; не по силам моду: " : @"", skipped.count ? [skipped componentsJoinedByString:@", "] : @""];
             if (!wantText && !wantSticker) return;
+            BOOL textWent = NO;
             if (wantText) {
-                NSString *why = nil;
-                BOOL ok = [s sendBuilt:[s plainTextMessage:s.customText.length ? s.customText : @"🔥"] toEntry:e why:&why];
-                [s journal:@"Автопрокачка → %@: сообщение %@%@", who, ok ? @"отправлено" : @"не ушло", why ? [@" — " stringByAppendingString:why] : @""];
+                NSString *why = nil, *words = CLDConfiguredText(s.customText);
+                textWent = [s levelUpSend:[s plainTextMessage:words] text:words sticker:nil toEntry:e why:&why];
+                [s journal:@"Автопрокачка → %@: сообщение %@", who, textWent ? @"отправлено" : [@"не ушло: " stringByAppendingString:why ?: @"TikTok не принял"]];
             }
+            if (!textWent && !wantSticker) { [s->_db removeObjectForKey:mark]; [failed addObject:e.conversationID]; }
             if (wantSticker) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((wantText ? 3.5 : 0.1) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                     CLDStreak *t = ws;
-                    if (!t) return;
+                    if (!still(t, e)) { if (t) [t journal:@"Автопрокачка → %@: стикер отменён — функция выключена или сменился аккаунт", who]; return; }
                     NSString *err = nil;
-                    id sticker = [t buildStickerMessageWithError:&err];
-                    if (!sticker) { [t journal:@"Автопрокачка → %@: стикер пропущен (%@)", who, err ?: @"нет стикера"]; return; }
+                    id sticker = [t buildStickerMessageWithError:&err], raw = [t resolvedActiveStickerCandidate].rawEmoticonModel;
+                    if (!sticker && !raw) {
+                        [t journal:@"Автопрокачка → %@: стикер пропущен (%@)", who, err ?: @"нет стикера"];
+                        if (!textWent) { [t->_db removeObjectForKey:mark]; [failed addObject:e.conversationID]; }
+                        return;
+                    }
                     NSString *w2 = nil;
-                    BOOL ok2 = [t sendBuilt:sticker toEntry:e why:&w2];
-                    [t journal:@"Автопрокачка → %@: стикер %@%@", who, ok2 ? @"отправлен" : @"не ушёл", w2 ? [@" — " stringByAppendingString:w2] : @""];
+                    BOOL ok2 = [t levelUpSend:sticker text:nil sticker:raw toEntry:e why:&w2];
+                    [t journal:@"Автопрокачка → %@: стикер %@", who, ok2 ? @"отправлен" : [@"не ушёл: " stringByAppendingString:w2 ?: @"TikTok не принял"]];
+                    if (!ok2 && !textWent) { [t->_db removeObjectForKey:mark]; [failed addObject:e.conversationID]; }
                 });
             }
         });
@@ -2645,6 +2829,7 @@ static CLDPetTaskKind CLDPetTaskKindOf(NSString *d) {
 }
 
 - (void)rearmScheduleTimer {
+    gStreakSettledUntil = 0;   // a new schedule / switching on looks right away
     if (_scheduleTimer) {
         dispatch_source_cancel(_scheduleTimer);
         _scheduleTimer = nil;
@@ -2665,7 +2850,7 @@ static CLDPetTaskKind CLDPetTaskKindOf(NSString *d) {
     dispatch_source_set_event_handler(_scheduleTimer, ^{
         __strong __typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
-        BOOL nowReachable = CLDCheckInternetReachable();
+        BOOL nowReachable = CLDReachableNow();
         if (nowReachable && strongSelf->_waitingForNetworkToRun) {
             strongSelf->_waitingForNetworkToRun = NO;
             [strongSelf journal:@"Подключение к интернету восстановлено — запуск отложенной проверки"];
@@ -2700,7 +2885,21 @@ static CLDPetTaskKind CLDPetTaskKindOf(NSString *d) {
     static NSTimeInterval lastAutoPassTime = 0;
     NSTimeInterval nowSec = now.timeIntervalSince1970;
     // Rate-limit automatic checks to once per 60s so rapid hooks don't flood
-    if ([reason isEqualToString:@"таймер расписания"] && (nowSec - lastAutoPassTime < 60.0)) {
+    if ([reason isEqualToString:@"таймер расписания"] && (nowSec - lastAutoPassTime < 60.0 || nowSec < gStreakSettledUntil)) {
+        return;
+    }
+    // 22.12: TikTok reports its chat list and its streak notices in bursts, and each one started a whole pass (one about every
+    // half minute in the reports): what comes within 20 s of a pass shares the next one.
+    static BOOL nextWaits;
+    NSTimeInterval since = nowSec - lastAutoPassTime;
+    BOOL burst = [reason isEqualToString:@"загружен список диалогов TikTok"] || [reason hasPrefix:@"обнаружено уведомление"];
+    if (burst && since >= 0 && since < 20) {
+        if (nextWaits) return;
+        nextWaits = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((20.5 - since) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            nextWaits = NO;
+            [self evaluateScheduleTriggerWithReason:reason];
+        });
         return;
     }
     lastAutoPassTime = nowSec;
@@ -2991,7 +3190,7 @@ static CLDPetTaskKind CLDPetTaskKindOf(NSString *d) {
     NSString *avatar = nil;
     for (NSString *ak in @[@"avatarThumb", @"avatarURL", @"avatarMedium"]) {
         @try {
-            avatar = CLDExtractURLString([peer valueForKey:ak]);
+            avatar = CLDExtractURLString(CLDKey(peer, ak));
             if (avatar.length) break;
         } @catch (__unused NSException *e) {}
     }
@@ -3106,7 +3305,7 @@ static CLDPetTaskKind CLDPetTaskKindOf(NSString *d) {
     cls(@"AWEIMTextMessage", @[@"-setContent:"]);
     id inbox = CLDSharedOf(@[@"AWEIMInboxDataManager"], @[@"sharedInstance"]);
     NSArray *chats = nil;
-    @try { chats = [inbox respondsToSelector:NSSelectorFromString(@"getAllChatModels")] ? [inbox valueForKey:@"getAllChatModels"] : nil; } @catch (__unused NSException *e) {}
+    @try { chats = [inbox respondsToSelector:NSSelectorFromString(@"getAllChatModels")] ? CLDKey(inbox, @"getAllChatModels") : nil; } @catch (__unused NSException *e) {}
     if (!chats) @try { chats = ((id(*)(id, SEL))objc_msgSend)(inbox, NSSelectorFromString(@"getAllChatModels")); } @catch (__unused NSException *e) {}
     [r appendFormat:@"inbox=%@ hasFetched=%@ чатов=%lu\n", inbox ? NSStringFromClass([inbox class]) : @"nil",
      CLDNum(inbox, @"hasFetchedChatList"), (unsigned long)([chats isKindOfClass:NSArray.class] ? chats.count : 0)];
@@ -3122,7 +3321,7 @@ static CLDPetTaskKind CLDPetTaskKindOf(NSString *d) {
         NSUInteger shown = 0, withStreak = 0;
         for (id c in chats) {
             NSString *cid = CLDStr(c, @"sessionId") ?: CLDStr(c, @"ci_sessionId") ?: CLDStr(c, @"conversationID") ?: CLDStr(c, @"conversationId");
-            if (!cid) { id cv = nil; @try { cv = [c valueForKey:@"conversation"]; } @catch (__unused NSException *e) {} cid = CLDStr(cv, @"conversationID") ?: CLDStr(cv, @"conversationId"); }
+            if (!cid) { id cv = nil; @try { cv = CLDKey(c, @"conversation"); } @catch (__unused NSException *e) {} cid = CLDStr(cv, @"conversationID") ?: CLDStr(cv, @"conversationId"); }
             id m = cid ? CLDStreakModelFor(cid) : nil;
             NSInteger days = CLDNum(m, @"days").integerValue;
             if (days > 0) withStreak++;
@@ -3133,7 +3332,7 @@ static CLDPetTaskKind CLDPetTaskKindOf(NSString *d) {
                  CLDNum(m, @"streakLevel"), CLDNum(m, @"expireTimeForStreakContinue"), CLDNum(m, @"expireTimeForStreakRemind"),
                  CLDNum(m, @"activeStartTime"), CLDNum(m, @"activeBeforeTime"), CLDNum(m, @"remindAtTime"), CLDNum(m, @"endAtTime"),
                  CLDNum(m, @"selfTimestamp"), CLDNum(m, @"otherTimestamp"), CLDStr(m, @"lynxStreakStatus") ?: @"-",
-                 [m respondsToSelector:NSSelectorFromString(@"userIDs")] ? [[[m valueForKey:@"userIDs"] description] stringByReplacingOccurrencesOfString:@"\n" withString:@""] : @"-",
+                 [m respondsToSelector:NSSelectorFromString(@"userIDs")] ? [[CLDKey(m, @"userIDs") description] stringByReplacingOccurrencesOfString:@"\n" withString:@""] : @"-",
                  [m respondsToSelector:NSSelectorFromString(@"isFakeModel")] ? CLDNum(m, @"isFakeModel") : @"-"];
             }
         }

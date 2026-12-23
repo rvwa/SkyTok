@@ -1,8 +1,12 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+#import "Components/CLDTouch.h"
+#import "Components/CLDGlyph.h"
+#import "Components/CLDRowView.h"
 #import "CLDAdminViewController.h"
 #import "CLDRegistry.h"
 #import "CLDBadgeView.h"
 #import "CLDTheme.h"
+#import "CLDMenuFont.h"
 #import "CLDSheet.h"
 #import "CLDLoc.h"
 #import "CLDSettings.h"
@@ -11,6 +15,7 @@ NSDictionary *CLDSocialRec(NSString *uid);
 NSArray<NSString *> *CLDSocialRecUIDs(void);
 void CLDSocialSetRec(NSString *uid, BOOL on, NSString *reason, void (^done)(BOOL ok, NSString *msg));
 void CLDPickPhoto(UIViewController *host, void (^done)(UIImage *img));
+void CLDAdminFind(UIViewController *host, void (^changed)(void));   // CLDAdminSkyID.m
 
 static NSString * const kRecFilter = @"_rec";
 
@@ -53,7 +58,7 @@ static UIImage *CLDInitialImage(NSString *text, NSString *uid) {
 void CLDSocialAdminEditCustom(NSString *uid, NSString *cid, NSString *title, NSString *desc, NSData *png, void (^done)(BOOL ok, NSString *msg));
 void CLDSocialResetBinding(NSString *uid, void (^done)(BOOL ok, NSString *msg));
 
-@interface CLDAdminUserViewController : UITableViewController
+@interface CLDAdminUserViewController : CLDM3List
 @property (nonatomic, copy) NSString *uid;
 @property (nonatomic, copy) NSString *name;
 @property (nonatomic, copy) void (^changed)(void);
@@ -71,18 +76,17 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
 static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
     return @[@[@"frame:catears", CLDL(@"Рамка «Кошачьи ушки»")], @[@"frame:catears2", CLDL(@"Рамка «Кошачьи ушки · тёмные»")],
              @[@"frame:tilkayo", CLDL(@"Рамка «Тилькайо-коната»")],
-             @[@"frame:lace", CLDL(@"Рамка «Кружево»")], @[@"nickgrad", CLDL(@"Свой градиент ника без значка")]];
+             @[@"frame:lace", CLDL(@"Рамка «Кружево»")], @[@"frame:patpat", CLDL(@"Рамка «Pat-Pat»")], @[@"nickgrad", CLDL(@"Свой градиент ника без значка")]];
 }
 - (void)searchBar:(UISearchBar *)sb textDidChange:(NSString *)text { _filter = text; [self reload]; }
-
-- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     CLDTheme *t = CLDTheme.shared;
+    self.title = self.name ? [@"@" stringByAppendingString:self.name] : self.uid;
+    if (self.m3) { [self reload]; return; }
     self.tableView.backgroundColor = t.bg;
     self.tableView.separatorColor = t.hairline;
-    self.title = self.name ? [@"@" stringByAppendingString:self.name] : self.uid;
     UISearchBar *sb = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, 320, 52)];
     sb.placeholder = CLDL(@"Найти бейдж");
     sb.searchBarStyle = UISearchBarStyleMinimal;
@@ -90,6 +94,22 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
     self.tableView.tableHeaderView = sb;
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     [self reload];
+}
+
+- (NSString *)pageCaption {
+    NSString *nick = [CLDRegistry.shared nickForUID:self.uid];
+    return nick.length ? nick : CLDL(@"Значки, рамки и права");
+}
+- (UIView *)pageTop {
+    UIView *box = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 360, 50)];
+    CLDM3Search *s = [[CLDM3Search alloc] initWithPlaceholder:CLDL(@"Найти бейдж")];
+    __weak typeof(self) ws = self;
+    s.onText = ^(NSString *text) { CLDAdminUserViewController *me = ws; if (me) { me->_filter = text; [me reload]; } };
+    box.frame = CGRectMake(0, 0, 360, s.bounds.size.height);
+    s.frame = CGRectInset(box.bounds, 15, 0);
+    s.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [box addSubview:s];
+    return box;
 }
 
 - (void)reload {
@@ -112,7 +132,9 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
 
 - (void)notify {
     if (self.changed) self.changed();
-    [self reload];
+    if (!self.m3) { [self reload]; return; }
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reload) object:nil];
+    [self performSelector:@selector(reload) withObject:nil afterDelay:0.4];   // the switch finishes its move first
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return CLDRegistry.shared.canCreateCustom ? 5 : 4; }
@@ -139,22 +161,8 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
 }
 
 - (UITableViewCell *)cell:(UITableView *)tv style:(UITableViewCellStyle)style {
-    NSString *rid = [NSString stringWithFormat:@"c%ld", (long)style];
-    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:rid] ?: [[UITableViewCell alloc] initWithStyle:style reuseIdentifier:rid];
-    CLDTheme *t = CLDTheme.shared;
-    c.backgroundColor = t.surface;
-    c.textLabel.textColor = t.textPrimary;
-    c.textLabel.font = [t bodyFontOfSize:16 weight:UIFontWeightSemibold];
-    c.detailTextLabel.textColor = t.textMuted;
-    c.detailTextLabel.font = [t bodyFontOfSize:13 weight:UIFontWeightRegular];
-    c.detailTextLabel.numberOfLines = 2;
-    c.textLabel.numberOfLines = 1;
-    c.imageView.image = nil;
-    c.imageView.tintColor = t.accentBright;
+    UITableViewCell *c = CLDListCell(tv, style, @"c");
     c.accessoryView = nil;
-    c.accessoryType = UITableViewCellAccessoryNone;
-    c.selectionStyle = UITableViewCellSelectionStyleDefault;
-    c.detailTextLabel.text = nil;
     return c;
 }
 
@@ -165,10 +173,11 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
         NSString *nick = [CLDRegistry.shared nickForUID:self.uid];
         NSArray *titles = @[@"@", CLDL(@"Ник"), @"UID"];
         NSArray *vals = @[self.name ?: [CLDRegistry.shared nameForUID:self.uid] ?: @"—", nick ?: @"—", self.uid];
-        c.textLabel.text = titles[(NSUInteger)ip.row];
-        c.detailTextLabel.text = vals[(NSUInteger)ip.row];
+        c.textLabel.text = self.m3 && ip.row == 0 ? CLDL(@"Юзернейм") : titles[(NSUInteger)ip.row];
+        if (self.m3) ((CLDM3Cell *)c).value = vals[(NSUInteger)ip.row];
+        else c.detailTextLabel.text = vals[(NSUInteger)ip.row];
         c.detailTextLabel.numberOfLines = 1;
-        c.imageView.image = [UIImage systemImageNamed:@[@"at", @"textformat", @"number"][(NSUInteger)ip.row]];
+        CLDListSymbol(c, @[@"at", @"textformat", @"number"][(NSUInteger)ip.row]);
         return c;
     }
     if (ip.section == 1) {
@@ -180,11 +189,9 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
         c.textLabel.text = d.title ?: bid;
         if (held.grantedBy) c.detailTextLabel.text = [NSString stringWithFormat:CLDL(@"выдал @%@ %@"), held.grantedBy, held.grantedAt ? [CLDAgo(held.grantedAt) stringByAppendingString:CLDL(@" назад")] : @""];
         else c.detailTextLabel.text = d.desc;
-        UIImage *g = CLDBadgeSymbol(d, 20);
-        c.imageView.image = g;
+        c.imageView.image = CLDBadgeIcon(d, 28) ?: CLDBadgeSymbol(d, 20);   // 2.1.106: as the profile shows it
         c.imageView.tintColor = [CLDTheme colorFromHex:d.c1];
-        UISwitch *sw = [UISwitch new];
-        sw.onTintColor = t.accentBright;
+        CLDSwitch *sw = [CLDSwitch new];
         sw.on = held != nil;
         sw.tag = ip.row;
         [sw addTarget:self action:@selector(badgeSwitched:) forControlEvents:UIControlEventValueChanged];
@@ -198,12 +205,23 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
             CLDBadgeDef *d = _customs[(NSUInteger)ip.row];
             c.textLabel.text = d.title;
             c.detailTextLabel.text = d.desc.length ? d.desc : CLDL(@"без описания");
-            c.imageView.image = [UIImage systemImageNamed:d.imageURL ? @"photo.fill" : @"seal.fill"];
+            c.imageView.image = CLDBadgeIcon(d, 28) ?: [UIImage cld_symbol:d.imageURL ? @"photo.fill" : @"seal.fill"];
+            c.accessibilityIdentifier = d.imageURL;
+            if (d.imageURL) {   // the custom badge's own picture once it is loaded
+                NSString *want = d.imageURL;
+                __weak UITableViewCell *wc = c;
+                CLDBadgeImage(want, ^(UIImage *img) {
+                    UITableViewCell *cc = wc;
+                    if (!cc || !img || ![cc.accessibilityIdentifier isEqualToString:want]) return;
+                    cc.imageView.image = CLDBadgeFit(img, 28);
+                    [cc setNeedsLayout];
+                });
+            }
             c.accessoryType = CLDRegistry.shared.canCreateCustom ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
         } else {
             c.textLabel.text = CLDL(@"Создать кастомный бейдж");
-            c.textLabel.textColor = t.accentBright;
-            c.imageView.image = [UIImage systemImageNamed:@"plus.circle.fill"];
+            CLDListSymbol(c, @"plus.circle.fill");
+            if (self.m3) ((CLDM3Cell *)c).strong = YES; else c.textLabel.textColor = t.accentBright;
         }
         return c;
     }
@@ -219,9 +237,8 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
         BOOL viaBadge = [key isEqualToString:@"nickgrad"] && !on && [CLDRegistry.shared mayGradientUID:self.uid];
         if (viaBadge) { on = YES; c.detailTextLabel.text = CLDL(@"уже есть из-за значка"); }
         c.textLabel.text = x[1];
-        c.imageView.image = [UIImage systemImageNamed:[key hasPrefix:@"frame:"] ? @"person.crop.circle.badge" : @"paintpalette"];
-        UISwitch *sw = [UISwitch new];
-        sw.onTintColor = t.accentBright;
+        CLDListSymbol(c, [key hasPrefix:@"frame:"] ? @"person.crop.circle.badge" : @"paintpalette");
+        CLDSwitch *sw = [CLDSwitch new];
         sw.on = on;
         sw.enabled = !viaBadge;
         sw.tag = 1000 + ip.row;
@@ -234,16 +251,16 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
     if (ip.row == 4) {
         BOOL bad = CLDSocialRecIsBad(CLDSocialRec(self.uid));
         c.textLabel.text = bad ? CLDL(@"Снять «Не рекомендовано»") : CLDL(@"Не рекомендовать");
-        c.imageView.image = [UIImage systemImageNamed:bad ? @"minus.circle.fill" : @"minus.circle"];
-        c.imageView.tintColor = UIColor.systemRedColor;
+        CLDListSymbol(c, bad ? @"minus.circle.fill" : @"minus.circle");
+        if (self.m3) CLDListDanger(c); else c.imageView.tintColor = UIColor.systemRedColor;
         return c;
     }
     BOOL rec = CLDSocialRec(self.uid) != nil && !CLDSocialRecIsBad(CLDSocialRec(self.uid));
     NSArray *titles = @[rec ? CLDL(@"Убрать рекомендацию") : CLDL(@"Рекомендовать"), CLDL(@"Скопировать UID"), CLDL(@"Сбросить привязку устройства"), CLDL(@"Удалить всё")];
     NSArray *syms = @[rec ? @"checkmark.seal.fill" : @"checkmark.seal", @"doc.on.doc", @"iphone.slash", @"trash"];
     c.textLabel.text = titles[(NSUInteger)ip.row];
-    c.imageView.image = [UIImage systemImageNamed:syms[(NSUInteger)ip.row]] ?: [UIImage systemImageNamed:@"iphone"];
-    if (ip.row == 3) { c.textLabel.textColor = UIColor.systemRedColor; c.imageView.tintColor = UIColor.systemRedColor; }
+    CLDListSymbol(c, syms[(NSUInteger)ip.row]);
+    if (ip.row == 3) CLDListDanger(c);
     return c;
 }
 
@@ -254,17 +271,17 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
     [self notify];
 }
 
-- (void)extraSwitched:(UISwitch *)sw {
+- (void)extraSwitched:(CLDSwitch *)sw {
     NSString *key = CLDAdminExtras()[(NSUInteger)(sw.tag - 1000)][0];
-    [[UISelectionFeedbackGenerator new] selectionChanged];
+    CLDHapticSelect();
     BOOL ok = [key hasPrefix:@"frame:"] ? [CLDRegistry.shared setFrame:[key substringFromIndex:6] granted:sw.on forUID:self.uid name:self.name]
                                         : [CLDRegistry.shared setBadge:key granted:sw.on forUID:self.uid name:self.name nick:nil];
     if (!ok) sw.on = !sw.on;
     [self notify];
 }
-- (void)badgeSwitched:(UISwitch *)sw {
+- (void)badgeSwitched:(CLDSwitch *)sw {
     NSString *bid = _grantable[(NSUInteger)sw.tag];
-    [[UISelectionFeedbackGenerator new] selectionChanged];
+    CLDHapticSelect();
     // 0.84 (owner): «Фишка-дел» is granted like the recommendation — with the feature's name; the
     // description becomes «Выдаётся за идею фишки «…», которая была реализована в SkyTok.»
     if ([bid isEqualToString:@"idea"] && sw.on) {
@@ -284,6 +301,7 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
+    if (self.m3 && (ip.section == 1 || ip.section == 4)) { [(CLDM3Cell *)[tv cellForRowAtIndexPath:ip] flip]; return; }
     __weak typeof(self) ws = self;
     if (ip.section == 0) {
         UIPasteboard.generalPasteboard.string = ip.row == 2 ? self.uid : [tv cellForRowAtIndexPath:ip].detailTextLabel.text;
@@ -417,16 +435,73 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
     CLDAdminSort _sort;
     UIScrollView *_chips;
     NSDictionary<NSString *, NSNumber *> *_counts;
+    CLDM3Search *_find;               // Material 3: its own search, chips and choosing
+    CLDM3Chips *_row;
+    BOOL _picking;
+    NSMutableOrderedSet<NSString *> *_picked;
 }
 
-- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
+- (NSString *)query { return self.m3 ? _find.field.text : _search.searchBar.text; }
+- (BOOL)searching { return [self query].length > 0; }
 
-- (BOOL)searching { return _search.searchBar.text.length > 0; }
+#pragma mark the page (Material 3)
+
+- (NSString *)pageCaption { return [NSString stringWithFormat:CLDL(@"Показано: %lu из %lu"), (unsigned long)_shown.count, (unsigned long)_all.count]; }
+- (NSString *)pageBackGlyph { return _picking ? @"xmark" : [super pageBackGlyph]; }
+- (void)pageBack { if (_picking) [self toggleSelect]; else [super pageBack]; }
+- (NSArray<CLDM3Round *> *)pageButtons {
+    if (_picking) return @[];
+    __weak typeof(self) ws = self;
+    return @[[CLDM3Round glyph:@"arrow.up.arrow.down" label:CLDL(@"Сортировка") tap:^{ [ws pickSort]; }],
+             [CLDM3Round glyph:@"checkmark.circle" label:CLDL(@"Выбрать") tap:^{ [ws toggleSelect]; }]];
+}
+- (UIView *)pageTop {
+    __weak typeof(self) ws = self;
+    _find = [[CLDM3Search alloc] initWithPlaceholder:CLDL(@"@ник, имя, UID или бейдж")];
+    _find.onText = ^(__unused NSString *text) { [ws applyFilter]; };
+    CGFloat h = _find.bounds.size.height, ch = MAX(48, round(32 * CLDMenuTextScale()) + 16);
+    UIView *box = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 360, h + 6 + ch)];
+    _find.frame = CGRectMake(15, 0, 330, h);
+    _find.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    _row = [[CLDM3Chips alloc] initWithFrame:CGRectMake(0, h + 6, 360, ch)];
+    _row.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    _row.onPick = ^(NSString *key) { CLDAdminViewController *me = ws; if (!me) return; me->_filter = key.length ? key : nil; [me applyFilter]; };
+    [box addSubview:_find];
+    [box addSubview:_row];
+    [self fillChips];
+    return box;
+}
+- (UIView *)pageBar {
+    if (!_picking) return nil;
+    __weak typeof(self) ws = self;
+    return CLDM3PickBar(_picked.count ? [NSString stringWithFormat:CLDL(@"Выбрано: %lu"), (unsigned long)_picked.count] : CLDL(@"Отметь людей в списке"),
+                        CLDL(@"Забрать бейдж"), ^{ [ws bulkTake]; }, CLDL(@"Выдать бейдж"), ^{ [ws bulkGrant]; });
+}
+- (void)fillChips { if (_row) [_row setItems:[self chipItems] chosen:_filter ?: @""]; }
+- (NSArray<NSString *> *)sortNames { return @[CLDL(@"Сначала новые"), CLDL(@"По имени"), CLDL(@"По числу бейджей")]; }
+- (void)pickSort {
+    __weak typeof(self) ws = self;
+    [CLDSheet showOptionsFrom:self title:CLDL(@"Сортировка") options:[self sortNames] swatches:nil selected:_sort onPick:^(NSInteger i) {
+        CLDAdminViewController *me = ws;
+        if (!me || i < 0) return;
+        me->_sort = (CLDAdminSort)i;
+        [CLDSettings.shared setObject:@(i) forKey:@"admin.sort"];
+        [me reload];
+    }];
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     CLDTheme *t = CLDTheme.shared;
-    self.title = CLDL(@"Админ-панель");
+    self.title = self.m3 ? CLDL(@"Все с бейджами") : CLDL(@"Админ-панель");
+    if (self.m3) {   // 23.12 (frame 31): the quick rows and the server's are on the admin page itself; here are the people
+        _sort = (CLDAdminSort)[CLDSettings.shared integerForKey:@"admin.sort"];
+        self.refreshControl = [UIRefreshControl new];
+        self.refreshControl.tintColor = [CLDTheme.shared role:CLDRolePrimary];
+        [self.refreshControl addTarget:self action:@selector(pullRefresh) forControlEvents:UIControlEventValueChanged];
+        [self reload];
+        return;
+    }
     self.tableView.backgroundColor = t.bg;
     self.tableView.separatorColor = t.hairline;
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
@@ -444,6 +519,7 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
     _sort = (CLDAdminSort)[CLDSettings.shared integerForKey:@"admin.sort"];
     [self updateBarButtons];
     self.refreshControl = [UIRefreshControl new];
+    if (self.m3) self.refreshControl.tintColor = [CLDTheme.shared role:CLDRolePrimary];
     [self.refreshControl addTarget:self action:@selector(pullRefresh) forControlEvents:UIControlEventValueChanged];
     [self reload];
 }
@@ -455,6 +531,7 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    if (self.m3) return;
     if (self.editing) [self setEditing:NO animated:NO];
     [self.navigationController setToolbarHidden:YES animated:animated];
 }
@@ -469,7 +546,7 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
 }
 
 - (void)updateBarButtons {
-    NSArray *sortNames = @[CLDL(@"Сначала новые"), CLDL(@"По имени"), CLDL(@"По числу бейджей")];
+    NSArray *sortNames = [self sortNames];
     NSMutableArray *acts = [NSMutableArray array];
     __weak typeof(self) ws = self;
     for (NSUInteger i = 0; i < sortNames.count; i++) {
@@ -484,12 +561,12 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
         a.state = (NSInteger)i == _sort ? UIMenuElementStateOn : UIMenuElementStateOff;
         [acts addObject:a];
     }
-    UIBarButtonItem *sort = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"arrow.up.arrow.down"] menu:[UIMenu menuWithTitle:CLDL(@"Сортировка") children:acts]];
+    UIBarButtonItem *sort = [[UIBarButtonItem alloc] initWithImage:[UIImage cld_symbol:@"arrow.up.arrow.down"] menu:[UIMenu menuWithTitle:CLDL(@"Сортировка") children:acts]];
     UIBarButtonItem *sel = [[UIBarButtonItem alloc] initWithTitle:self.editing ? CLDL(@"Готово") : CLDL(@"Выбрать")
                                                             style:self.editing ? UIBarButtonItemStyleDone : UIBarButtonItemStylePlain
                                                            target:self action:@selector(toggleSelect)];
     // 2.1.59 (owner: «в админ-меню могу создавать промокоды»): the owner's codes
-    UIBarButtonItem *promo = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ticket"] style:UIBarButtonItemStylePlain
+    UIBarButtonItem *promo = [[UIBarButtonItem alloc] initWithImage:[UIImage cld_symbol:@"ticket"] style:UIBarButtonItemStylePlain
                                                              target:self action:@selector(openPromos)];
     promo.accessibilityLabel = CLDL(@"Промокоды");
     self.navigationItem.rightBarButtonItems = CLDRegistry.shared.canCreateCustom ? @[sel, sort, promo] : @[sel, sort];
@@ -500,6 +577,16 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
 }
 
 - (void)toggleSelect {
+    if (self.m3) {   // the rows themselves are chosen: a check in place of the picture, the bar at the foot acts on them
+        _picking = !_picking;
+        _picked = [NSMutableOrderedSet orderedSet];
+        for (CLDM3Cell *c in self.tableView.visibleCells) if ([c isKindOfClass:CLDM3Cell.class] && c.face) {
+            [c setPicked:NO animated:YES];
+            if (!c.accessoryView) c.accessoryType = _picking ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
+        }
+        [self pageChanged];
+        return;
+    }
     BOOL on = !self.editing;
     [self setEditing:on animated:YES];
     [self updateBarButtons];
@@ -529,7 +616,7 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
 
 - (void)applyFilter {
     CLDRegistry *r = CLDRegistry.shared;
-    NSString *q = [[_search.searchBar.text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] lowercaseString];
+    NSString *q = [[[self query] ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] lowercaseString];
     while ([q hasPrefix:@"@"]) q = [q substringFromIndex:1];
     NSMutableArray *out = [NSMutableArray array];
     for (NSString *u in _all) {
@@ -559,20 +646,16 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
     }
     _shown = out;
     [self.tableView reloadData];
+    if (!self.m3) return;
+    [self fillChips];
+    [self pageChanged];
 }
 
 - (void)updateSearchResultsForSearchController:(UISearchController *)sc { [self applyFilter]; }
 
 #pragma mark Filter chips
 
-- (UIView *)chipsView {
-    CLDTheme *t = CLDTheme.shared;
-    CGPoint keep = _chips ? _chips.contentOffset : CGPointZero;
-    UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.tableView.bounds.size.width, 52)];
-    UIScrollView *sv = [[UIScrollView alloc] initWithFrame:wrap.bounds];
-    sv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    sv.showsHorizontalScrollIndicator = NO;
-    [wrap addSubview:sv];
+- (NSArray<NSArray<NSString *> *> *)chipItems {
     NSMutableArray<NSArray *> *items = [NSMutableArray arrayWithObject:@[@"", [NSString stringWithFormat:CLDL(@"Все %lu"), (unsigned long)_all.count]]];
     for (NSString *bid in CLDRegistry.shared.catalogIDs) {
         NSInteger n = [_counts[bid] integerValue];
@@ -581,12 +664,23 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
     }
     if ([_counts[kRecFilter] integerValue] || [_filter isEqualToString:kRecFilter])
         [items addObject:@[kRecFilter, [NSString stringWithFormat:CLDL(@"Рекомендованные %ld"), (long)[_counts[kRecFilter] integerValue]]]];
+    return items;
+}
+- (UIView *)chipsView {
+    CLDTheme *t = CLDTheme.shared;
+    CGPoint keep = _chips ? _chips.contentOffset : CGPointZero;
+    UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.tableView.bounds.size.width, 52)];
+    UIScrollView *sv = [[UIScrollView alloc] initWithFrame:wrap.bounds];
+    sv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    sv.showsHorizontalScrollIndicator = NO;
+    [wrap addSubview:sv];
+    NSArray<NSArray<NSString *> *> *items = [self chipItems];
     CGFloat x = 16;
     for (NSArray *it in items) {
         BOOL on = ([it[0] length] == 0 && !_filter) || [_filter isEqualToString:it[0]];
         UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
         [b setTitle:it[1] forState:UIControlStateNormal];
-        b.titleLabel.font = [t bodyFontOfSize:14 weight:UIFontWeightSemibold];
+        b.titleLabel.font = [t menuFontOfSize:14 weight:UIFontWeightSemibold];
         [b setTitleColor:on ? t.accentPillFg : t.textPrimary forState:UIControlStateNormal];
         b.backgroundColor = on ? t.accentPillBg : t.surface2;
         b.contentEdgeInsets = UIEdgeInsetsMake(7, 14, 7, 14);
@@ -606,7 +700,7 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
 }
 
 - (void)chipTapped:(UIButton *)b {
-    [[UISelectionFeedbackGenerator new] selectionChanged];
+    CLDHapticSelect();
     NSString *f = b.accessibilityIdentifier;
     _filter = f.length ? f : nil;
     CGPoint off = self.tableView.contentOffset;
@@ -622,7 +716,7 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
 // 0 quick actions, 1 server, 2 people (only the people while searching / selecting).
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 3; }
 
-- (BOOL)compact { return [self searching] || self.editing; }
+- (BOOL)compact { return self.m3 || [self searching] || self.editing; }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
     if (s == 0) return [self compact] ? 0 : (NSInteger)[self quickRows].count;
@@ -637,8 +731,8 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
         NSString *who = seen[@"name"] ? [@"@" stringByAppendingString:seen[@"name"]] : seen[@"uid"];
         [rows addObject:@[@"seen", [CLDL(@"Последний открытый: ") stringByAppendingString:who], @"person.crop.circle.badge.plus"]];
     }
-    [rows addObject:@[@"user", CLDL(@"Найти по @юзернейму"), @"at"]];
-    [rows addObject:@[@"uid", CLDL(@"Найти или добавить по UID"), @"number"]];
+    // 22.12 (owner, Saved 335645): one search — SkyID, @username or UID (CLDAdminSkyID.m)
+    [rows addObject:@[@"find", CLDL(@"Найти: SkyID, @ник или UID"), @"magnifyingglass"]];
     NSString *me = CLDRegistry.shared.currentUID;
     if (me.length) [rows addObject:@[@"me", CLDL(@"Мой аккаунт"), @"person.crop.circle"]];
     return rows;
@@ -651,37 +745,30 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
 }
 
 - (UIView *)tableView:(UITableView *)tv viewForHeaderInSection:(NSInteger)s {
+    if (self.m3) return [super tableView:tv viewForHeaderInSection:s];
     return s == 2 ? [self chipsView] : nil;
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForHeaderInSection:(NSInteger)s {
+    if (self.m3) return CGFLOAT_MIN;
     if (s == 2) return 52;
     return [self compact] ? CGFLOAT_MIN : UITableViewAutomaticDimension;
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForFooterInSection:(NSInteger)s {
+    if (self.m3) return CGFLOAT_MIN;   // how many are shown stands under the page's name
     return [self compact] && s < 2 ? CGFLOAT_MIN : UITableViewAutomaticDimension;
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+    if (self.m3) return nil;
     if (s == 2 && _shown.count) return [NSString stringWithFormat:CLDL(@"Показано: %lu из %lu"), (unsigned long)_shown.count, (unsigned long)_all.count];
     return nil;
 }
 
 - (UITableViewCell *)plainCell:(UITableView *)tv style:(UITableViewCellStyle)style {
-    NSString *rid = [NSString stringWithFormat:@"p%ld", (long)style];
-    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:rid] ?: [[UITableViewCell alloc] initWithStyle:style reuseIdentifier:rid];
-    CLDTheme *t = CLDTheme.shared;
-    c.backgroundColor = t.surface;
-    c.textLabel.textColor = t.textPrimary;
-    c.textLabel.font = [t bodyFontOfSize:16 weight:UIFontWeightSemibold];
-    c.detailTextLabel.textColor = t.textMuted;
-    c.detailTextLabel.font = [t bodyFontOfSize:13 weight:UIFontWeightRegular];
-    c.imageView.tintColor = t.accentBright;
+    UITableViewCell *c = CLDListCell(tv, style, @"p");
     c.accessoryView = nil;
-    c.accessoryType = UITableViewCellAccessoryNone;
-    c.detailTextLabel.text = nil;
-    c.textLabel.numberOfLines = 1;
     return c;
 }
 
@@ -692,7 +779,7 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
         NSArray *row = [self quickRows][(NSUInteger)ip.row];
         UITableViewCell *c = [self plainCell:tv style:UITableViewCellStyleDefault];
         c.textLabel.text = row[1];
-        c.imageView.image = [UIImage systemImageNamed:row[2]];
+        c.imageView.image = [UIImage cld_symbol:row[2]];
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return c;
     }
@@ -706,24 +793,19 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
         if (ip.row == 4) sub = CLDL(@"общий список в буфер обмена");
         c.textLabel.text = titles[(NSUInteger)ip.row];
         c.detailTextLabel.text = sub;
-        c.imageView.image = [UIImage systemImageNamed:syms[(NSUInteger)ip.row]];
+        c.imageView.image = [UIImage cld_symbol:syms[(NSUInteger)ip.row]];
         return c;
     }
     if (!_shown.count) {
         UITableViewCell *c = [self plainCell:tv style:UITableViewCellStyleDefault];
         c.textLabel.text = [self searching] || _filter ? CLDL(@"Никого не нашлось.") : CLDL(@"Пока никому не выдано.");
-        c.textLabel.textColor = t.textMuted;
+        if (self.m3) ((CLDM3Cell *)c).quiet = YES; else c.textLabel.textColor = t.textMuted;
         c.selectionStyle = UITableViewCellSelectionStyleNone;
         return c;
     }
     NSString *u = _shown[(NSUInteger)ip.row];
-    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"person"] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"person"];
-    c.backgroundColor = t.surface;
-    c.textLabel.textColor = t.textPrimary;
-    c.textLabel.font = [t bodyFontOfSize:16 weight:UIFontWeightSemibold];
-    c.detailTextLabel.textColor = t.textMuted;
-    c.detailTextLabel.font = [t bodyFontOfSize:12.5 weight:UIFontWeightRegular];
-    c.detailTextLabel.numberOfLines = 2;
+    UITableViewCell *c = CLDListCell(tv, UITableViewCellStyleSubtitle, @"person");
+    if (!self.m3) c.detailTextLabel.font = [t menuFontOfSize:12.5 weight:UIFontWeightRegular];
     NSString *name = [r nameForUID:u], *nick = [r nickForUID:u];
     c.textLabel.text = name ? [@"@" stringByAppendingString:name] : u;
     NSMutableArray *parts = [NSMutableArray array];
@@ -742,11 +824,15 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
     bv.frame = CGRectMake(0, 0, w, 20);
     bv.userInteractionEnabled = NO;
     c.accessoryView = defs.count ? bv : nil;
-    c.accessoryType = defs.count || self.editing ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
+    c.accessoryType = defs.count || self.editing || _picking ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
+    if (self.m3) {
+        ((CLDM3Cell *)c).face = YES;
+        ((CLDM3Cell *)c).picked = _picking && [_picked containsObject:u];
+    }
     return c;
 }
 
-- (BOOL)tableView:(UITableView *)tv canEditRowAtIndexPath:(NSIndexPath *)ip { return ip.section == 2 && _shown.count > 0; }
+- (BOOL)tableView:(UITableView *)tv canEditRowAtIndexPath:(NSIndexPath *)ip { return ip.section == 2 && _shown.count > 0 && !_picking; }
 
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tv trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)ip {
     if (ip.section != 2 || !_shown.count || !CLDRegistry.shared.canCreateCustom) return nil;
@@ -758,6 +844,7 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
         [ws reload];
         done(YES);
     }];
+    if (self.m3) { del.backgroundColor = [CLDTheme colorFromHex:0xBA1A1A]; del.image = [[UIImage cld_glyph:@"trash" box:24] imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal]; }
     return [UISwipeActionsConfiguration configurationWithActions:@[del]];
 }
 
@@ -768,6 +855,7 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
         NSString *what = [self quickRows][(NSUInteger)ip.row][0];
         if ([what isEqualToString:@"seen"]) { NSDictionary *s = CLDRegistry.shared.lastViewed; [self openUID:s[@"uid"] name:s[@"name"]]; }
         else if ([what isEqualToString:@"me"]) [self openUID:CLDRegistry.shared.currentUID name:CLDRegistry.shared.currentUsername];
+        else if ([what isEqualToString:@"find"]) { __weak typeof(self) ws = self; CLDAdminFind(self, ^{ [ws reload]; }); }
         else if ([what isEqualToString:@"user"]) [self askUsername];
         else [self askUID];
         return;
@@ -775,17 +863,24 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
     if (ip.section == 1) { [self serverRow:ip.row]; return; }
     if (!_shown.count) return;
     NSString *u = _shown[(NSUInteger)ip.row];
+    if (_picking) {
+        CLDHapticSelect();
+        BOOL on = ![_picked containsObject:u];
+        if (on) [_picked addObject:u]; else [_picked removeObject:u];
+        CLDM3Cell *c = (CLDM3Cell *)[tv cellForRowAtIndexPath:ip];
+        [c setPicked:on animated:YES];
+        [self pageChanged];
+        return;
+    }
     [self openUID:u name:[CLDRegistry.shared nameForUID:u]];
 }
 
+// 2.1.136 (Saved 320566): a person opens as the reference's admin sheet; the full page is a row in it.
+void CLDAdminSheetOpen(NSString *uid, NSString *name, UIViewController *host, void (^changed)(void));
 - (void)openUID:(NSString *)uid name:(NSString *)name {
     if (!uid.length) return;
-    CLDAdminUserViewController *p = [CLDAdminUserViewController new];
-    p.uid = uid;
-    p.name = name;
     __weak typeof(self) ws = self;
-    p.changed = ^{ [ws reload]; };
-    [self.navigationController pushViewController:p animated:YES];
+    CLDAdminSheetOpen(uid, name, self, ^{ [ws reload]; });
 }
 
 // 0.84 (owner: «выдача бейджей по юзернейму; после смены юзера они остаются, и в админ-панели он тоже
@@ -841,6 +936,7 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
 #pragma mark Bulk
 
 - (NSArray<NSString *> *)selectedUIDs {
+    if (self.m3) return _picked.array ?: @[];
     NSMutableArray *out = [NSMutableArray array];
     for (NSIndexPath *ip in self.tableView.indexPathsForSelectedRows)
         if (ip.section == 2 && ip.row < (NSInteger)_shown.count) [out addObject:_shown[(NSUInteger)ip.row]];
@@ -877,3 +973,12 @@ static NSArray<NSArray<NSString *> *> *CLDAdminExtras(void) {
 - (void)bulkTake { [self bulk:NO]; }
 
 @end
+
+// The full page of one account (frames, custom badges, the binding), from the admin sheet.
+UIViewController *CLDAdminUserPage(NSString *uid, NSString *name, void (^changed)(void)) {
+    CLDAdminUserViewController *p = [CLDAdminUserViewController new];
+    p.uid = uid;
+    p.name = name;
+    p.changed = changed;
+    return CLDM3Paged(p);
+}

@@ -5,7 +5,9 @@
 #   bash patcher/release/prepare-release.sh            # check: is the current build new?
 #   bash patcher/release/prepare-release.sh --stage    # build mod package + patcher IPA, run tests, stage
 #                                                      #   release/out/beta.json (nothing uploaded)
-#   bash patcher/release/prepare-release.sh --publish  # upload staged files + beta feed (+ manifest)
+#   bash patcher/release/prepare-release.sh --publish  # upload staged files + the CREATOR's beta feed (+ manifest)
+#   bash patcher/release/prepare-release.sh --publish --beta   # the same straight into the testers' beta (old way)
+#   bash patcher/release/prepare-release.sh --to-beta vX.Y.Z   # creator's beta -> testers' beta (owner's word)
 #   bash patcher/release/prepare-release.sh --promote vX.Y.Z   # beta release -> public feed, with its notes
 #   bash patcher/release/prepare-release.sh --patcher-public    # the staged Sky Patcher -> public feed (banner); --publish does it too
 # Every build goes to the BETA feed first (owner's rule, 2026-11-13): only testers with a token see it in the
@@ -138,11 +140,21 @@ case "$MODE" in
     WSL bash "$WSLROOT/patcher/tests/run-tests.sh" | tail -1 | grep -q "ALL TESTS PASSED" \
       || { echo "patch tests failed — not staging"; exit 1; }
     cp "$ROOT/patcher/packages/com.skytok.patcher_$PVERSION.ipa" "$OUT/SkytokPatcher-$PVERSION.ipa" || exit 1
+    # 23.12 (owner: .deb as its own download in SkyStore): out/skytok-mod-<version>.deb goes out with the release when it
+    # is there; SkyStore shows «Файл .deb» only for a release that has it. A file of another version is a mistake.
+    DEB="$OUT/skytok-mod-$VERSION.deb"
+    if [ -f "$DEB" ]; then
+      command -v dpkg-deb >/dev/null || { echo "dpkg-deb is missing: run --stage in the skytok container"; exit 1; }
+      DV="$(dpkg-deb -f "$DEB" Version 2>/dev/null)" || { echo "$DEB is not a Debian package"; exit 1; }
+      [ "$DV" = "$VERSION" ] || { echo "$DEB: Version is $DV, the mod is $VERSION"; exit 1; }
+    else
+      echo "NOTE: no skytok-mod-$VERSION.deb in patcher/release/out: this release goes out without the .deb"
+    fi
     PULL
     WSL python3 -I - "$WSLROOT/patcher/release/out" "$TAG" "$VERSION" "$PVERSION" "$BASE" <<'EOF' || exit 1
 import hashlib, json, sys, time, zipfile
 out, tag, ver, pver, base = sys.argv[1:6]
-mod = f"skytok-mod-{ver}.zip"
+mod, deb = f"skytok-mod-{ver}.zip", f"skytok-mod-{ver}.deb"
 tiktok = json.loads(zipfile.ZipFile(f"{out}/{mod}").read("mod.json"))["tiktok"]
 def asset(name):
     data = open(f"{out}/{name}", "rb").read()
@@ -172,7 +184,7 @@ beta.insert(0, {"id": int(time.time()), "tag_name": tag, "name": f"Skytok {ver}"
                 **({"mod_build": int(_m.group(1))} if _m else {}),
                 "draft": False, "prerelease": True,
                 "published_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "html_url": base, "assets": [asset(mod), asset(f"SkytokPatcher-{pver}.ipa")] + ([tk] if tk else [])})
+                "html_url": base, "assets": [asset(mod), asset(f"SkytokPatcher-{pver}.ipa")] + ([tk] if tk else []) + ([asset(deb)] if os.path.exists(f"{out}/{deb}") else [])})
 json.dump(beta, open(f"{out}/beta.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 print(f"staged {tag} (beta): {mod}, SkytokPatcher-{pver}.ipa (TikTok {tiktok})")
 EOF
@@ -185,17 +197,70 @@ EOF
     for f in "$OUT/skytok-mod-$VERSION.zip" "$OUT/SkytokPatcher-$PVERSION.ipa"; do
       KVPUT "beta/files/$(basename "$f")" "$f" || exit 1
     done
+    # the .deb goes up only when --stage put it into this release, and only as the very file it hashed
+    DEB="skytok-mod-$VERSION.deb"
+    WANT="$(python3 -I -c 'import json,sys
+r = next((r for r in json.load(open(sys.argv[1])) if r["tag_name"] == sys.argv[2]), {})
+print(next((a["digest"][7:] for a in r.get("assets", []) if a["name"] == sys.argv[3]), ""))' "$OUT/beta.json" "$T" "$DEB")" || exit 1
+    if [ -n "$WANT" ]; then
+      [ "$(sha256sum "$OUT/$DEB" | cut -d' ' -f1)" = "$WANT" ] || { echo "$DEB changed after --stage: run --stage again"; exit 1; }
+      KVPUT "beta/files/$DEB" "$OUT/$DEB" || exit 1
+    fi
     KVPUT "install/manifest.plist" "$HERE/repo/install/manifest.plist" || exit 1
     KVPUT "i18n/notes.json" "$HERE/notes-i18n.json" || exit 1   # translation memory for promotes from the app
-    KVPUT "beta/releases.json" "$OUT/beta.json" || exit 1   # last: testers see the release only now
+    # 22.12 (owner, Saved 335698): a new build goes to the creator's beta (only the owner sees it); he moves it to the
+    # testers' beta from SkyStore («В бету саппортов»), the bot or --to-beta. --beta keeps the old way.
+    if [ "${2:-}" = "--beta" ]; then
+      KVPUT "beta/releases.json" "$OUT/beta.json" || exit 1   # last: testers see the release only now
+      WHERE="BETA (testers)"
+    else
+      ssh "${SSHK[@]}" "$SRV" "cat /var/lib/skytok/releases/creator/releases.json 2>/dev/null || echo '[]'" > "$OUT/creator.json" || exit 1
+      WSL python3 -I - "$OUT" "$T" <<'PYEOF' || exit 1
+import json, sys
+out, tag = sys.argv[1:3]
+beta = json.load(open(f"{out}/beta.json", encoding="utf-8"))
+try: creator = json.load(open(f"{out}/creator.json", encoding="utf-8"))
+except ValueError: sys.exit("can't read the creator's beta feed")
+rel = next((r for r in beta if r["tag_name"] == tag), None)
+if rel is None: sys.exit(f"{tag} is not staged")
+creator = [rel] + [r for r in creator if r["tag_name"] != tag]
+json.dump(creator, open(f"{out}/creator.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+PYEOF
+      KVPUT "creator/releases.json" "$OUT/creator.json" || exit 1   # last: the owner sees the release only now
+      WHERE="the CREATOR's beta (owner only)"
+    fi
     echo "$BUILD_ID $T" > "$STATE"
-    echo "published $T to BETA. Public only with the owner's consent: --promote $T (or his button in the app)"
+    echo "published $T to $WHERE. Testers: --to-beta $T (or «В бету саппортов» in SkyStore / the bot); public: --promote $T"
     # 2.1.12 (owner: «если я бету в открытый выкладываю, то она выкладывается и на гит»): this version's clean source
     # export waits on the server; the server pushes it to git.skytok.site once the release is public.
     bash "$ROOT/tools/git-sync.sh" --stash "$T" || echo "WARN: the git export of $T did not reach the server (run: bash tools/git-sync.sh --stash $T)"
     PRUNE
     # The patcher itself always goes public (banner), whatever happens to the mod.
     PATCHER_PUBLIC || exit 1
+    ;;
+  --to-beta)
+    # 22.12: the creator's beta -> the testers' beta, on the server (the same as SkyStore's admin/to-beta)
+    T="${2:?usage: prepare-release.sh --to-beta vX.Y.Z}"
+    ssh "${SSHK[@]}" "$SRV" "python3 - '$T'" <<'PYEOF' || exit 1
+import json, os, sys, time
+tag = sys.argv[1]
+d = "/var/lib/skytok/releases"
+def load(p):
+    try: return json.load(open(p, encoding="utf-8"))
+    except FileNotFoundError: return []
+def save(p, v):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    json.dump(v, open(p + ".up", "w", encoding="utf-8"), ensure_ascii=False, indent=1); os.replace(p + ".up", p)
+creator, beta = load(f"{d}/creator/releases.json"), load(f"{d}/beta/releases.json")
+rel = next((r for r in creator if r["tag_name"] == tag), None)
+if rel is None:
+    sys.exit(f"{tag} is already in the testers' beta" if any(r["tag_name"] == tag for r in beta) else f"{tag} is not in the creator's beta")
+rel.pop("channel", None); rel["moved_to_beta_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+save(f"{d}/beta/releases.json", [rel] + [r for r in beta if r["tag_name"] != tag])
+save(f"{d}/creator/releases.json", [r for r in creator if r["tag_name"] != tag])
+os.system(f"chown -R skytok:skytok {d}")
+print(f"{tag}: creator's beta -> testers' beta")
+PYEOF
     ;;
   --patcher-public)
     PATCHER_PUBLIC || exit 1

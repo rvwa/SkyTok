@@ -17,9 +17,13 @@
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
 #import "CLDVersion.h"
+#import "CLDRes.h"
 #import "CLDLogger.h"
 
 BOOL CLDModDisabled(void);
+BOOL CLDSafeStart(void);        // CLDCrashCatch.m
+BOOL CLDSafeOnly(void);
+void CLDCrashQueueShow(void);   // CLDAutoReport.m: the card that says why
 void CLDVersionGateStart(void);
 void CLDVersionGateShow(void);
 
@@ -53,8 +57,13 @@ static BOOL CLDBetaRevoked(void) {
 }
 
 BOOL CLDModDisabled(void) {
+    if (CLDResSpareCopy()) return YES;
     if (gState < 0) gState = [NSUserDefaults.standardUserDefaults boolForKey:CLDGateKey()] ? 1 : 0;
-    return gState == 1 || CLDBetaRevoked();
+    return gState == 1 || CLDBetaRevoked() || CLDSafeStart();
+}
+// Off for this run alone: the version is good, the mod crashed twice in a row at the start (CLDCrashCatch.m, 2.1.186).
+BOOL CLDSafeOnly(void) {
+    return !CLDResSpareCopy() && CLDModDisabled() && gState != 1 && !CLDBetaRevoked();
 }
 
 static UIWindow *gGateWindow;
@@ -99,7 +108,8 @@ static void CLDBetaGateCheck(void);
 @end
 
 void CLDVersionGateShow(void) {
-    if (gGateWindow || !CLDModDisabled()) return;
+    if (gGateWindow || !CLDModDisabled() || CLDResSpareCopy()) return;
+    if (CLDSafeOnly()) { CLDCrashQueueShow(); return; }
     UIWindowScene *scene = nil;
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
         if ([s isKindOfClass:UIWindowScene.class]) { scene = (UIWindowScene *)s; if (s.activationState == UISceneActivationStateForegroundActive) break; }
@@ -296,11 +306,15 @@ static void CLDBetaGateCheck(void) {
 
 void CLDVersionGateStart(void) {
     static BOOL started;
-    if (started) return;
+    if (started || CLDResSpareCopy()) return;
     started = YES;
-    if (CLDModDisabled()) CLDVersionGateShow();
+    if (CLDModDisabled() && !CLDSafeOnly()) CLDVersionGateShow();   // a safe start has its own card
     CLDVersionGateCheck();
     CLDBetaGateCheck();
+    // The public number of a build whose Info.plist has none (a .deb, or a beta released later) comes with the feed
+    // (CLDUpdate.m): versions are revoked by that number, so the list is read again with it.
+    [NSNotificationCenter.defaultCenter addObserverForName:@"CLDReleaseVersionKnown" object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) { CLDVersionGateCheck(); }];
     // a beta account verified just now: asked again at once
     [NSNotificationCenter.defaultCenter addObserverForName:@"CLDVerifyChanged" object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(__unused NSNotification *n) { CLDBetaGateCheck(); }];

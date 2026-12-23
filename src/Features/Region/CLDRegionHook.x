@@ -292,7 +292,10 @@ static BOOL CLDSpoofRequest(id urlish) {
         // 2.1.48 (owner: «когда подписываешься, сразу отписывается, и в профиле подписки нет»): a follow is the account's
         // own action; it goes as the phone really is, like the login
         never = @[ @"/passport/", @"/account/", @"login", @"/captcha", @"verify", @"/sec_",
-                   @"risk", @"device_register", @"/service/2/", @"/commit/follow/", @"/relation/" ];
+                   @"risk", @"device_register", @"/service/2/", @"/commit/follow/", @"/relation/",
+                   // 2.1.139 (owner 13.12, Saved 322756: «Перевод сломан» — TikTok's words half in English): the string
+                   // packs go as the phone is
+                   @"starling", @"/i18n", @"/translation", @"check_and_get_text" ];
     });
     for (NSString *k in never) if ([path containsString:k]) return NO;
     return YES;
@@ -973,6 +976,7 @@ void CLDRegionInit(void) {
     // CTCarrier — hooked up to 0.18) are no longer spoofed: they fed the chosen country into
     // every request (see CLDSpoofRequest). The geo display gates only matter while the
     // spoof is on; installing them unconditionally is fine — off, they return the original.
+    // 2.1.116 (owner: «режим эталона этот удали»): only our own full spoof; the «SIM only» mode of 2.1.104 is gone
     dispatch_once(&once, ^{
         CLDInstallNetworkHooks();
         CLDInstallGeoGates();

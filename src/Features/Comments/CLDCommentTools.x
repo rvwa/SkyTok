@@ -28,6 +28,8 @@
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 #import "CLDTheme.h"
+#import "CLDHostTheme.h"
+#import "CLDSheet.h"
 
 static id CLDKV(id o, NSString *k) {
     if (!o) return nil;
@@ -167,11 +169,14 @@ static CGAffineTransform CLDTranslateBase(void) { return CGAffineTransformMakeTr
 // accent circle, white glyph.
 - (void)cldRestyle {
     BOOL on = self.selected;
-    self.backgroundColor = on ? CLDTheme.shared.accentBright
+    // 23.12: in Liquid Glass the menu's own tone (a black accent made it a black circle on a black sheet); the sign by contrast
+    BOOL glass = CLDTheme.shared.design == CLDDesignGlass;
+    UIColor *lit = glass ? [CLDTheme glassPaint:CLDPaintFloat light:CLDHostThemeLight()] : CLDTheme.shared.accentBright;
+    self.backgroundColor = on ? lit
                               : [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
                                     return tc.userInterfaceStyle == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:1 alpha:0.12]
                                                                                              : [UIColor colorWithWhite:0 alpha:0.05]; }];
-    self.tintColor = on ? UIColor.whiteColor : UIColor.labelColor;
+    self.tintColor = on ? [CLDTheme.shared inkOn:lit] : UIColor.labelColor;
 }
 - (void)cldTap {
     [[UISelectionFeedbackGenerator new] selectionChanged];
@@ -426,7 +431,8 @@ static NSArray<UIImage *> *CLDFramesNear(UIView *v, NSArray<NSNumber *> **delays
     if (g.state != UIGestureRecognizerStateBegan) return;
     UIImageView *iv = (UIImageView *)g.view;
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:nil message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    NSMutableArray<NSString *> *names = [NSMutableArray array], *signs = [NSMutableArray array];
+    NSMutableArray<void (^)(void)> *acts = [NSMutableArray array];
     // A sticker (owner 0.42: a video sticker came out as a still photo): video or GIF.
     NSArray<NSNumber *> *frameDelays = nil;
     NSArray<UIImage *> *frames = CLDFramesNear(iv, &frameDelays);
@@ -437,38 +443,41 @@ static NSArray<UIImage *> *CLDFramesNear(UIView *v, NSArray<NSNumber *> **delays
     NSURL *sticker = CLDStickerURLNear(iv);
     CLDLog(@"sticker press: %lu frames on screen, file %@", (unsigned long)frames.count, sticker.lastPathComponent ?: @"-");
     // 0.83: what the view animates first (TikTok's own decoder already read it), the file second.
-    if (frames.count > 1 && !(sticker && [CLDPlayerURLIn(iv.layer, 12) isEqual:sticker])) {
-        for (NSNumber *video in @[@YES, @NO]) {
-            [ac addAction:[UIAlertAction actionWithTitle:video.boolValue ? CLDL(@"Сохранить как видео") : CLDL(@"Сохранить как GIF")
-                                                   style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+    BOOL drawn = frames.count > 1 && !(sticker && [CLDPlayerURLIn(iv.layer, 12) isEqual:sticker]);
+    if (drawn || sticker) {
+        for (NSNumber *n in @[@YES, @NO]) {
+            BOOL video = n.boolValue;
+            [names addObject:video ? CLDL(@"Сохранить как видео") : CLDL(@"Сохранить как GIF")];
+            [signs addObject:video ? @"film" : @"photo.on.rectangle"];
+            [acts addObject:^{
                 CLDToast(@"Сохраняю…");
-                CLDStickerSaveFrames(frames, frameDelays, video.boolValue, ^(BOOL ok) {
-                    CLDToast(ok ? (video.boolValue ? CLDL(@"Видео сохранено") : CLDL(@"GIF сохранён")) : CLDL(@"Не удалось сохранить"));
-                });
-            }]];
-        }
-        sticker = nil;   // offered once
-    }
-    if (sticker) {
-        for (NSNumber *video in @[@YES, @NO]) {
-            [ac addAction:[UIAlertAction actionWithTitle:video.boolValue ? CLDL(@"Сохранить как видео") : CLDL(@"Сохранить как GIF")
-                                                   style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-                CLDToast(@"Сохраняю…");
-                CLDStickerSave(sticker, video.boolValue, ^(BOOL ok) {
-                    CLDToast(ok ? (video.boolValue ? CLDL(@"Видео сохранено") : CLDL(@"GIF сохранён")) : CLDL(@"Не удалось сохранить"));
-                });
-            }]];
+                void (^told)(BOOL) = ^(BOOL ok) {
+                    CLDToast(ok ? (video ? CLDL(@"Видео сохранено") : CLDL(@"GIF сохранён")) : CLDL(@"Не удалось сохранить"));
+                };
+                if (drawn) CLDStickerSaveFrames(frames, frameDelays, video, told);
+                else CLDStickerSave(sticker, video, told);
+            }];
         }
     }
     if ([iv isKindOfClass:UIImageView.class]) {
-        [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Сохранить фото") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-            [self saveFrom:iv];
-        }]];
+        [names addObject:CLDL(@"Сохранить фото")];
+        [signs addObject:@"square.and.arrow.down"];
+        [acts addObject:^{ [self saveFrom:iv]; }];
     }
-    [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Отмена") style:UIAlertActionStyleCancel handler:nil]];
-    ac.popoverPresentationController.sourceView = iv;
+    if (!acts.count) return;
     UIViewController *top = iv.window.rootViewController;
     while (top.presentedViewController) top = top.presentedViewController;
+    if (CLDTheme.shared.design == CLDDesignMaterial) {   // 23.12: the mod's own sheet with Material 3
+        [CLDSheet showActionsFrom:top title:drawn || sticker ? CLDL(@"Стикер из комментария") : CLDL(@"Фото из комментария") subtitle:nil
+                          actions:names symbols:signs destructive:-1 onPick:^(NSInteger i) { if (i >= 0 && i < (NSInteger)acts.count) acts[(NSUInteger)i](); }];
+        return;
+    }
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:nil message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    [names enumerateObjectsUsingBlock:^(NSString *name, NSUInteger i, __unused BOOL *stop) {
+        [ac addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) { acts[i](); }]];
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Отмена") style:UIAlertActionStyleCancel handler:nil]];
+    ac.popoverPresentationController.sourceView = iv;
     [top presentViewController:ac animated:YES completion:nil];
 }
 
@@ -692,14 +701,43 @@ static void CLDForceABOn(Class cls, NSString *sel) {
     CLDLog(@"ab force: %@ %@ → on", cls, sel);
 }
 
+// 2.1.90: the same, answering «off» (NO / 0).
+static void CLDForceABOff(Class cls, NSString *sel) {
+    Method m = cls ? class_getInstanceMethod(cls, NSSelectorFromString(sel)) : NULL;
+    if (!m || method_getNumberOfArguments(m) != 2) return;
+    char ret[8] = {0};
+    method_getReturnType(m, ret, sizeof ret);
+    if (ret[0] == 'B' || ret[0] == 'c')
+        method_setImplementation(m, imp_implementationWithBlock(^BOOL(__unused id s) { return NO; }));
+    else if (ret[0] == 'q' || ret[0] == 'Q' || ret[0] == 'i' || ret[0] == 'l')
+        method_setImplementation(m, imp_implementationWithBlock(^long(__unused id s) { return 0; }));
+    else return;
+    CLDLog(@"ab force: %@ %@ → off", cls, sel);
+}
+
+// 2.1.95: a number (the reference's «profile_left_align_ab_group» = 11).
+static void CLDForceABValue(Class cls, NSString *sel, long v) {
+    Method m = cls ? class_getInstanceMethod(cls, NSSelectorFromString(sel)) : NULL;
+    if (!m || method_getNumberOfArguments(m) != 2) return;
+    char ret[8] = {0};
+    method_getReturnType(m, ret, sizeof ret);
+    if (ret[0] != 'q' && ret[0] != 'Q' && ret[0] != 'i' && ret[0] != 'l') return;
+    method_setImplementation(m, imp_implementationWithBlock(^long(__unused id s) { return v; }));
+    CLDLog(@"ab force: %@ %@ → %ld", cls, sel, v);
+}
+
 // Every place an experiment getter is read from: +[TTKABTest …] (class side), the shared
 // ABTestCodeGen and each Swift module's *GeneratedABTestKeys.
 static NSArray *CLDABClasses(void) {
     NSMutableArray *classes = [NSMutableArray array];
     Class abMeta = object_getClass(NSClassFromString(@"TTKABTest"));
     if (abMeta) [classes addObject:abMeta];
-    for (NSString *n in @[@"ABTestCodeGen", @"TikTokUserProfileImplGeneratedABTestKeys",
-                          @"TikTokProfilePlatformImplGeneratedABTestKeys"]) {
+    // 2.1.126 (owner 10.12: «не работает аватарка с другой стороны при новом виде профиля»; his log: «avatar side — no side /
+    // main view», TikTok built its centred header): TikTok 48 reads «profileLeftAlign…» from three more generated key
+    // classes (the profile model, user relation, social) — they answered the server's «no» and the header stayed centred.
+    for (NSString *n in @[@"ABTestCodeGen", @"TikTokUserProfileImplGeneratedABTestKeys", @"TikTokProfilePlatformImplGeneratedABTestKeys",
+                          @"TikTokProfilePlatformModelGeneratedABTestKeys", @"TikTokUserRelationImplGeneratedABTestKeys",
+                          @"TikTokSocialImplSwiftGeneratedABTestKeys"]) {
         Class c = NSClassFromString(n);
         if (c) [classes addObject:c];
     }
@@ -726,6 +764,40 @@ BOOL CLDModDisabled(void);
         for (id c in classes)
             for (NSString *sl in @[@"profileEnableBg", @"profileBgInAllowList", @"profileBgEnableConsumptionGroup"]) CLDForceABOn(c, sl);
     }
+    // 2.1.74 (owner: «не работает функция, с какой стороны аватарка будет; возьми её из эталона полностью»): the reference does
+    // not move views — it turns on TikTok's own header with the avatar beside the name (its «profile_left_align» experiment).
+    // Here the same experiment (ABTestCodeGen.profileLeftAlign); «справа» adds TikTok's own right-avatar variant. The header
+    // is built at launch: after a restart.
+    {
+        NSInteger side = 1;   // 20.12 (owner, Saved 332786): left only, as the reference (kit №01); no choice any more
+        if (CLDOnByDefault(@"feature.m3Profile") && side != 0) {
+            for (id c in classes) {
+                CLDForceABOn(c, @"profileLeftAlign");
+                CLDForceABOn(c, @"profileLeftAlignOpt");
+                // 2.1.90 (owner: «по умолчанию аватарка с другой стороны»; #баг «change my pfp to the left and it did not
+                // work»): TikTok's server keeps its «avatar on the right» variant on for some accounts, and «слева» only
+                // turned the left-aligned header on — the avatar stayed right. «Слева» now turns that variant off.
+                NSArray *right = @[@"profileLeftAlignAvatarRightOpt", @"profileLeftAlignRightAvatarNicknameOpt", @"profileLeftAlignRightAvatarNicknameOptV2",
+                                   @"profileLeftAlignRightAvatarNicknameWordbreakOpt"];
+                for (NSString *k in right) { if (side == 2) CLDForceABOn(c, k); else CLDForceABOff(c, k); }
+                // 2.1.95 (owner: «профили должны выглядеть 1в1 с эталоном»): the rest of the reference's set for TikTok's new
+                // header — two-line second row, the counters' font, bio / buttons / tools styles, pronouns, the suggestions
+                // card, the large avatar, its group 11
+                for (NSString *k in @[@"enableProfileLeftAlignOpt", @"profileLeftAlignSecondLineTwoLinesShow", @"profileLeftAlignRelationInfoFontSizeOpt",
+                                      @"profileLeftAlignBIOStyleOpt", @"profileLeftAlignCTAStyleOpt", @"profileLeftAlignAdvanceStyleOpt",
+                                      @"profileLeftAlignPronouns", @"profileLeftAlignRecommendCard"]) CLDForceABOn(c, k);
+                CLDForceABOff(c, @"profileLeftAlignSmallAvatar");
+                CLDForceABValue(c, @"profileLeftAlignABGroup", 11);
+            }
+        } else if (!CLDOnByDefault(@"feature.m3Profile")) {
+            // 2.1.126 (owner 10.12: «если новый вид профиля выключен, должно быть старое тиктоковское: аватарка посередине»):
+            // with the new look off TikTok's centred header is asked for, whatever its server says
+            for (id c in classes)
+                for (NSString *k in @[@"profileLeftAlign", @"profileLeftAlignOpt", @"enableProfileLeftAlignOpt", @"profileLeftAlignAvatarRightOpt",
+                                      @"profileLeftAlignRightAvatarNicknameOpt", @"profileLeftAlignRightAvatarNicknameOptV2"]) CLDForceABOff(c, k);
+        }
+        CLDLog(@"profile header flags: new look %d, side %ld, %lu key classes", CLDOnByDefault(@"feature.m3Profile"), (long)side, (unsigned long)classes.count);
+    }
 }
 
 #pragma mark - Scroll edge bands (iOS 26+)
@@ -738,7 +810,9 @@ static void CLDNoEdgeEffects(UIScrollView *sv) {
     for (NSString *k in @[@"topEdgeEffect", @"bottomEdgeEffect"]) {
         if (![sv respondsToSelector:NSSelectorFromString(k)]) return;   // before iOS 26
         id effect = [sv valueForKey:k];
-        if ([effect respondsToSelector:@selector(setHidden:)]) [effect setValue:@YES forKey:@"hidden"];
+        // 21.12 (the chat hang on stickers): set only when it is not hidden yet — setting it again on every layout of the
+        // sticker board asked for another layout
+        if ([effect respondsToSelector:@selector(setHidden:)] && ![[effect valueForKey:@"hidden"] boolValue]) [effect setValue:@YES forKey:@"hidden"];
     }
 }
 
@@ -775,9 +849,19 @@ static void CLDNoEdgeEffectsIn(UIView *root, int depth) {
     if (depth > 0) for (UIView *s in root.subviews) CLDNoEdgeEffectsIn(s, depth - 1);
 }
 
+// 22.12 (owner: «зависание в лс … при нажатии на кнопку стикеров»): the only stack caught of the chat's freeze has the scroll
+// edge effect being laid out again and again. The board's layouts now only ask for one look, on the next turn of the run
+// loop: nothing about the effect is written from inside a layout pass.
 %hook AWEIMCrossBoardEmoticonSelectPanelView
 - (void)layoutSubviews {
     %orig;
-    @try { CLDNoEdgeEffectsIn((UIView *)self, 6); } @catch (__unused NSException *e) {}
+    static BOOL asked;
+    if (asked) return;
+    asked = YES;
+    __weak UIView *board = (UIView *)self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        asked = NO;
+        @try { if (board.window) CLDNoEdgeEffectsIn(board, 6); } @catch (__unused NSException *e) {}
+    });
 }
 %end

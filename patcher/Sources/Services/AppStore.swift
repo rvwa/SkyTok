@@ -63,10 +63,13 @@ enum AppFeedAPI {
             guard let t = BetaAccess.credential else { throw BetaError.loginRequired }
             (await BetaAccess.signedHeaders(t, method: "GET", url: url)).forEach { req.setValue($1, forHTTPHeaderField: $0) }
         }
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp): (Data, URLResponse)
+        if beta { (data, resp) = try await SecureHTTP.data(for: req) } else { (data, resp) = try await URLSession.shared.data(for: req) }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
         if code == 404 { return [] }
         guard code == 200 else { throw BetaError.server(String(code)) }
+        // 1.4.21 (review P1): an app's checksums count only from a feed the server signed
+        guard ResponseSignature.verify(data, resp, path: url.path) else { throw FeedError.unsigned }
         return try decoder.decode([AppRelease].self, from: data).sorted { $0.build > $1.build }
     }
 
@@ -81,7 +84,7 @@ enum AppFeedAPI {
         req.setValue(contentType, forHTTPHeaderField: "Content-Type")
         extra.forEach { req.setValue($1, forHTTPHeaderField: $0) }
         (await BetaAccess.signedHeaders(t, method: method, url: url)).forEach { req.setValue($1, forHTTPHeaderField: $0) }
-        let (data, resp) = try await URLSession.shared.upload(for: req, from: body ?? Data())
+        let (data, resp) = try await SecureHTTP.upload(for: req, from: body ?? Data())
         let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
         guard code == 200 else {
             throw BetaError.server((try? JSONDecoder().decode(AdminFailure.self, from: data).error) ?? String(code))
@@ -249,14 +252,19 @@ final class AppInstaller: ObservableObject, Identifiable {
 
     func dismissResult() { if !phase.isBusy { phase = .idle } }
 
+    /// 1.4.13: the bundle ID this install signs with (the app's own, or under a wildcard profile's prefix).
+    private var signBundleID = ""
+
     /// Install (certificate) or export (ad-hoc IPA for the user's own installer).
     func start(_ r: AppRelease, beta: Bool, mode: AppInstallMode, identity: SigningIdentity?) {
         guard !phase.isBusy else { return }
+        signBundleID = r.bundleId
         if mode == .install {
             guard let identity else { return fail(T("Сначала добавь сертификат.")) }
-            guard identity.provision.allows(bundleID: r.bundleId) else {
-                return fail(T("Профиль подписи не подходит к %@. Нужен профиль с * или с этим bundle ID.", r.bundleId))
-            }
+            // a wildcard profile of another prefix: under it; any other profile: the app's own ID, as SkyTok (1.4.14)
+            let fit = identity.provision.fittingBundleID(for: r.bundleId) ?? r.bundleId
+            signBundleID = fit
+            if fit != r.bundleId { BuildLog.add("app \(id): signed as \(fit) (profile \(identity.provision.appIDPattern))") }
             guard claimPort() else { return fail(T("Сейчас идёт установка SkyTok. Дождись её конца.")) }
         }
         Haptics.tap()
@@ -300,6 +308,7 @@ final class AppInstaller: ObservableObject, Identifiable {
             let creds = mode == .install ? try CertificateStore.materialize() : nil
             defer { creds?.wipe() }
             try await IPAPatcher.signApp(folder: signRoot, output: output, credentials: creds,
+                                         bundleID: mode == .install && signBundleID != r.bundleId ? signBundleID : nil,
                                          zipLevel: mode == .install ? 0 : 1,
                                          onStage: { stage in
                                              Task { @MainActor [weak self] in
@@ -454,14 +463,6 @@ final class AppInstaller: ObservableObject, Identifiable {
     // MARK: Install over itms-services
 
     private func install(_ output: URL, _ r: AppRelease, beta: Bool) async throws {
-        let manifest = ReleaseSource.manifestURL(bundleID: r.bundleId, title: title, version: r.version)
-        var req = URLRequest(url: manifest)
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        req.timeoutInterval = 20
-        guard let (data, resp) = try? await URLSession.shared.data(for: req), (resp as? HTTPURLResponse)?.statusCode == 200,
-              String(decoding: data, as: UTF8.self).contains("<string>\(r.bundleId)</string>") else {
-            throw PatchError.failed(T("Сервер установки %@ не ответил. Проверь интернет и нажми «Повторить».", ReleaseSource.slug))
-        }
         try server.start(serving: output) { [weak self] event in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -483,6 +484,14 @@ final class AppInstaller: ObservableObject, Identifiable {
                     self.fail(why)
                 }
             }
+        }
+        // 1.4.3: the manifest names the port the server took (47555–47574)
+        let manifest = ReleaseSource.manifestURL(bundleID: signBundleID.isEmpty ? r.bundleId : signBundleID, title: title, version: r.version, port: server.port, token: server.token)
+        // 1.4.21 (review P2): the manifest is read as a plist from the trusted origin, not searched as text
+        guard await InstallManifest.check(manifest, bundleID: signBundleID.isEmpty ? r.bundleId : signBundleID,
+                                          packageURL: "http://127.0.0.1:\(server.port)\(server.ipaPath)") else {
+            stopServer()
+            throw PatchError.failed(T("Сервер установки %@ не ответил. Проверь интернет и нажми «Повторить».", ReleaseSource.slug))
         }
         scheduleStop(after: 600)
         phase = .waitingForInstaller

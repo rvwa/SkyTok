@@ -4,7 +4,7 @@
 # (dry run) or removed (--apply). Runs ON the server: python3 prune.py [--apply] [KEEP]
 import json, os, re, sys
 # Only release packages are ever removed; anything else in files/ (the mod's emoji fonts…) stays.
-RELEASE_FILE = re.compile(r"^(skytok-mod-[0-9.]+\.zip|(?:SkytokPatcher|SkyStore)-[0-9.]+\.ipa|TikTok-[0-9.]+\.ipa)$")
+RELEASE_FILE = re.compile(r"^(skytok-mod-[0-9.]+\.(?:zip|deb)|(?:SkytokPatcher|SkyStore)-[0-9.]+\.ipa|TikTok-[0-9.]+\.ipa)$")
 D = "/var/lib/skytok"
 apply = "--apply" in sys.argv
 nums = [a for a in sys.argv[1:] if a.isdigit()]
@@ -18,7 +18,11 @@ key = lambda r: r.get("published_at") or ""
 pub.sort(key=key, reverse=True); beta.sort(key=key, reverse=True)
 kpub, kbeta = pub[:KEEP], beta[:KEEP]
 used = set()
-for r in kpub + kbeta:
+# 22.12: the creator's beta (creator/releases.json) points into beta/files too; its newest KEEP stay as well
+creator_p = f"{D}/releases/creator/releases.json"
+creator = load(creator_p); creator.sort(key=key, reverse=True)
+kcreator = creator[:KEEP]
+for r in kpub + kbeta + kcreator:
     for a in r.get("assets", []):
         u = a.get("browser_download_url", "")
         i = u.find("/", 8)
@@ -32,11 +36,11 @@ tdir = f"{D}/tiktok"
 for n in sorted(os.listdir(tdir)) if os.path.isdir(tdir) else []:
     if RELEASE_FILE.match(n) and f"tiktok/{n}" not in used: gone.append(f"tiktok/{n}")
 size = sum(os.path.getsize(f"{D}/{g}") for g in gone)
-print(f"public {len(pub)}->{len(kpub)} (oldest kept {kpub[-1]['tag_name'] if kpub else '-'}), beta {len(beta)}->{len(kbeta)}")
+print(f"public {len(pub)}->{len(kpub)} (oldest kept {kpub[-1]['tag_name'] if kpub else '-'}), beta {len(beta)}->{len(kbeta)}, creator {len(creator)}->{len(kcreator)}")
 print(f"files to remove: {len(gone)}, {size/1048576:.1f} MB")
 for g in gone: print("  " + g)
 if apply:
-    for p, data in ((pub_p, kpub), (beta_p, kbeta)):
+    for p, data in ((pub_p, kpub), (beta_p, kbeta), (creator_p, kcreator)):
         if os.path.exists(p):
             tmp = p + ".up"; json.dump(data, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1); os.replace(tmp, p)
     for g in gone: os.remove(f"{D}/{g}")

@@ -10,6 +10,10 @@ enum Palette {
     static let bg = Color(hex: 0x080E18)
     static let surface = Color(hex: 0x111B2A)
     static let surface2 = Color(hex: 0x172336)
+    /// 1.4.27 (owner 22.12: no colour gradient on the background, colours laid out as in the reference store): a solid
+    /// tonal container (M3 primaryContainer in our palette) instead of see-through accent tints, and the selected chip.
+    static let container = Color(hex: 0x1C3150)
+    static let containerHigh = Color(hex: 0x2A4670)
     static let text = Color(hex: 0xECF3F8)
     static let muted = Color(hex: 0x93A8BF)
     static let danger = Color(hex: 0xF2867D)
@@ -27,9 +31,249 @@ extension Color {
     }
 }
 
+/// 1.4.22 (owner 18.12): the interface font. Nunito by default; a choice the user made in Settings is kept.
+/// Nunito ships as one variable file (Resources/Nunito.ttf, wght 200–1000, OFL beside it), so every weight is a real
+/// instance of the font, not a synthesized one. A glyph Nunito lacks comes from SF Rounded (the cascade list), then
+/// from the system's own fallback (emoji, CJK).
+enum Typeface: String, CaseIterable, Identifiable {
+    case nunito, system
+    var id: String { rawValue }
+
+    static let key = "ui.font"
+    /// The user's choice as saved (Settings shows this one).
+    static var chosen: Typeface {
+        get { Typeface(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .nunito }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+    }
+    /// The font of this launch: a new choice applies after SkyStore is opened again (the snackbar in Settings says so),
+    /// so one screen never mixes two fonts.
+    static let current: Typeface = chosen
+
+    var title: String { self == .nunito ? "Nunito" : T("Системный") }
+
+    /// The font file's descriptor, registered once for this process (no Info.plist entry needed).
+    fileprivate static let nunitoFile: UIFontDescriptor? = {
+        guard let url = Bundle.main.url(forResource: "Nunito", withExtension: "ttf") else { return nil }
+        CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+        guard let list = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor], let d = list.first
+        else { return nil }
+        return d as UIFontDescriptor
+    }()
+}
+
 enum Font2 {
+    private static var cache: [String: Font] = [:]
+
     static func rounded(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight, design: .rounded)
+        guard Typeface.current == .nunito, let base = Typeface.nunitoFile else {
+            return .system(size: size, weight: weight, design: .rounded)
+        }
+        let wght = wghtValue(weight)
+        let key = "\(size)|\(wght)"
+        if let hit = cache[key] { return hit }
+        let fallback = UIFont.systemFont(ofSize: size, weight: uiWeight(weight)).fontDescriptor
+            .withDesign(.rounded) ?? UIFont.systemFont(ofSize: size).fontDescriptor
+        let d = base.addingAttributes([
+            UIFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String): [0x7767_6874: wght],   // 'wght'
+            UIFontDescriptor.AttributeName(rawValue: kCTFontCascadeListAttribute as String): [fallback],
+        ])
+        let ui = UIFont(descriptor: d, size: size)
+        let f = Font(ui as CTFont)
+        cache[key] = f
+        return f
+    }
+
+    /// Nunito looks a step lighter than SF at the same nominal weight; the hierarchy keeps the same order.
+    private static func wghtValue(_ w: Font.Weight) -> Int {
+        switch w {
+        case .ultraLight: return 200
+        case .thin: return 250
+        case .light: return 300
+        case .medium: return 560
+        case .semibold: return 680
+        case .bold: return 780
+        case .heavy: return 880
+        case .black: return 980
+        default: return 450
+        }
+    }
+
+    private static func uiWeight(_ w: Font.Weight) -> UIFont.Weight {
+        switch w {
+        case .ultraLight: return .ultraLight
+        case .thin: return .thin
+        case .light: return .light
+        case .medium: return .medium
+        case .semibold: return .semibold
+        case .bold: return .bold
+        case .heavy: return .heavy
+        case .black: return .black
+        default: return .regular
+        }
+    }
+
+}
+
+// MARK: - Ripple (1.4.22, owner 18.12: «рипл из точки касания внутри формы»)
+
+/// An M3 state layer for a pressed surface: a circle grows from the finger inside the shape and fades out.
+/// It sits over the content, takes no touches and never changes the size of what it covers. The finger is seen by a
+/// passive recognizer on the window (TouchSpot): a SwiftUI drag gesture here would hold up the scroll view (iOS 18).
+struct Ripple<S: Shape>: ViewModifier {
+    let shape: S
+    var color: Color = .white
+    @State private var waves: [Wave] = []
+    @State private var pressed = false
+
+    struct Wave: Identifiable { let id = UUID(); let at: CGPoint; var grown = false; var gone = false }
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(
+                GeometryReader { geo in
+                    let r = hypot(geo.size.width, geo.size.height)
+                    ZStack {
+                        shape.fill(color.opacity(pressed ? 0.06 : 0))
+                        ForEach(waves) { w in
+                            Circle().fill(color.opacity(w.gone ? 0 : 0.12))
+                                .frame(width: r * 2, height: r * 2)
+                                .scaleEffect(w.grown ? 1 : 0.05)
+                                .position(w.at)
+                        }
+                    }
+                    .clipShape(shape)
+                }
+                .allowsHitTesting(false)
+            )
+            .background(TouchSpot(began: start, ended: fadeAll))
+    }
+
+    private func start(at p: CGPoint) {
+        withAnimation(Motion.effects) { pressed = true }
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        let w = Wave(at: p)
+        waves.append(w)
+        if waves.count > 3 { waves.removeFirst(waves.count - 3) }
+        withAnimation(.easeOut(duration: 0.45)) {
+            if let i = waves.firstIndex(where: { $0.id == w.id }) { waves[i].grown = true }
+        }
+    }
+
+    private func fadeAll() {
+        withAnimation(Motion.effects) { pressed = false }
+        withAnimation(.easeOut(duration: 0.3)) {
+            for i in waves.indices { waves[i].gone = true }
+        }
+        let ids = Set(waves.map(\.id))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { waves.removeAll { ids.contains($0.id) } }
+    }
+}
+
+/// Reports where a finger went down inside this view's frame, and when it lifted or moved away (a scroll began).
+/// The recognizer never recognizes, cancels or delays anything: buttons and scroll views behave as without it.
+struct TouchSpot: UIViewRepresentable {
+    let began: (CGPoint) -> Void
+    let ended: () -> Void
+
+    func makeUIView(context: Context) -> Marker {
+        let v = Marker()
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        return v
+    }
+
+    func updateUIView(_ v: Marker, context: Context) {
+        v.began = began
+        v.ended = ended
+    }
+
+    static func dismantleUIView(_ v: Marker, coordinator: ()) { v.detach() }
+
+    final class Marker: UIView {
+        var began: ((CGPoint) -> Void)?
+        var ended: (() -> Void)?
+        private var watcher: Watcher?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            detach()
+            guard let window else { return }
+            let w = Watcher(marker: self)
+            window.addGestureRecognizer(w)
+            watcher = w
+        }
+
+        func detach() {
+            if let w = watcher { w.view?.removeGestureRecognizer(w) }
+            watcher = nil
+        }
+    }
+
+    final class Watcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
+        weak var marker: Marker?
+        private var start: CGPoint?
+        private var live = false
+
+        init(marker: Marker) {
+            self.marker = marker
+            super.init(target: nil, action: nil)
+            cancelsTouchesInView = false
+            delaysTouchesBegan = false
+            delaysTouchesEnded = false
+            delegate = self
+        }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            // the finger must be on the same screen as this view: a sheet over it lives in another branch of the window
+            guard !live, touches.count == 1, let t = touches.first, let m = marker, let root = m.rootUnderWindow,
+                  !m.isHiddenInTree, let hit = t.view, hit.isDescendant(of: root) else { return }
+            let p = t.location(in: m)
+            guard m.bounds.contains(p) else { return }
+            start = t.location(in: nil)
+            live = true
+            m.began?(p)
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard live, let s = start, let t = touches.first else { return }
+            let q = t.location(in: nil)
+            if hypot(q.x - s.x, q.y - s.y) > 10 { finish() }
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { finish(); state = .failed }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { finish(); state = .failed }
+        override func reset() { super.reset(); if live { finish() } }
+
+        private func finish() {
+            guard live else { return }
+            live = false
+            marker?.ended?()
+        }
+    }
+}
+
+private extension UIView {
+    /// The ancestor right under the window: one per presented screen (the app's root, each sheet).
+    var rootUnderWindow: UIView? {
+        var v: UIView = self
+        while let up = v.superview { if up is UIWindow { return v }; v = up }
+        return nil
+    }
+
+    /// Hidden or fully transparent somewhere up the tree (a screen under another one).
+    var isHiddenInTree: Bool {
+        var v: UIView? = self
+        while let x = v { if x.isHidden || x.alpha < 0.01 { return true }; v = x.superview }
+        return false
+    }
+}
+
+extension View {
+    func ripple<S: Shape>(_ shape: S, color: Color = .white) -> some View { modifier(Ripple(shape: shape, color: color)) }
+    func ripple(cornerRadius: CGFloat, color: Color = .white) -> some View {
+        modifier(Ripple(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), color: color))
     }
 }
 
@@ -92,10 +336,6 @@ struct Card: ViewModifier {
             .background(
                 RoundedRectangle(cornerRadius: Shape3.large, style: .continuous)
                     .fill(fill)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Shape3.large, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.06), lineWidth: 1)
-                    )
             )
     }
 }
@@ -117,6 +357,7 @@ struct PrimaryButtonStyle: ButtonStyle {
             .padding(.vertical, 16)
             .background(RoundedRectangle(cornerRadius: configuration.isPressed ? Shape3.small : 30, style: .continuous)
                 .fill(enabled ? Palette.sky : Palette.surface2))
+            .ripple(RoundedRectangle(cornerRadius: configuration.isPressed ? Shape3.small : 30, style: .continuous), color: Palette.onSky)
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .animation(Motion.spatialFast, value: configuration.isPressed)
     }
@@ -133,6 +374,7 @@ struct SecondaryButtonStyle: ButtonStyle {
             .padding(.horizontal, 16)
             .background(RoundedRectangle(cornerRadius: configuration.isPressed ? 10 : 22, style: .continuous)
                 .fill(tint.opacity(configuration.isPressed ? 0.2 : 0.12)))
+            .ripple(RoundedRectangle(cornerRadius: configuration.isPressed ? 10 : 22, style: .continuous), color: tint)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(Motion.spatialFast, value: configuration.isPressed)
     }
@@ -174,9 +416,8 @@ struct SparkIcon: View {
 struct Backdrop: View {
     var body: some View {
         ZStack {
-            Palette.bg
-            RadialGradient(colors: [Palette.accent.opacity(0.28), .clear],
-                           center: .init(x: 0.5, y: -0.05), startRadius: 10, endRadius: 420)
+            Palette.bg   // 1.4.27: one flat colour, as in the reference store (no glow at the top)
+            ScreenTransitionHook().frame(width: 0, height: 0).accessibilityHidden(true)
         }
         .ignoresSafeArea()
     }

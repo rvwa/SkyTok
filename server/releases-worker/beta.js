@@ -10,6 +10,8 @@
 // and is refused on any other. The owner may also create / list / revoke tokens and move a beta release into
 // the public feed ("promote": files copied to files/, the release put on top of releases.json).
 
+import { creatorReleases, betaFileNames, toBeta, CREATOR_FEED, BETA_FEED } from "./creator.js";
+
 const JSON_TYPE = "application/json; charset=utf-8";
 
 const json = (obj, status = 200) =>
@@ -31,7 +33,9 @@ export const normalize = (t) => (t || "").replace(/\s+/g, "").toUpperCase();
 // token (on the device it is bound to); from then on a request without that key's signature is refused, so a
 // captured request is worth nothing. Tokens without a key keep the device-id check (older patchers go on working).
 const NONCE_TTL = 120 * 1000;
-const usedNonces = new Map();   // nonce -> expiry: each one is accepted once
+const usedNonces = new Map();   // canonical challenge -> expiry, single-process VPS
+const MAX_USED_NONCES = 16384;
+let lastNoncePrune = 0;
 const enc = (t) => new TextEncoder().encode(t);
 const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 function unb64(str) {
@@ -41,27 +45,44 @@ function unb64(str) {
   return Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
 }
 async function nonceKey(env) {
-  const secret = env.BETA_NONCE_KEY || env.ADMIN_TOKEN_SHA256 || "";
+  const dedicated = String(env.BETA_NONCE_KEY || "").trim();
+  const legacy = String(env.ADMIN_TOKEN_SHA256 || "").trim().toLowerCase();
+  const secret = dedicated.length >= 32 ? dedicated : /^[0-9a-f]{64}$/.test(legacy) ? legacy : "";
+  if (!secret) return null;
   return crypto.subtle.importKey("raw", enc("skytok-beta-nonce:" + secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 }
 async function makeNonce(env) {
+  const key = await nonceKey(env);
+  if (!key) return null;
   const r = b64u(crypto.getRandomValues(new Uint8Array(18)));
   const t = Date.now().toString(36);
-  const mac = b64u(await crypto.subtle.sign("HMAC", await nonceKey(env), enc(r + "." + t)));
+  const mac = b64u(await crypto.subtle.sign("HMAC", key, enc(r + "." + t)));
   return `${r}.${t}.${mac}`;
 }
-async function takeNonce(env, nonce) {
-  const parts = String(nonce).split(".");
-  if (parts.length !== 3 || nonce.length > 200) return false;
-  const [r, t, mac] = parts;
-  let ok = false;
-  try { ok = await crypto.subtle.verify("HMAC", await nonceKey(env), unb64(mac), enc(r + "." + t)); } catch { ok = false; }
+async function verifyNonce(env, nonce) {
+  const parts = /^([A-Za-z0-9_-]{24})\.([0-9a-z]{6,12})\.([A-Za-z0-9_-]{43})$/.exec(nonce);
+  if (!parts) return null;
+  const [,r,t,mac] = parts;
   const at = parseInt(t, 36);
   const now = Date.now();
-  if (!ok || !Number.isFinite(at) || now - at > NONCE_TTL || at - now > 30 * 1000) return false;
-  if (usedNonces.has(nonce)) return false;
-  usedNonces.set(nonce, at + NONCE_TTL);
-  if (usedNonces.size > 5000) for (const [k, exp] of usedNonces) if (exp < now) usedNonces.delete(k);
+  if (!Number.isSafeInteger(at) || now - at > NONCE_TTL || at - now > 30_000) return null;
+  const key = await nonceKey(env);
+  if (!key) return null;
+  try {
+    const bytes = unb64(mac);
+    if (b64u(bytes) !== mac || !(await crypto.subtle.verify("HMAC", key, bytes, enc(r + "." + t)))) return null;
+  } catch { return null; }
+  return at + NONCE_TTL;
+}
+
+function consumeNonce(nonce, expiry) {
+  const now = Date.now();
+  if (now - lastNoncePrune >= 1000) {
+    lastNoncePrune = now;
+    for (const [key, expires] of usedNonces) if (expires <= now) usedNonces.delete(key);
+  }
+  if (expiry <= now || usedNonces.has(nonce) || usedNonces.size >= MAX_USED_NONCES) return false;
+  usedNonces.set(nonce,expiry);
   return true;
 }
 // iOS signs in X9.62 DER; WebCrypto wants r||s (64 bytes).
@@ -83,71 +104,73 @@ async function verifySignature(keyB64, nonce, method, path, sigB64) {
   const raw = unb64(keyB64);
   if (raw.length !== 65 || raw[0] !== 4) return false;   // an uncompressed P-256 public key
   const key = await crypto.subtle.importKey("raw", raw, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-  let sig = unb64(sigB64);
-  if (sig[0] === 0x30) sig = derToRaw(sig);
-  return crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, sig, enc(`${nonce}\n${method}\n${path}`));
+  const sig = unb64(sigB64);
+  const message = enc(`${nonce}\n${method}\n${path}`);
+  const verify = (bytes) => crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, bytes, message);
+  if (sig.length === 64 && await verify(sig)) return true;
+  return sig[0] === 0x30 && await verify(derToRaw(sig));
 }
 
 // Who is calling: {role: "admin"} | {role: "tester", rec} | {error, status}.
-const MAX_ADMIN_KEYS = 3;
+function canonicalKey(value) {
+  if (typeof value !== "string" || value.length > 200) return null;
+  try {
+    const raw = unb64(value);
+    return raw.length === 65 && raw[0] === 4 ? btoa(String.fromCharCode(...raw)) : null;
+  } catch { return null; }
+}
 
-async function identify(request, env) {
-  // 2.1.43 (owner 27.11: «убери токены беты, теперь она автоматически выдаётся всем, у кого есть саппорт»): on the VPS,
-  // server.mjs puts the role of a Sky Patcher session here (it removes any such header a client sent).
-  if (env.ACCOUNT_ROLES) {
-    const err = request.headers.get("x-skytok-account-error");
-    if (err) return { error: err, status: 403 };
-    const role = request.headers.get("x-skytok-account-role");
-    if (role === "admin") return { role: "admin", account: true };
-    if (role === "tester") return { role: "tester", account: true, rec: { name: request.headers.get("x-skytok-account-name") || "tester" } };
+async function enrolledAdminKey(env, key) {
+  const stored = await env.RELEASES.get("admin/keys.json", "json").catch(() => null);
+  const known = Array.isArray(stored) ? stored : [];
+  const configured = String(env.BETA_ADMIN_DEVICE_KEYS || "").split(",").map((x) => x.trim());
+  return [...known,...configured].some((value) => canonicalKey(value) === key);
+}
+
+async function identify(request, env, trustedAccount) {
+  // Only the VPS session verifier can provide this in-process value.
+  if (env.ACCOUNT_ROLES && trustedAccount) {
+    if (trustedAccount.error) return { error: trustedAccount.error, status: 403 };
+    if (trustedAccount.role === "admin") return { role: "admin", account: true };
+    if (trustedAccount.role === "tester") return { role: "tester", account: true, rec: { name: trustedAccount.name || "tester" } };
   }
   const token = normalize((request.headers.get("authorization") || "").replace(/^Bearer\s+/i, ""));
   const device = (request.headers.get("x-skytok-device") || "").toUpperCase();
   const keyB64 = request.headers.get("x-skytok-key") || "";
   const nonce = request.headers.get("x-skytok-nonce") || "";
   const sigB64 = request.headers.get("x-skytok-sig") || "";
-  let signedKey = null;
-  if (keyB64 || nonce || sigB64) {
-    if (!keyB64 || !nonce || !sigB64 || keyB64.length > 200 || sigB64.length > 200) return { error: "bad_signature", status: 401 };
-    if (!(await takeNonce(env, nonce))) return { error: "bad_nonce", status: 401 };
-    let ok = false;
-    try { ok = await verifySignature(keyB64, nonce, request.method, new URL(request.url).pathname, sigB64); } catch { ok = false; }
-    if (!ok) return { error: "bad_signature", status: 401 };
-    signedKey = keyB64;
-  }
-  if (token.length < 16) return { error: "bad_token", status: 401 };
+  if (token.length < 16 || token.length > 200) return { error: "bad_token", status: 401 };
   if (!/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/.test(device)) {
     return { error: "bad_device", status: 400 };
   }
   const hash = await sha256(token);
-  if (env.ADMIN_TOKEN_SHA256 && hash === env.ADMIN_TOKEN_SHA256.trim().toLowerCase()) {
-    // 2.1.19 (owner: «убери дыры… чтобы люди не могли узнать важные токены»): the owner's token was in the public git
-    // history and opened everything from any phone. Now it is bound to device keys like a tester's: the first signed
-    // requests bind up to MAX_ADMIN_KEYS devices, after that only their signatures open it. Reset on the server only
-    // (delete releases/admin/keys.json).
-    const keys = (await env.RELEASES.get("admin/keys.json", "json")) || [];
-    if (signedKey) {
-      if (!keys.includes(signedKey)) {
-        if (keys.length >= MAX_ADMIN_KEYS) return { error: "other_device", status: 403 };
-        keys.push(signedKey);
-        await env.RELEASES.put("admin/keys.json", JSON.stringify(keys));
-      }
-      return { role: "admin" };
-    }
-    if (keys.length) return { error: "need_signature", status: 401 };
-    return { role: "admin" };
-  }
-  // Tester tokens are switched off with the account roles: only the owner's own token still opens the channel.
-  if (env.ACCOUNT_ROLES) return { error: "tokens_off", status: 403 };
+  const adminHash = String(env.ADMIN_TOKEN_SHA256 || "").trim().toLowerCase();
+  const admin = /^[0-9a-f]{64}$/.test(adminHash) && hash === adminHash;
+  if (!admin && env.ACCOUNT_ROLES) return { error: "tokens_off", status: 403 };
   const key = `tokens/${hash}`;
-  const rec = await env.RELEASES.get(key, "json");
-  if (!rec) return { error: "bad_token", status: 401 };
-  if (rec.revoked) return { error: "revoked", status: 401 };
+  const rec = admin ? null : await env.RELEASES.get(key, "json");
+  if (!admin && !rec) return { error: "bad_token", status: 401 };
+  if (rec?.revoked) return { error: "revoked", status: 401 };
+
+  let signedKey = null;
+  if (keyB64 || nonce || sigB64) {
+    signedKey = canonicalKey(keyB64);
+    if (!signedKey || !nonce || !sigB64 || sigB64.length > 200) return { error: "bad_signature", status: 401 };
+    if (admin && !(await enrolledAdminKey(env, signedKey))) return { error: "other_device", status: 403 };
+    if (rec?.key && canonicalKey(rec.key) !== signedKey) return { error: "other_device", status: 403 };
+    const expiry = await verifyNonce(env,nonce);
+    if (expiry === null) return { error: "bad_nonce", status: 401 };
+    let correct = false;
+    try { correct = await verifySignature(signedKey, nonce, request.method, new URL(request.url).pathname, sigB64); } catch { correct = false; }
+    if (!correct) return { error: "bad_signature", status: 401 };
+    if (!consumeNonce(nonce,expiry)) return { error: "bad_nonce", status: 401 };
+  }
+  if (admin) return signedKey ? { role: "admin" } : { error: "need_signature", status: 401 };
   const now = new Date().toISOString();
   if (rec.key) {
     // Bound to a device key: only that key's signature opens it (the device id proves nothing any more).
     if (!signedKey) return { error: "need_signature", status: 401 };
-    if (signedKey !== rec.key) return { error: "other_device", status: 403 };
+    if (signedKey !== canonicalKey(rec.key)) return { error: "other_device", status: 403 };
   } else if (signedKey) {
     // The first signed request binds the key — on the device the token is already bound to, or a new token.
     if (rec.device && rec.device !== device) return { error: "other_device", status: 403 };
@@ -201,9 +224,12 @@ export async function tokenAlive(env, hash) {
   return !!(rec && !rec.revoked);
 }
 
-export async function beta(request, env, url, sub) {
+export async function beta(request, env, url, sub, trustedAccount = null) {
   // A one-time nonce to sign (no token needed: it opens nothing by itself).
-  if (sub === "challenge" && (request.method === "GET" || request.method === "POST")) return json({ nonce: await makeNonce(env) });
+  if (sub === "challenge" && (request.method === "GET" || request.method === "POST")) {
+    const nonce = await makeNonce(env);
+    return nonce ? json({ nonce }) : json({ error: "challenge_unavailable" }, 503);
+  }
   // 1.2.5 (owner: «если человеку отзываю токен беты, то скачанная бета у него перестаёт работать»): a beta build carries
   // SkyTokBetaTicket = hex SHA-256 of the tester's token, which is also the token's key here. Public on purpose: the hash
   // opens nothing (every call still needs the token), and the mod asks without one. 200 = alive, 410 = revoked/deleted.
@@ -215,7 +241,7 @@ export async function beta(request, env, url, sub) {
     const alive = owner || (!env.ACCOUNT_ROLES && rec && !rec.revoked);
     return json(alive ? { ok: true } : { revoked: true }, alive ? 200 : 410);
   }
-  const who = await identify(request, env);
+  const who = await identify(request, env, trustedAccount);
   if (who.error) return json({ error: who.error }, who.status);
   const admin = who.role === "admin";
   const method = request.method;
@@ -224,12 +250,23 @@ export async function beta(request, env, url, sub) {
   if (sub === "auth" && method === "POST") {
     return json({ role: who.role, name: admin ? "owner" : who.rec.name });
   }
+  // 22.12: the owner also gets his creator's beta on top (channel "creator", see creator.js)
   if (sub === "releases.json" && read) {
-    const body = (await env.RELEASES.get("beta/releases.json")) || "[]";
+    let body = (await env.RELEASES.get(BETA_FEED)) || "[]";
+    if (admin) {
+      const mine = await creatorReleases((k) => env.RELEASES.get(k));
+      if (mine.length) { try { body = JSON.stringify([...mine, ...JSON.parse(body)], null, 1); } catch {} }
+    }
     return new Response(method === "HEAD" ? null : body, { headers: { "content-type": JSON_TYPE, "cache-control": "no-store" } });
   }
-  const f = sub.match(/^files\/([A-Za-z0-9._-]+\.(zip|ipa))$/);
+  const f = sub.match(/^files\/([A-Za-z0-9._-]+\.(zip|ipa|deb))$/);   // deb: 23.12, the mod for a jailbreak
   if (f && read) {
+    // a tester gets only what the testers' feed points to; a creator build is the owner's until he moves it
+    if (!admin) {
+      let feed = [];
+      try { feed = JSON.parse((await env.RELEASES.get(BETA_FEED)) || "[]"); } catch {}
+      if (!betaFileNames(feed).has(f[1])) return json({ error: "not_found" }, 404);
+    }
     const body = await env.RELEASES.get(`beta/files/${f[1]}`, "arrayBuffer");
     if (body === null) return json({ error: "not_found" }, 404);
     return new Response(method === "HEAD" ? null : body, {
@@ -286,10 +323,31 @@ export async function beta(request, env, url, sub) {
       };
       if (aa[2] === "upload") {
         const channel = url.searchParams.get("channel") === "public" ? "public" : "beta";
-        const buf = Buffer.from(await request.arrayBuffer());
-        if (buf.length < 1000 || buf.length > 400 * 1024 * 1024) return json({ error: "bad_size" }, 400);
+        const max = 400 * 1024 * 1024;
+        const stated = request.headers.get("content-length");
+        if (!request.body || (stated !== null && (!/^\d+$/.test(stated) || Number(stated) < 1000 || Number(stated) > max)))
+          return json({ error: "bad_size" }, 400);
         const ipa = path.join(tmp, "app.ipa");
-        await fsp.writeFile(ipa, buf);
+        const handle = await fsp.open(ipa, "wx", 0o600);
+        const reader = request.body.getReader();
+        let size = 0;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > max) return json({ error: "bad_size" }, 413);
+            let at = 0;
+            while (at < value.byteLength) {
+              const { bytesWritten } = await handle.write(value, at, value.byteLength - at);
+              if (!bytesWritten) throw new Error("short write");
+              at += bytesWritten;
+            }
+          }
+        } finally {
+          try { await handle.close(); } finally { reader.releaseLock(); }
+        }
+        if (size < 1000 || (stated !== null && size !== Number(stated))) return json({ error: "bad_size" }, 400);
         let notes = null;
         try { notes = JSON.parse(Buffer.from(request.headers.get("x-skytok-notes") || "", "base64").toString("utf8")); } catch { notes = null; }
         return await run(["publish", aa[1], channel, ipa, ...(await notesArg(notes))]);
@@ -341,6 +399,12 @@ export async function beta(request, env, url, sub) {
     rec.revokedAt = new Date().toISOString();
     await env.RELEASES.put(page.keys[0].name, JSON.stringify(rec));
     return json({ ok: true, id });
+  }
+  // 22.12: the creator's beta → the testers' beta (SkyStore «В бету саппортов»)
+  if (sub === "admin/to-beta" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const r = await toBeta((k) => env.RELEASES.get(k), (k, v) => env.RELEASES.put(k, v), String(body.tag || ""));
+    return json(r.body, r.status);
   }
   if (sub === "admin/promote" && method === "POST") {
     const body = await request.json().catch(() => ({}));
@@ -487,7 +551,11 @@ function withNotes(body, notes) {
 async function promote(env, origin, tag, edit = {}) {
   const betaFeed = (await env.RELEASES.get("beta/releases.json", "json")) || [];
   const rel = betaFeed.find((r) => r.tag_name === tag);
-  if (!rel) return json({ error: "not_found" }, 404);
+  if (!rel) {
+    // 22.12: a creator's build goes to the testers' beta first (admin/to-beta)
+    const mine = (await env.RELEASES.get(CREATOR_FEED, "json")) || [];
+    return json({ error: mine.some((r) => r.tag_name === tag) ? "in_creator_beta" : "not_found" }, mine.some((r) => r.tag_name === tag) ? 409 : 404);
+  }
   const pub = (await env.RELEASES.get("releases.json", "json")) || [];
   const builtAs = String(rel.mod_version || tag.replace(/^v/, "").split("-")[0]);
   let version = edit.version === undefined || edit.version === null ? "" : String(edit.version).trim();

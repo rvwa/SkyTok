@@ -141,10 +141,21 @@ static double CLDFractionOf(UISlider *s) {
 // fill is not always inside a «VisualElement» view any more, and it showed through (in the accent's blue). Everything the
 // slider has besides the wave is hidden, and its track colours are clear.
 static const void *kSeekWaveKey2 = &kSeekWaveKey2;
+// 18.12 (owner, Saved 328263: «тут нету текста от TikTok типа „потяните вниз для x2“»): every view of the bar but the wave
+// was hidden, TikTok's hints and labels on it too. A view that holds words (a label, a tip, a bubble) is left as it is.
+static BOOL CLDHoldsWords(UIView *v, int depth) {
+    if ([v isKindOfClass:UILabel.class]) return YES;
+    NSString *cn = NSStringFromClass(v.class);
+    if ([cn containsString:@"Label"] || [cn containsString:@"Tip"] || [cn containsString:@"Hint"] || [cn containsString:@"Guide"] || [cn containsString:@"Bubble"]) return YES;
+    if (depth <= 0) return NO;
+    for (UIView *s in v.subviews) if (CLDHoldsWords(s, depth - 1)) return YES;
+    return NO;
+}
 static void CLDHideTracks(UIView *bar, BOOL hide) {
     __unsafe_unretained UIView *wave = objc_getAssociatedObject(bar, kSeekWaveKey2);   // compared, never messaged
     for (UIView *v in bar.subviews) {
         if (v == wave) continue;
+        if (CLDHoldsWords(v, 3)) continue;   // TikTok shows and hides them itself
         if ([NSStringFromClass(v.class) containsString:@"VisualElement"]) for (UIView *t in v.subviews) t.alpha = hide ? 0 : 1;
         else v.alpha = hide ? 0 : 1;
     }
@@ -202,7 +213,20 @@ static void CLDSeekWaveUpdate(UISlider *bar) {
     // Taller than the 2 pt bar so the wave has room; centred on it.
     CGRect b = bar.bounds;
     CGFloat h = MAX(13, b.size.height + 9);
-    w.frame = CGRectMake(0, (b.size.height - h) / 2.0, b.size.width, h);
+    CGFloat x0 = 0, wide = b.size.width;
+    // 15.12 (owner, Saved 324991: «сделать шоб эта фигня с края экрана была? а то смотрится говняно»): TikTok's bar stops a
+    // little short of the screen's sides; the wave runs edge to edge instead, when the bar nearly spans the screen anyway
+    // (the feed), and the progress is measured across the whole width.
+    UIWindow *win = bar.window;
+    if (win && CGAffineTransformIsIdentity(bar.transform)) {
+        CGRect inWin = [bar convertRect:b toView:nil];
+        CGFloat W = win.bounds.size.width;
+        if (inWin.origin.x >= 0 && inWin.origin.x < 40 && CGRectGetMaxX(inWin) > W - 40 && inWin.size.width > W * 0.75) {
+            x0 = -inWin.origin.x;
+            wide = W;
+        }
+    }
+    w.frame = CGRectMake(x0, (b.size.height - h) / 2.0, wide, h);
     w.fraction = CLDFractionOf(bar);
     CLDHideTracks(bar, YES);
     if ([bar thumbImageForState:UIControlStateNormal] != CLDClearThumb()) {
@@ -218,6 +242,14 @@ static void CLDSeekWaveUpdate(UISlider *bar) {
 // one keeps OUR wave (TikTok only hides its own drawing), frozen. A wave whose slider has had no value for 1.5 s
 // while another bar over the same spot is being fed by the player is such a leftover: it fades out (and comes
 // back on its own if the player ever feeds its slider again).
+// 18.12 (owner, Saved 329860: «иногда пропадает полоска перемотки»): any fed bar over the same spot faded the other — the
+// feed's bar under an opened video, a paused cell's bar during a scroll. TikTok's leftover lies in the same cell as the new
+// bar, so only a bar of the same cell (or the same holder) is faded now.
+static UIView *CLDCellOf(UIView *v) {
+    for (int n = 0; v && n < 24; n++, v = v.superview)
+        if ([v isKindOfClass:UICollectionViewCell.class] || [v isKindOfClass:UITableViewCell.class]) return v;
+    return nil;
+}
 static void CLDGhostStale(UISlider *live, CLDSeekWaveView *lw) {
     static CFTimeInterval lastScan;
     CFTimeInterval now = CACurrentMediaTime();
@@ -230,6 +262,8 @@ static void CLDGhostStale(UISlider *live, CLDSeekWaveView *lw) {
         if (!w || w.ghosted || now - w.valueAt < 1.5) continue;
         CGRect f = [b convertRect:b.bounds toView:nil];
         if (!CGRectIntersectsRect(CGRectInset(f, 0, -12), lf)) continue;
+        UIView *cb = CLDCellOf(b);
+        if (b.superview != live.superview && (!cb || cb != CLDCellOf(live))) continue;
         w.ghosted = YES;
         [UIView animateWithDuration:0.2 animations:^{ w.alpha = 0; }];
     }

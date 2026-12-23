@@ -62,6 +62,36 @@ struct BadgeChip: View {
     var body: some View {
         let a = Color(hexString: badge.c.first ?? "") ?? Palette.sky
         let b = Color(hexString: badge.c.last ?? "") ?? Palette.accent
+        if let art = Self.art(for: badge) {
+            // 1.4.20 (owner 16.12: «в скайсторе отображаются старые виды бейджей»): the mod draws each built-in badge as the
+            // owner's picture since 2.1.97 (CLDBadgeView CLDBadgeArt) — no shape, gradient or tint; inset 6 of 96 as there.
+            Image(uiImage: art).resizable().interpolation(.high).scaledToFit()
+                .padding(size * 6 / 96)
+                .frame(width: size, height: size)
+                .accessibilityLabel(BadgeNames.title(badge.title))
+        } else if badge.id == "beta" {
+            DeveloperGlyph(colors: [a, b])
+                .frame(width: size, height: size)
+                .accessibilityLabel(BadgeNames.title(badge.title))
+        } else {
+            chip(a, b)
+        }
+    }
+
+    /// The mod's picture of a built-in badge (Resources/badge-<id>.png): by id, «cld:net2» is Bug Hunter II. A badge with its
+    /// own picture from the server (custom ones, another mod's) keeps the chip.
+    private static var artCache: [String: UIImage] = [:]
+    static func art(for badge: BadgeInfo) -> UIImage? {
+        guard badge.img == nil else { return nil }
+        let key = badge.symbol == "cld:net2" ? "bughunter2" : badge.id
+        guard key.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else { return nil }
+        if let hit = artCache[key] { return hit }
+        guard let img = UIImage(named: "badge-\(key)") else { return nil }
+        artCache[key] = img
+        return img
+    }
+
+    private func chip(_ a: Color, _ b: Color) -> some View {
         ZStack {
             Spark().fill(LinearGradient(colors: [a, b], startPoint: .topLeading, endPoint: .bottomTrailing))
             if let url = AccountAPI.absolute(badge.img) {
@@ -76,9 +106,35 @@ struct BadgeChip: View {
         .accessibilityLabel(BadgeNames.title(badge.title))
     }
 
-    private var symbol: some View {
-        Image(systemName: UIImage(systemName: badge.symbol) != nil ? badge.symbol : "seal.fill")
-            .font(.system(size: size * 0.46, weight: .bold)).foregroundColor(Color(hex: 0x0F1622).opacity(0.85))
+    @ViewBuilder private var symbol: some View {
+        if let drawn = BadgeGlyphs.image(badge.symbol, side: size * 0.6) {
+            Image(uiImage: drawn).renderingMode(.template).resizable().scaledToFit()
+                .frame(width: size * 0.6, height: size * 0.6).foregroundColor(Color(hex: 0x0F1622).opacity(0.85))
+        } else {
+            Image(systemName: UIImage(systemName: badge.symbol) != nil ? badge.symbol : "seal.fill")
+                .font(.system(size: size * 0.46, weight: .bold)).foregroundColor(Color(hex: 0x0F1622).opacity(0.85))
+        }
+    }
+}
+
+/// 1.4.15 (owner 09.12: «бейдж разраба сделай более красивым, минималистичным»; mod 2.1.106): only «</>», no backing —
+/// round-capped strokes with a diagonal gradient, the mod's geometry on a 288 × 288 canvas with a 30-pt stroke.
+struct DeveloperGlyph: View {
+    let colors: [Color]
+
+    var body: some View {
+        GeometryReader { geo in
+            let k = min(geo.size.width, geo.size.height) / 288
+            let p = { (x: CGFloat, y: CGFloat) in CGPoint(x: x * k, y: y * k) }
+            Path { path in
+                path.move(to: p(96, 82)); path.addLine(to: p(38, 144)); path.addLine(to: p(96, 206))
+                path.move(to: p(192, 82)); path.addLine(to: p(250, 144)); path.addLine(to: p(192, 206))
+                path.move(to: p(166, 62)); path.addLine(to: p(122, 226))
+            }
+            .stroke(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing),
+                    style: StrokeStyle(lineWidth: 30 * k, lineCap: .round, lineJoin: .round))
+        }
+        .aspectRatio(1, contentMode: .fit)
     }
 }
 
@@ -121,6 +177,7 @@ struct ProfileSheet: View {
     /// 1.4.2: the full profile (description, reviews) is read when the sheet opens.
     @State private var full: PublicUser?
     private var shown: PublicUser { full ?? user }
+    @StateObject private var extras = ProfileExtras()   // 1.4.6: music and stickers
 
     var body: some View {
         ZStack {
@@ -135,9 +192,14 @@ struct ProfileSheet: View {
                     }
                     .accessibilityLabel(T("Закрыть"))
                 }
-                AvatarView(path: user.avatar, size: 96, fallback: user.handle)
-                NickText(text: user.nick, style: user.style, size: 24)
-                Text("@\(user.handle)").font(Font2.rounded(15)).foregroundColor(Palette.muted)
+                VStack(spacing: 8) {
+                    AvatarView(path: user.avatar, size: 96, fallback: user.handle)
+                    NickText(text: user.nick, style: user.style, size: 24)
+                    Text("@\(user.handle)").font(Font2.rounded(15)).foregroundColor(Palette.muted)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .overlay(StickerLayer(stickers: extras.stickers))
                 if let b = user.style?.badges, !b.isEmpty {
                     VStack(spacing: 8) {
                         ForEach(b) { badge in
@@ -163,6 +225,7 @@ struct ProfileSheet: View {
                         Link(destination: url) { Label("Telegram", systemImage: "paperplane.fill") }.buttonStyle(SecondaryButtonStyle())
                     }
                 }
+                MusicCard(tracks: extras.tracks)
                 if let rs = full?.reviews, !rs.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(T("Отзывы")).font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
@@ -189,7 +252,11 @@ struct ProfileSheet: View {
             }
         }
         .preferredColorScheme(.dark)
-        .task { if let p = try? await AccountAPI.user(user.uid) { full = p } }
+        .task {
+            async let x: Void = extras.load(user.uid)
+            if let p = try? await AccountAPI.user(user.uid) { full = p }
+            await x
+        }
     }
 }
 
@@ -205,6 +272,10 @@ enum BadgeNames {
         case "Друг": return T("Друг")
         case "Сладость": return T("Сладость")
         case "Жырный СкайТокер": return T("Жырный СкайТокер")
+        case "Промокодер": return T("Промокодер")
+        case "Секретный промокодер": return T("Секретный промокодер")
+        case "Рисовальщик": return T("Рисовальщик")
+        case "Бургер Кинг": return T("Бургер Кинг")
         default: return t
         }
     }

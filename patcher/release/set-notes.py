@@ -13,19 +13,26 @@ import os
 feed_path = os.environ.get('SKYTOK_FEED', 'patcher/release/out/beta.json')
 tag, notes_file = sys.argv[1], sys.argv[2]
 # Owner 2026-11-22: «в чендж логах убери вообще о фиксах багов … сделай чендж логи чистыми и красивыми».
-# Bug-fix lines are dropped (and listed), every line gets a capital letter and a final full stop.
+# Bug-fix lines are dropped (and listed), every line gets a capital letter. 2026-12-08 (owner: «чендж логи должны как то
+# там выглядеть: • Вкладка «Музыка»: … кратким и понятным, такие всегда пиши»): lines are «• Текст», no full stop; a notes
+# file may still write «- » (read the same).
 BUGFIX = re.compile(r'(исправлен|исправлено|починен|мелкие правки|стабильност|баг|больше не |теперь правда|пришли|пришлите|лог[иа]? )', re.I)
 
 def fmt(line):
     t = line[2:].strip()
     t = t[0].upper() + t[1:]
-    return '- ' + t + ('' if re.search(r'[.!?…]$', t) else '.')
+    if t.endswith('.') and not t.endswith('..'):
+        t = t[:-1]
+    return '• ' + t
+
+def item(l):
+    return l.startswith('- ') or l.startswith('• ')
 
 def tidy(lines, name):
     out, dropped = [], []
     for l in lines:
-        if not l.startswith('- '):
-            sys.exit('%s: every line must start with "- "' % name)
+        if not item(l):
+            sys.exit('%s: every line must start with "• " or "- "' % name)
         t = l[2:].strip()
         if BUGFIX.search(t):
             dropped.append(l)
@@ -69,8 +76,8 @@ for lang in LANGS:
     if not os.path.exists(f):
         continue
     lines = [l.rstrip() for l in io.open(f, encoding='utf-8') if l.strip()]
-    if len(lines) != len(raw) or not all(x.startswith('- ') for x in lines):
-        sys.exit('%s: must have the same %d «- …» lines as %s' % (f, len(raw), notes_file))
+    if len(lines) != len(raw) or not all(item(x) for x in lines):
+        sys.exit('%s: must have the same %d «• …» lines as %s' % (f, len(raw), notes_file))
     for r, t in zip(raw, lines):
         if r in dropped:
             continue

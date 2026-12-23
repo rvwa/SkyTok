@@ -4,6 +4,7 @@
 // The profile header measures itself through -[TTKProfileHeaderView viewHeight]; the plate's
 // height is added there, so TikTok makes the room itself (header, tabs, the grid below all
 // move), and the header's blocks after the counters are shifted down by the same amount.
+#import "CLDM3Table.h"
 #import "CLDFront.h"
 #import "CLDInfoCard.h"
 #import <UIKit/UIKit.h>
@@ -16,6 +17,11 @@
 #import "CLDTheme.h"
 #import "CLDLoc.h"
 #import "CLDSheet.h"
+#import "CLDPlayMorph.h"
+#import "CLDGlyph.h"
+#import "CLDHomeParts.h"
+#import "CLDGlassPlate.h"
+#import "CLDHostTheme.h"
 // 2.1.21: the account's Telegram (Features/Links/CLDPatcherAccount.m)
 NSString *CLDTelegramFor(NSString *uid);
 void CLDTelegramOpen(NSString *username);
@@ -49,6 +55,8 @@ static NSString *CLDHeaderUID(UIView *header) {
     id uid = CLDRegistry.shared.lastViewed[@"uid"];
     return [uid isKindOfClass:NSString.class] ? uid : nil;
 }
+
+NSString *CLDProfileUIDFor(UIView *v) { return CLDHeaderUID(v); }   // whose profile a view of it shows
 
 // The nickname of the user this header shows (TikTok's user model on the header or its controllers).
 static NSString *CLDHeaderNick(UIView *header) {
@@ -139,6 +147,7 @@ static NSString *CLDRecReason(NSDictionary *rec) {
     NSMutableString *t = [NSMutableString stringWithString:CLDL(@"Администрация SkyTok отметила этот аккаунт как хороший.")];
     NSString *reason = CLDRecReason(self.rec);
     if (reason.length) [t appendFormat:CLDL(@" Причина: «%@»."), reason];
+    if (CLDM3Say(CLDL(@"Рекомендуемый"), t, CLDL(@"Понятно"))) return;
     UIAlertController *a = [UIAlertController alertControllerWithTitle:CLDL(@"Рекомендуемый") message:t preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
     UIViewController *top = self.window.rootViewController;
@@ -252,9 +261,123 @@ __unused static void CLDPlaceChip(UIView *header, NSDictionary *rec) {
 @property (nonatomic, strong) UIImageView *icon;   // 2.1.13: the frame's own picture (owner: «не смайликом, а её картинкой»)
 @property (nonatomic, copy) NSString *kind;   // "rec" / "frame"
 @property (nonatomic, copy) NSString *uid;
+@property (nonatomic) BOOL heldFired;
+@property (nonatomic) BOOL m3Chip;   // 19.12: the new profile's chip, as on the reference №01 (see CLDChipLook)
+- (void)trackNamed:(NSString *)name cover:(UIImage *)cover own:(BOOL)own;   // 23.12: «music» — cover, sign, name, gear
 @end
+void CLDMusicBeat(UIView *cover, NSString *uid);   // CLDProfileMusic.m (23.12): the cover beats while the account's track plays
+BOOL CLDMusicLoadingFor(NSString *uid);
+NSArray<NSDictionary *> *CLDMusicFor(NSString *uid, UIView *header);              // CLDProfileMusic.m (2.1.74)
+void CLDMusicOpen(NSString *uid, NSString *nick, NSUInteger index, UIView *header);
+void CLDMusicProfileTrackSheet(UIViewController *host, NSDictionary *track);   // CLDProfileMusic.m (2.1.87)
+void CLDMusicHubOpen(UIViewController *host);   // CLDMusicHub.m
+void CLDMusicCoverFor(NSDictionary *track, void (^done)(UIImage *img));
+BOOL CLDMusicPlayingFor(NSString *uid);
+void CLDLayoutProfileStickers(UIView *header, NSString *uid);   // CLDProfileStickers.m (2.1.74)
+NSDictionary *CLDSocialMe(NSString *uid);
+void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *msg));
+static void CLDCapsReorder(UIViewController *host);
+static NSArray<NSString *> *gCLDOwnKinds;   // the capsules on your own profile, in the order shown
+static __weak UIView *gCLDOwnHeader;
+// a capsule's name in the published order: one name for both looks of a capsule
+static NSString *CLDCapKey(NSString *k) {
+    if ([k isEqualToString:@"bad"]) return @"rec";
+    if ([k isEqualToString:@"musicAdd"]) return @"music";
+    return k;
+}
+static NSArray<NSString *> *CLDCapsOrderFor(NSString *uid) {
+    id caps = CLDSocialMe(uid)[@"caps"];
+    return [caps isKindOfClass:NSArray.class] ? caps : nil;
+}
+void CLDEditProfileStickers(UIView *header);
+NSDictionary *CLDCosmeticsFor(NSString *uid, UIView *header);
 static NSString *CLDFrameName(NSString *fid);
-@implementation CLDProfileCapsule
+static NSDate *CLDJoinedDate(NSString *uid);
+static NSDictionary *CLDPLikeFor(NSString *uid, UIView *header);
+static void CLDPLikeVote(NSString *uid, id vote, UIViewController *from);
+// 23.12: the track's capsule by the reference's ProfileTrack.pill — 44 high, 6 to the cover of 32, 10, the sign 20, 6, the
+// name (14, at most 190), then on your own profile 6 and the gear's box of 34 with 6 to the edge (14 to the edge on others').
+// Low capsules (the row of chips) have the same parts, smaller.
+typedef struct { CGFloat pad, cover, toSign, sign, toWords, words, gear, end; } CLDTrackRow;
+static CLDTrackRow CLDTrackRowFor(CGFloat h, BOOL own) {
+    if (h >= 40) return (CLDTrackRow){ 6, 32, 10, 20, 6, 190, own ? 34 : 0, own ? 6 : 14 };
+    return (CLDTrackRow){ 6, h - 10, 6, 14, 4, 150, own ? 26 : 0, own ? 4 : 12 };
+}
+@implementation CLDProfileCapsule {
+    CLDPlayMorph *_sign;
+    CLDShapeSpinner *_wait;
+    UIImageView *_gear;
+    BOOL _track, _own;
+}
+- (void)trackNamed:(NSString *)name cover:(UIImage *)cover own:(BOOL)own {
+    if (!_sign) {
+        _sign = [CLDPlayMorph new];
+        _wait = [CLDShapeSpinner new];
+        _wait.hidden = YES;
+        _gear = [UIImageView new];
+        _gear.contentMode = UIViewContentModeCenter;
+        for (UIView *v in @[_sign, _wait, _gear]) { v.userInteractionEnabled = NO; [self addSubview:v]; }
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(trackChanged) name:@"CLDMusicChanged" object:nil];
+    }
+    BOOL first = !_track;
+    _track = YES;
+    _own = own;
+    _icon.hidden = NO;
+    _icon.image = cover ?: [UIImage systemImageNamed:@"music.note"];
+    if (![_label.text isEqualToString:name] || _label.attributedText.length != name.length) _label.text = name;
+    _label.textColor = UIColor.labelColor;
+    _sign.color = _wait.color = UIColor.labelColor;
+    _gear.hidden = !own;
+    _gear.image = own ? [UIImage cld_glyph:@"gearshape" box:self.bounds.size.height < 40 && self.bounds.size.height > 0 ? 16 : 20] : nil;
+    _gear.tintColor = UIColor.secondaryLabelColor;
+    CLDMusicBeat(_icon, self.uid);
+    if (first) [_sign setPlaying:CLDMusicPlayingFor(self.uid) animated:NO];
+    [self trackChanged];
+    [self setNeedsLayout];
+}
+- (void)trackChanged {
+    if (!_track) return;
+    BOOL playing = CLDMusicPlayingFor(self.uid), waits = CLDMusicLoadingFor(self.uid);
+    [_sign setPlaying:playing animated:YES];
+    if (_wait.hidden == waits) _wait.hidden = !waits;
+    _sign.alpha = waits ? 0 : 1;
+    self.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", _label.text ?: @"", playing ? CLDL(@"Пауза") : CLDL(@"Играть")];
+}
+// the capsule turned into another kind: the track's parts go
+- (void)setKind:(NSString *)kind {
+    _kind = [kind copy];
+    if ([kind isEqualToString:@"music"] || !_track) return;
+    _track = NO;
+    _sign.alpha = 0;
+    _wait.hidden = _gear.hidden = YES;
+    self.accessibilityLabel = nil;
+    CLDMusicBeat(_icon, nil);
+}
+- (void)layoutTrack {
+    CGFloat h = self.bounds.size.height, W = self.bounds.size.width;
+    CLDTrackRow t = CLDTrackRowFor(h, _own);
+    BOOL m3 = CLDTheme.shared.design == CLDDesignMaterial;
+    self.layer.cornerRadius = h / 2;
+    self.clipsToBounds = YES;
+    self.layer.borderWidth = m3 || h < 40 ? 0 : 1;   // the reference: the outline belongs to its glass look only
+    self.layer.borderColor = [[UIColor.labelColor colorWithAlphaComponent:0.15] resolvedColorWithTraitCollection:self.traitCollection].CGColor;
+    _icon.bounds = CGRectMake(0, 0, t.cover, t.cover);   // not the frame: the cover is scaled by the beat
+    _icon.center = CGPointMake(t.pad + t.cover / 2, h / 2);
+    CGFloat x = t.pad + t.cover + t.toSign;
+    _sign.frame = _wait.frame = CGRectMake(x, (h - t.sign) / 2, t.sign, t.sign);
+    x += t.sign + t.toWords;
+    CGFloat right = W - t.end - (_own ? t.gear + 6 : 0);
+    _label.hidden = NO;
+    _label.textAlignment = NSTextAlignmentNatural;
+    _label.frame = CGRectMake(x, 0, MAX(0, right - x), h);
+    _gear.frame = CGRectMake(W - t.end - t.gear, (h - t.gear) / 2, t.gear, t.gear);
+}
+- (CGFloat)trackWidth {
+    CLDTrackRow t = CLDTrackRowFor(self.bounds.size.height > 0 ? self.bounds.size.height : 28, _own);
+    CGFloat words = MIN(t.words, ceil([_label sizeThatFits:CGSizeMake(1000, 40)].width));
+    return t.pad + t.cover + t.toSign + t.sign + t.toWords + words + (_own ? 6 + t.gear : 0) + t.end;
+}
+- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
 - (instancetype)init {
     if ((self = [super initWithFrame:CGRectZero])) {
         _label = [UILabel new];
@@ -279,14 +402,31 @@ static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat h = self.bounds.size.height;
+    if (_track) { [self layoutTrack]; return; }
+    if (self.m3Chip) {   // 19.12: a rounded rectangle (8), the picture 18 at 8 from the edge, 8 to the words, 16 after them
+        self.layer.cornerRadius = 8;
+        self.layer.borderWidth = 0;
+        self.clipsToBounds = YES;
+        BOOL pic = _icon.image && !_icon.hidden;
+        _icon.frame = CGRectMake(8, (h - 18) / 2, 18, 18);
+        _label.hidden = !_label.text.length;
+        _label.textAlignment = pic ? NSTextAlignmentNatural : NSTextAlignmentCenter;
+        _label.frame = pic ? CGRectMake(34, 0, MAX(0, self.bounds.size.width - 34 - 16), h) : CGRectInset(self.bounds, 16, 0);
+        return;
+    }
+    _label.textAlignment = NSTextAlignmentCenter;
     // 2.1.54 (owner: «вкладки рекомендовано и т. д. как раньше, просто более формы пилюли, и чтобы не выходили за капсулу»;
     // photo 2): a full pill, the picture inside it (the frame's a little bigger than an icon, never past the edge)
     self.layer.cornerRadius = h / 2;
     BOOL pic = _icon.image && !_icon.hidden;
     CGFloat s = CLDChipIcon(h);
     if ([self.kind isEqualToString:@"frame"]) s = MAX(s, h - 4);
+    BOOL bigMusic = h >= 40 && ([self.kind isEqualToString:@"music"] || [self.kind isEqualToString:@"musicAdd"]);
+    if (bigMusic && [self.kind isEqualToString:@"music"]) s = h - 12;   // 2.1.121: the cover, not an icon (18.12: 32 in 44)
+    self.layer.borderWidth = bigMusic ? 1 : 0;
+    if (bigMusic) self.layer.borderColor = [[UIColor.labelColor colorWithAlphaComponent:0.16] resolvedColorWithTraitCollection:self.traitCollection].CGColor;
     self.clipsToBounds = YES;
-    _icon.frame = CGRectMake(8, (h - s) / 2, s, s);
+    _icon.frame = CGRectMake(bigMusic ? 7 : 8, (h - s) / 2, s, s);
     _label.hidden = !_label.text.length;
     _label.frame = pic ? CGRectMake(8 + s + 6, 0, MAX(0, self.bounds.size.width - (8 + s + 6) - 14), h) : CGRectInset(self.bounds, 14, 0);
 }
@@ -294,17 +434,123 @@ static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
     [super setHighlighted:h];
     [UIView animateWithDuration:0.15 animations:^{ self.transform = h ? CGAffineTransformMakeScale(0.95, 0.95) : CGAffineTransformIdentity; }];
 }
+// 2.1.75 (owner: «сделай возможность менять местами капсулы долгим нажатием, чтобы у всех так было»): a hold on your own
+// profile's capsule opens their order. Timed from the touch itself: the tap gesture (CLDTapFirst) makes gestures wait.
+- (BOOL)beginTrackingWithTouch:(UITouch *)t withEvent:(UIEvent *)e {
+    objc_setAssociatedObject(self, @selector(beginTrackingWithTouch:withEvent:), @([t locationInView:self].x), OBJC_ASSOCIATION_RETAIN_NONATOMIC);   // 2.1.87: the gear
+    self.heldFired = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(heldFire) object:nil];
+    // 2.1.127 (supporters' chat: «почему, когда пытаюсь на музыку нажать, настройки открываются»): on the music capsule
+    // the hold is longer, so a slow tap plays instead of opening the order; a finger that moves cancels it
+    objc_setAssociatedObject(self, @selector(continueTrackingWithTouch:withEvent:), [NSValue valueWithCGPoint:[t locationInView:self]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (self.uid.length && [self.uid isEqualToString:[CLDRegistry.shared currentUID] ?: @""])
+        [self performSelector:@selector(heldFire) withObject:nil afterDelay:[self.kind isEqualToString:@"music"] ? 0.9 : 0.55];
+    return [super beginTrackingWithTouch:t withEvent:e];
+}
+- (BOOL)continueTrackingWithTouch:(UITouch *)t withEvent:(UIEvent *)e {
+    CGPoint a = [objc_getAssociatedObject(self, _cmd) CGPointValue], b = [t locationInView:self];
+    if (hypot(b.x - a.x, b.y - a.y) > 10) [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(heldFire) object:nil];
+    return [super continueTrackingWithTouch:t withEvent:e];
+}
+- (void)endTrackingWithTouch:(UITouch *)t withEvent:(UIEvent *)e {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(heldFire) object:nil];
+    [super endTrackingWithTouch:t withEvent:e];
+}
+- (void)cancelTrackingWithEvent:(UIEvent *)e {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(heldFire) object:nil];
+    [super cancelTrackingWithEvent:e];
+}
+- (void)heldFire {
+    if (!self.window || !self.isTracking) return;
+    self.heldFired = YES;
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+    UIViewController *top = self.window.rootViewController;
+    while (top.presentedViewController) top = top.presentedViewController;
+    if (top) CLDCapsReorder(top);
+}
 - (CGFloat)fitWidth {
+    if (_track) return [self trackWidth];
     BOOL pic = _icon.image && !_icon.hidden;
+    if (self.m3Chip) {
+        CGFloat tw = _label.text.length ? ceil([_label sizeThatFits:CGSizeMake(400, 40)].width) : 0;
+        return pic ? 34 + tw + 16 : 16 + tw + 16;
+    }
     CGFloat h = self.bounds.size.height > 0 ? self.bounds.size.height : 28, s = CLDChipIcon(h);
     if ([self.kind isEqualToString:@"frame"]) s = MAX(s, h - 4);
+    if (h >= 40 && [self.kind isEqualToString:@"music"]) s = h - 14;
     CGFloat tw = _label.text.length ? ceil([_label sizeThatFits:CGSizeMake(400, 40)].width) : 0;
     if (!tw) return pic ? 8 + s + 8 : 24;
     return (pic ? 8 + s + 6 : 14) + tw + 14;
 }
 - (void)tapped {
+    if (self.heldFired) { self.heldFired = NO; return; }   // 2.1.75: the hold opened the order already
     // 2.1.21 (owner 24.11: «кнопка Telegram в TikTok-профиле»): the account's Telegram, linked through @SkyTok_Robot
     if ([self.kind isEqualToString:@"tg"]) { [[UISelectionFeedbackGenerator new] selectionChanged]; CLDTelegramOpen(CLDTelegramFor(self.uid)); return; }
+    if ([self.kind isEqualToString:@"plike"]) {
+        UIViewController *top = self.window.rootViewController;
+        while (top.presentedViewController) top = top.presentedViewController;
+        NSDictionary *pl = CLDPLikeFor(self.uid, nil);
+        NSString *mine = [pl[@"mine"] isKindOfClass:NSString.class] ? pl[@"mine"] : @"";
+        if ([self.uid isEqualToString:CLDRegistry.shared.currentUID ?: @""]) {
+            [CLDInfoCard showWithIcon:[UIImage systemImageNamed:@"hand.thumbsup"] tint:CLDTheme.shared.accentBright title:CLDL(@"Оценки профиля")
+                                 body:[NSString stringWithFormat:CLDL(@"Нравится: %@, не нравится: %@."), pl[@"likes"] ?: @0, pl[@"dislikes"] ?: @0]
+                              details:@[CLDL(@"Оценки ставят пользователи SkyTok, видят все с модом. Себе поставить нельзя.")]];
+            return;
+        }
+        NSString *uid = self.uid;
+        NSMutableArray *acts = [NSMutableArray arrayWithObjects:[NSString stringWithFormat:CLDL(@"Нравится · %@"), pl[@"likes"] ?: @0],
+                                [NSString stringWithFormat:CLDL(@"Не нравится · %@"), pl[@"dislikes"] ?: @0], nil];
+        NSMutableArray *syms = [NSMutableArray arrayWithObjects:@"hand.thumbsup", @"hand.thumbsdown", nil];
+        if (mine.length) { [acts addObject:CLDL(@"Убрать оценку")]; [syms addObject:@"arrow.uturn.backward"]; }
+        UIViewController *from = top;
+        [CLDSheet showActionsFrom:top title:CLDL(@"Оценка профиля") subtitle:CLDL(@"Видят все пользователи SkyTok. Один голос с подтверждённого аккаунта.")
+                          actions:acts symbols:syms destructive:-1 onPick:^(NSInteger k) {
+            if (k == 0) CLDPLikeVote(uid, [mine isEqualToString:@"like"] ? nil : @"like", from);
+            else if (k == 1) CLDPLikeVote(uid, [mine isEqualToString:@"dislike"] ? nil : @"dislike", from);
+            else if (k == 2) CLDPLikeVote(uid, nil, from);
+        }];
+        return;
+    }
+    if ([self.kind isEqualToString:@"stickers"]) {
+        [[UISelectionFeedbackGenerator new] selectionChanged];
+        UIView *header = objc_getAssociatedObject(self, @selector(layoutSubviews));
+        if (header) CLDEditProfileStickers(header);
+        return;
+    }
+    if ([self.kind isEqualToString:@"musicAdd"]) {
+        UIViewController *top = self.window.rootViewController;
+        while (top.presentedViewController) top = top.presentedViewController;
+        [[UISelectionFeedbackGenerator new] selectionChanged];
+        CLDMusicHubOpen(top);   // 2.1.87: a track is put on the profile from the music tab (player → profile button)
+        return;
+    }
+    if ([self.kind isEqualToString:@"music"]) {
+        [[UISelectionFeedbackGenerator new] selectionChanged];
+        // 2.1.87 (owner's photo 5, the reference): on your own profile the gear at the end opens «Трек в профиле»
+        // 2.1.127: only a touch on the gear itself; 23.12: its own box, as in the reference
+        if (_track && _own && [objc_getAssociatedObject(self, @selector(beginTrackingWithTouch:withEvent:)) doubleValue] >= _gear.frame.origin.x) {
+            UIViewController *top = self.window.rootViewController;
+            while (top.presentedViewController) top = top.presentedViewController;
+            CLDMusicProfileTrackSheet(top, nil);
+            return;
+        }
+        UIView *header = objc_getAssociatedObject(self, @selector(layoutSubviews)) ?: self.superview;
+        NSString *nick = [CLDRegistry.shared nameForUID:self.uid] ?: @"";
+        CLDMusicOpen(self.uid, nick, 0, header);
+        return;
+    }
+    if ([self.kind isEqualToString:@"since"]) {
+        NSDate *d = CLDJoinedDate(self.uid);
+        if (!d) return;
+        NSDateFormatter *df = [NSDateFormatter new];
+        df.dateStyle = NSDateFormatterLongStyle;
+        df.timeStyle = NSDateFormatterShortStyle;
+        [[UISelectionFeedbackGenerator new] selectionChanged];
+        [CLDInfoCard showWithIcon:[UIImage systemImageNamed:@"calendar"] tint:CLDTheme.shared.accentBright title:CLDL(@"Аккаунт в TikTok")
+                             body:[NSString stringWithFormat:CLDL(@"Создан %@."), [df stringFromDate:d]]
+                          details:@[CLDL(@"Время зашито в номер аккаунта TikTok, его не поменять.")]];
+        return;
+    }
     UIViewController *top = self.window.rootViewController;
     while (top.presentedViewController) top = top.presentedViewController;
     if (!top) return;
@@ -338,6 +584,9 @@ static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
             [lines addObject:CLDL(@"Выдаёт владелец SkyTok.")];
         } else if ([fid isEqualToString:@"lace"]) {
             [lines addObject:CLDL(@"Кружево из-под трусов небесного.")];
+            [lines addObject:CLDL(@"Выдаёт владелец SkyTok.")];
+        } else if ([fid isEqualToString:@"patpat"]) {
+            [lines addObject:CLDL(@"Рука гладит аватарку по макушке.")];
             [lines addObject:CLDL(@"Выдаёт владелец SkyTok.")];
         } else {
             [lines addObject:CLDL(@"Тёплое сияние и золотые лучи вокруг аватарки. Повторяют её форму и вращаются вместе с ней.")];
@@ -398,6 +647,63 @@ static const CGFloat kCapRowH = 40, kBtnRowH = 56;
 // 2.1.19 (owner: «таббар вкладок в профиле съехал, слишком близко к описанию»): room under the bio card, above the tabs.
 static const CGFloat kBioGapH = 12;
 static const void *kBioGapKey = &kBioGapKey;
+// 2.1.99 (owner: «В TikTok с … как у эталона: отдельной строкой, там же и такого же размера»): the reference's own line, last
+// in the profile's block — 13 pt, the text's ink at 60 %, 16 pt in from the sides, 6 above and 4 below
+static const CGFloat kJoinedH = 40;   // 2.1.107: the line under the card (14 pt of its padding + 6 pt gap)
+static const void *kBioJoinedKey = &kBioJoinedKey;   // on the bio view: the room the line has at its foot
+// 2.1.110 (owner: «надпись музыка слишком высоко, должна быть ниже… отображаться точно так же, как у эталона», photo 317848):
+// with the new look the account's music is its own capsule in the middle, under the line «В TikTok с …»
+static const void *kBioMusicKey = &kBioMusicKey;     // on the bio view: the music row's room (below the date line)
+// 2.1.121 (owner 10.12, screenshot: «как должна отображаться музыка в профиле»): a 52 pt pill — the cover a 38 pt circle,
+// a quiet outline, the play sign and the name
+static const CGFloat kMusicCapH = 44, kMusicOver = 10;   // the reference ProfileTrack.show: 10 over the pill, 6 under it
+static CGFloat CLDMusicRoom(CGFloat joined) { return (joined > 0 ? 0 : 14) + kMusicOver + kMusicCapH + 6; }   // no date line: the card's own 14 first
+// 19.12: the new profile's chips (frame, «Рекомендовано», Telegram, stickers) as the reference's ProfileMd3.chip — the
+// tonal accent container and its «on» colour for the words, Label Large (14, medium). Light and dark: one family.
+static UIColor *CLDChipTone(BOOL ink) {
+    UIColor *a = CLDTheme.shared.accentBright;
+    BOOL glass = CLDTheme.shared.design == CLDDesignGlass;
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        CGFloat r = 0, g = 0, b = 0, al = 1;
+        [a getRed:&r green:&g blue:&b alpha:&al];
+        BOOL dark = tc.userInterfaceStyle == UIUserInterfaceStyleDark;
+        if (glass) {   // 23.12: the tone of the menu's coloured glass
+            UIColor *fill = [CLDTheme glassPaint:CLDPaintOn light:!dark];
+            return ink ? [CLDTheme.shared inkOn:fill] : fill;
+        }
+        CGFloat base = ink ? (dark ? 0.92 : 0.10) : (dark ? 0.16 : 0.97), k = ink ? (dark ? 0.22 : 0.45) : (dark ? 0.42 : 0.20);
+        return [UIColor colorWithRed:base + (r - base) * k green:base + (g - base) * k blue:base + (b - base) * k alpha:1];
+    }];
+}
+static void CLDChipLook(CLDProfileCapsule *c) {
+    BOOL chip = ![c.kind isEqualToString:@"music"] && ![c.kind isEqualToString:@"musicAdd"] && ![c.kind isEqualToString:@"since"] &&
+                ![c.kind isEqualToString:@"plike"];
+    c.m3Chip = chip;
+    c.label.font = [CLDTheme.shared bodyFontOfSize:chip ? 14 : 13 weight:chip ? UIFontWeightMedium : UIFontWeightSemibold];
+    if (!chip) return;
+    c.backgroundColor = CLDChipTone(NO);
+    if (!c.label.attributedText.length || c.label.text.length) c.label.textColor = CLDChipTone(YES);
+}
+
+@interface CLDJoinedLine : UILabel
+@property (nonatomic, copy) NSString *uid;
+@end
+// 23.12: the mod's own row of chips at the foot of the bio card, for a profile where TikTok has no row of its own (the
+// reference makes such a row too). It scrolls sideways: chips that do not fit are neither cut short nor dropped.
+@interface CLDChipStrip : UIScrollView
+@end
+@implementation CLDChipStrip
+- (instancetype)initWithFrame:(CGRect)f {
+    if ((self = [super initWithFrame:f])) {
+        self.showsHorizontalScrollIndicator = NO;
+        self.showsVerticalScrollIndicator = NO;
+        self.scrollsToTop = NO;
+        self.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    }
+    return self;
+}
+- (BOOL)touchesShouldCancelInContentView:(UIView *)v { return YES; }   // a swipe that starts on a chip scrolls the row
+@end
 // 2.1.15: a header can hold a bio block TikTok has put aside (an old one, a hidden copy): the one on screen with the
 // mod's rows wins, not merely the first one found.
 static UIView *CLDFindBioRow(UIView *header) {
@@ -423,6 +729,7 @@ static UIView *CLDFindBioRow(UIView *header) {
 // edit control (the pencil of the left-aligned header); «Поделиться» taps TikTok's own share-profile control, or, when
 // this header has none, opens the share sheet with the profile's address.
 @interface CLDOwnButton : UIControl
+@property (nonatomic, copy) NSString *look;   // the design and the colours it wears
 @property (nonatomic, strong) UILabel *label;
 @property (nonatomic, strong) UIImageView *icon;
 @property (nonatomic) BOOL primary;
@@ -565,11 +872,19 @@ static CGRect CLDPartBase(UIView *v) {
     if (saved.count == 2 && CGRectEqualToRect(cur, saved[1].CGRectValue)) return saved[0].CGRectValue;
     return cur;
 }
+// 23.12: only the words of a written bio. With no bio TikTok shows its own «Добавить описание» button there, and the title
+// of that button was taken for a bio that needs more lines: the block grew by room nothing was in.
 static UILabel *CLDBioText(UIView *root) {
+    Class words = NSClassFromString(@"TTKBioSignatureContainerView");
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:root.subviews];
     for (int n = 0; q.count && n < 200; n++) {
         UIView *v = q.firstObject; [q removeObjectAtIndex:0];
-        if (v.hidden || v.alpha < 0.05 || [v isKindOfClass:CLDOwnButton.class] || [v isKindOfClass:CLDProfileCapsule.class]) continue;
+        if (v.hidden || v.alpha < 0.05 || [v isKindOfClass:UIControl.class]) continue;
+        if (words && [v isKindOfClass:UILabel.class]) {
+            UIView *u = v.superview;
+            while (u && u != root && ![u isKindOfClass:words]) u = u.superview;
+            if (!u || u == root) continue;
+        }
         if ([v isKindOfClass:UILabel.class]) {
             UILabel *l = (UILabel *)v;
             if (l.numberOfLines != 1 && (l.attributedText.length || l.text.length) && l.bounds.size.width > 40) return l;
@@ -586,8 +901,22 @@ static void CLDAskRemeasure(UIView *bio) {
     id comp = CLDProfileHeaderComponent(header);
     if (!comp) return;
     CFTimeInterval now = CACurrentMediaTime(), last = [objc_getAssociatedObject(bio, kBioAskKey) doubleValue];
-    if (now - last < 1.0) return;
-    NSInteger asks = [objc_getAssociatedObject(bio, kBioAsksKey) integerValue];
+    if (now - last < 1.0) {   // 23.12: too soon after the last one: looked at again in a second, not forgotten
+        static const void *kLaterKey = &kLaterKey;
+        if (objc_getAssociatedObject(bio, kLaterKey)) return;
+        objc_setAssociatedObject(bio, kLaterKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak UIView *lb = bio, *lh = header;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((1.05 - (now - last)) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIView *b = lb;
+            if (b) objc_setAssociatedObject(b, kLaterKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [lh setNeedsLayout];
+        });
+        return;
+    }
+    // 23.12 (Saved 336988: no chips on your own profile, others see them): six asks were the limit for the block's whole life.
+    // Another account's page is made anew each time, your own tab lives as long as the app: once the six were spent on the
+    // music, the date and the font, the chips' row was never given its room. Six in a row, then a rest of half a minute.
+    NSInteger asks = now - last > 30 ? 0 : [objc_getAssociatedObject(bio, kBioAsksKey) integerValue];
     if (asks >= 6) return;   // TikTok does not take it: no endless asking
     objc_setAssociatedObject(bio, kBioAsksKey, @(asks + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(bio, kBioAskKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -663,7 +992,8 @@ static void CLDFitBio(UIView *bio) {
     }];
     CGFloat prevMax = -1;
     for (UIView *v in parts) {
-        if ([v isKindOfClass:CLDOwnButton.class] || [v isKindOfClass:CLDProfileCapsule.class] || [v isKindOfClass:NSClassFromString(@"CLDProfilePlate")]) continue;
+        if ([v isKindOfClass:CLDOwnButton.class] || [v isKindOfClass:CLDProfileCapsule.class] || [v isKindOfClass:NSClassFromString(@"CLDProfilePlate")]
+            || [v isKindOfClass:CLDJoinedLine.class] || [v isKindOfClass:CLDChipStrip.class]) continue;
         if (CLDShiftByConstraint(bio, v, on ? top : 0, on ? foot : 0)) {   // TikTok's constraints carry it
             CLDFitPart(v, 0, 0, 0);   // a frame moved by 2.1.14–2.1.15 goes back
             if (!v.hidden) prevMax = MAX(prevMax, CGRectGetMaxY(v.frame));
@@ -745,8 +1075,22 @@ static void CLDLayoutOwnButtons(UIView *header, UIView *bio) {
         if (b.superview != host) [host addSubview:b];
         b.hidden = bio.hidden || bio.alpha < 0.01;
         b.frame = CGRectMake(CGRectGetMinX(bf) + x0 + i * (w + gap), y, w, h);
-        b.backgroundColor = b.primary ? acc : [acc colorWithAlphaComponent:0.22];
-        UIColor *ink = b.primary ? (ab > 0.7 ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.whiteColor) : UIColor.labelColor;
+        // 23.12 (Saved 336996: the mod's buttons in TikTok are the menu's matte coloured glass in Liquid Glass; with a black
+        // accent these two were black on TikTok's black page)
+        BOOL glass = CLDTheme.shared.design == CLDDesignGlass, light = CLDHostThemeLight();
+        UIColor *paint = glass ? [CLDTheme glassPaint:b.primary ? CLDPaintFloat : CLDPaintCard light:light] : nil;
+        NSString *look = [NSString stringWithFormat:@"%d %d %.0f %@", glass, light, h, paint ?: acc];
+        if ([b.look isEqualToString:look]) continue;
+        b.look = look;
+        UIColor *ink;
+        if (glass) {
+            CLDGlassCoatOf(b, h / 2, paint, 0.80);
+            ink = [CLDTheme.shared inkOn:paint];
+        } else {
+            for (UIView *v in b.subviews.copy) if ([v isKindOfClass:CLDGlassPlate.class]) { [v removeFromSuperview]; b.layer.shadowOpacity = 0; }
+            b.backgroundColor = b.primary ? acc : [acc colorWithAlphaComponent:0.22];
+            ink = b.primary ? (ab > 0.7 ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.whiteColor) : UIColor.labelColor;
+        }
         b.label.textColor = ink;
         b.icon.tintColor = ink;
     }
@@ -769,6 +1113,54 @@ static NSUInteger CLDCapsuleCount(NSString *uid) {
     if (!uid) return 0;
     return (CLDSocialRec(uid) ? 1 : 0) + ([CLDRegistry.shared frameIDForUID:uid].length ? 1 : 0) + (CLDTelegramFor(uid) ? 1 : 0);
 }
+
+// The mod's chips under a bio: the ones above and, on your own profile, your stickers.
+static NSUInteger CLDFootChips(NSString *uid) {
+    NSUInteger n = CLDCapsuleCount(uid);
+    if (uid.length && [uid isEqualToString:[CLDRegistry.shared currentUID] ?: @""]) {
+        NSArray *items = CLDCosmeticsFor(uid, nil)[@"items"];
+        if ([items isKindOfClass:NSArray.class] && items.count) n++;
+    }
+    return n;
+}
+// 23.12 (support chat: «не рекомендовано» and the frame do not show on your own profile, others see them): the chips went
+// into TikTok's row («TikTok Studio» …) on your own profile, and no room was made for them anywhere else. An account TikTok
+// gives no such chips has no row (its height is 0 then), and on the @handle line they do not fit. Now it is known whether
+// there is a row: by the number of TikTok's chips, which is what TikTok gives the row its height by. -1: not known.
+static NSInteger CLDRowItems(id headerComp) {
+    id adv = CLDKV(headerComp, @"advancedComponent");
+    NSArray *kids = adv ? CLDKV(adv, @"childComponents") : nil;
+    return [kids isKindOfClass:NSArray.class] ? (NSInteger)kids.count : -1;
+}
+// TikTok's row is on the screen and wide enough (centred, it is only as wide as TikTok's own chips, and cuts ours).
+static BOOL CLDRowShows(UIScrollView *row, UIView *header) {
+    if (![row isKindOfClass:UIScrollView.class] || row.bounds.size.height < 24 || row.bounds.size.width < header.bounds.size.width * 0.6) return NO;
+    for (UIView *u = row; u && u != header; u = u.superview) if (u.hidden || u.alpha < 0.05) return NO;
+    return [row isDescendantOfView:header];
+}
+// The room at the start of TikTok's row for the mod's chips: a left inset of the list. TikTok may set the list up again, so
+// what the list really has is looked at, not only what was given.
+static const void *kRowRoomKey = &kRowRoomKey, *kRowLeftKey = &kRowLeftKey;
+static void CLDRowRoom(UIScrollView *row, CGFloat room) {
+    if (![row isKindOfClass:UIScrollView.class]) return;
+    UIEdgeInsets in = row.contentInset;
+    CGFloat had = [objc_getAssociatedObject(row, kRowRoomKey) doubleValue];
+    if (had > 0 && fabs(in.left - [objc_getAssociatedObject(row, kRowLeftKey) doubleValue]) > 0.5) had = 0;
+    BOOL idle = !row.isTracking && !row.isDragging && !row.isDecelerating;
+    if (fabs(room - had) <= 0.5) {   // 23.12: TikTok put the list back to its 0, where the mod's chips are out of sight
+        if (room > 0 && idle && row.contentOffset.x == 0) row.contentOffset = CGPointMake(-in.left, row.contentOffset.y);
+        return;
+    }
+    BOOL start = row.contentOffset.x <= 0;
+    in.left += room - had;
+    row.contentInset = in;
+    if (start) row.contentOffset = CGPointMake(-in.left, row.contentOffset.y);
+    objc_setAssociatedObject(row, kRowRoomKey, room > 0 ? @(room) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(row, kRowLeftKey, room > 0 ? @(in.left) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static const void *kBioDeadKey = &kBioDeadKey;     // 23.12: TikTok's row was tried, the chips are not seen in it (its number of chips then)
+static const void *kBioCapsKey = &kBioCapsKey;     // the last -viewHeight gave the chips a row at the bio's foot
+static const void *kBioNoRowKey = &kBioNoRowKey;   // what the screen showed: no row of TikTok's to put them in
 
 // 2.1.15: whose profile a view is on, from the screen it lies in — the Profile tab is TTKProfileHomeViewController.
 // Only a «yes»: your own profile opened from elsewhere may be shown by the other screen.
@@ -805,6 +1197,7 @@ static NSString *CLDFrameName(NSString *fid) {
     if ([fid isEqualToString:@"catears2"]) return CLDL(@"Кошачьи ушки · тёмные");
     if ([fid isEqualToString:@"tilkayo"]) return CLDL(@"Тилькайо-коната");
     if ([fid isEqualToString:@"lace"]) return CLDL(@"Кружево");
+    if ([fid isEqualToString:@"patpat"]) return @"Pat-Pat";
     return [fid isEqualToString:@"rays"] || !fid.length ? CLDL(@"Ангельское свечение") : fid;
 }
 UIImage *CLDFramePictureFor(NSString *fid);   // CLDAvatarHook.x (2.1.48)
@@ -814,7 +1207,9 @@ static NSString *CLDPlateTitle(NSString *kind, NSString *uid) {
     return [kind isEqualToString:@"bad"] ? CLDL(@"Не рекомендуемый") : CLDL(@"Рекомендуемый");
 }
 static NSString *CLDPlateBody(NSString *kind, NSString *uid) {
-    if ([kind isEqualToString:@"frame"]) return CLDL(@"Рамка аватара SkyTok. Её видят все, у кого стоит мод.");
+    if ([kind isEqualToString:@"frame"])   // 2.1.125: what the frame is for
+        return [[CLDRegistry.shared frameIDForUID:uid] isEqualToString:@"rays"] ? CLDL(@"Идёт вместе с бейджем Саппортера. Её видят все, у кого стоит мод.")
+                                                                                : CLDL(@"Выдаёт владелец SkyTok. Её видят все, у кого стоит мод.");
     NSString *reason = CLDRecReason(CLDSocialRec(uid));
     BOOL bad = [kind isEqualToString:@"bad"];
     if (reason.length)
@@ -824,7 +1219,7 @@ static NSString *CLDPlateBody(NSString *kind, NSString *uid) {
 }
 static uint32_t CLDPlateTone(NSString *kind) {
     if ([kind isEqualToString:@"bad"]) return 0xE5484D;
-    if ([kind isEqualToString:@"frame"]) return 0xD9A441;
+    if ([kind isEqualToString:@"frame"]) return 0xC99A2E;
     return 0x2EAD5B;
 }
 static CGFloat CLDPlateTextX(NSString *kind) { return [kind isEqualToString:@"frame"] ? kPlatePadX + kPlatePic + 12 : kPlatePadX; }
@@ -877,9 +1272,10 @@ static UIColor *CLDHexColor(uint32_t c, CGFloat a) {
 - (void)fillKind:(NSString *)kind uid:(NSString *)uid {
     self.kind = kind; self.uid = uid;
     uint32_t tone = CLDPlateTone(kind);
-    self.backgroundColor = CLDHexColor(tone, 0.16);
-    self.layer.borderColor = CLDHexColor(tone, 0.38).CGColor;
     BOOL frame = [kind isEqualToString:@"frame"];
+    self.backgroundColor = CLDHexColor(tone, frame ? 0x1F / 255.0 : 0.16);
+    self.layer.borderColor = CLDHexColor(tone, frame ? 0x55 / 255.0 : 0.38).CGColor;
+    self.layer.cornerRadius = frame ? 14 : 16;
     _pic.image = frame ? CLDFramePic([CLDRegistry.shared frameIDForUID:uid]) : nil;
     _pic.hidden = !frame || !_pic.image;
     NSString *t = CLDPlateTitle(kind, uid);
@@ -922,9 +1318,349 @@ static BOOL CLDLayoutPlates(UIView *bioRow, NSString *uid) {
     return YES;
 }
 
+// 2.1.69 (owner: «ты почему-то не добавил дату захода в TikTok первого в профиль»): TikTok's account numbers start with the
+// second the account was made (the top 32 bits are Unix time), so every profile shows since when it is on TikTok.
+static NSDate *CLDJoinedDate(NSString *uid) {
+    if (uid.length < 12) return nil;
+    unsigned long long n = strtoull(uid.UTF8String, NULL, 10);
+    double secs = (double)(n >> 32);
+    if (secs < 1388534400 || secs > NSDate.date.timeIntervalSince1970 + 86400) return nil;   // 2014 … now
+    return [NSDate dateWithTimeIntervalSince1970:secs];
+}
+
+static UIImage *CLDEmojiPic(NSString *emoji) {
+    static NSCache<NSString *, UIImage *> *cache;
+    if (!cache) cache = [NSCache new];
+    UIImage *hit = [cache objectForKey:emoji];
+    if (hit) return hit;
+    NSAttributedString *t = [[NSAttributedString alloc] initWithString:emoji attributes:@{ NSFontAttributeName: [UIFont systemFontOfSize:40] }];
+    CGSize sz = [t size];
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:sz] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) { [t drawAtPoint:CGPointZero]; }];
+    img = [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    [cache setObject:img forKey:emoji];
+    return img;
+}
+
+// 2.1.80 (owner: «надпись, когда человек зашёл в TikTok, должна подстраиваться под язык TikTok»): the words and the date in
+// the language TikTok itself is in (its own setting, which iOS keeps as the app's first language)
+static NSString *CLDJoinedText(NSDate *d) {
+    if (!d) return @"";
+    NSString *lang = [NSBundle.mainBundle preferredLocalizations].firstObject ?: @"en";
+    id al = [NSUserDefaults.standardUserDefaults objectForKey:@"AppleLanguages"];
+    if ([al isKindOfClass:NSArray.class] && [[al firstObject] isKindOfClass:NSString.class]) lang = [al firstObject];
+    // 2.1.103 (owner's list 07.12: «язык надписи — язык TikTok»): the language chosen in TikTok's own settings comes first
+    @try {
+        Class c = NSClassFromString(@"AWELanguageManager");
+        SEL sh = NSSelectorFromString(@"sharedInstance"), cur = NSSelectorFromString(@"currentLanguage");
+        id m = NSThread.isMainThread && [c respondsToSelector:sh] ? ((id (*)(id, SEL))objc_msgSend)(c, sh) : nil;
+        id v = [m respondsToSelector:cur] ? ((id (*)(id, SEL))objc_msgSend)(m, cur) : nil;
+        if ([v isKindOfClass:NSString.class] && [(NSString *)v length]) lang = [(NSString *)v stringByReplacingOccurrencesOfString:@"_" withString:@"-"];
+    } @catch (__unused NSException *e) {}
+    NSString *code = [[lang componentsSeparatedByString:@"-"].firstObject lowercaseString] ?: @"en";
+    NSDictionary *words = @{ @"ru": @"В TikTok с %@", @"uk": @"У TikTok з %@", @"be": @"У TikTok з %@", @"kk": @"TikTok-та %@ бастап",
+                             @"en": @"On TikTok since %@", @"de": @"Seit %@ auf TikTok", @"es": @"En TikTok desde %@", @"pt": @"No TikTok desde %@",
+                             @"fr": @"Sur TikTok depuis le %@", @"it": @"Su TikTok dal %@", @"tr": @"%@ tarihinden beri TikTok'ta",
+                             @"pl": @"Na TikToku od %@", @"uz": @"TikTok'da %@ dan beri", @"ky": @"TikTok'то %@ бери", @"az": @"%@ tarixindən TikTok-da" };
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.locale = [NSLocale localeWithLocaleIdentifier:lang];
+    [f setLocalizedDateFormatFromTemplate:@"dMMMMyyyy"];
+    return [NSString stringWithFormat:words[code] ?: words[@"en"], [f stringFromDate:d]];
+}
+
+// 2.1.73 (owner: «сделай в профилях в TikTok лайки/дизлайки: все пользователи мода могут ставить их и смотреть количество»):
+// one capsule with both counts (GET /plike/<uid>.json); a tap gives the choice, a vote needs the account confirmed.
+NSString *CLDVerifyToken(NSString *uid);
+void CLDVerifyPresent(UIViewController *from, void (^done)(BOOL verified));
+static NSMutableDictionary<NSString *, NSDictionary *> *gPLike;
+static NSMutableDictionary<NSString *, NSNumber *> *gPLikeAt;
+static NSMapTable<NSString *, UIView *> *gPLikeHeaders;
+static NSString * const kPLikeBase = @"https://skytok.site";
+static void CLDPLikeTake(NSString *uid, NSDictionary *j) {
+    if (![j isKindOfClass:NSDictionary.class] || ![j[@"likes"] respondsToSelector:@selector(integerValue)]) return;
+    gPLike[uid] = j;
+    UIView *h = [gPLikeHeaders objectForKey:uid];
+    [h setNeedsLayout];
+}
+static NSDictionary *CLDPLikeFor(NSString *uid, UIView *header) {
+    if (!uid.length) return nil;
+    if (!gPLike) { gPLike = [NSMutableDictionary dictionary]; gPLikeAt = [NSMutableDictionary dictionary];
+                   gPLikeHeaders = [NSMapTable strongToWeakObjectsMapTable]; }
+    if (header) [gPLikeHeaders setObject:header forKey:uid];
+    double now = CFAbsoluteTimeGetCurrent();
+    if (now - gPLikeAt[uid].doubleValue > 60) {
+        gPLikeAt[uid] = @(now);
+        NSString *me = CLDRegistry.shared.currentUID, *proof = me.length ? CLDVerifyToken(me) : nil;
+        NSString *u = [NSString stringWithFormat:@"%@/plike/%@.json%@", kPLikeBase, uid, proof.length ? [@"?me=" stringByAppendingString:me] : @""];
+        NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:u] cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
+        if (proof.length) [r setValue:proof forHTTPHeaderField:@"x-skytok-verify"];
+        [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, __unused NSError *e) {
+            NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+            id j = d && code == 200 ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+            dispatch_async(dispatch_get_main_queue(), ^{ CLDPLikeTake(uid, j); });
+        }] resume];
+    }
+    return gPLike[uid];
+}
+static void CLDPLikeVote(NSString *uid, id vote, UIViewController *from) {
+    NSString *me = CLDRegistry.shared.currentUID, *proof = me.length ? CLDVerifyToken(me) : nil;
+    if (!proof.length) { CLDVerifyPresent(from, ^(BOOL ok) { if (ok) CLDPLikeVote(uid, vote, from); }); return; }
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@/plike/%@", kPLikeBase, uid]]];
+    r.HTTPMethod = @"POST";
+    r.timeoutInterval = 15;
+    [r setValue:@"application/json" forHTTPHeaderField:@"content-type"];
+    [r setValue:proof forHTTPHeaderField:@"x-skytok-verify"];
+    r.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{ @"uid": me, @"vote": vote ?: NSNull.null } options:0 error:nil];
+    [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, __unused NSError *e) {
+        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (code == 200) { [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess]; CLDPLikeTake(uid, j); return; }
+            [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
+            CLDLog(@"plike: vote %ld", (long)code);
+        });
+    }] resume];
+}
+static NSAttributedString *CLDPLikeText(NSDictionary *pl, UIFont *font, UIColor *ink) {
+    NSMutableAttributedString *t = [NSMutableAttributedString new];
+    NSString *mine = [pl[@"mine"] isKindOfClass:NSString.class] ? pl[@"mine"] : @"";
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:font.pointSize * 0.9 weight:UIImageSymbolWeightSemibold];
+    NSArray *parts = @[@[[mine isEqualToString:@"like"] ? @"hand.thumbsup.fill" : @"hand.thumbsup", pl[@"likes"] ?: @0],
+                       @[[mine isEqualToString:@"dislike"] ? @"hand.thumbsdown.fill" : @"hand.thumbsdown", pl[@"dislikes"] ?: @0]];
+    for (NSUInteger i = 0; i < parts.count; i++) {
+        NSTextAttachment *a = [NSTextAttachment new];
+        a.image = [[UIImage systemImageNamed:parts[i][0] withConfiguration:cfg] imageWithTintColor:ink renderingMode:UIImageRenderingModeAlwaysOriginal];
+        a.bounds = CGRectMake(0, -2, a.image.size.width, a.image.size.height);
+        if (i) [t appendAttributedString:[[NSAttributedString alloc] initWithString:@"   " attributes:@{NSFontAttributeName: font}]];
+        [t appendAttributedString:[NSAttributedString attributedStringWithAttachment:a]];
+        [t appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@" %@", parts[i][1]]
+                                                                  attributes:@{NSFontAttributeName: font, NSForegroundColorAttributeName: ink}]];
+    }
+    return t;
+}
+
+static BOOL CLDJoinedShown(NSString *uid) {
+    return uid.length && [CLDSettings.shared boolForKey:@"feature.m3Profile"] && CLDJoinedDate(uid) && ![CLDSettings.shared boolForKey:@"profile.noJoined"];
+}
+
+@implementation CLDJoinedLine
+- (instancetype)init {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        self.userInteractionEnabled = NO;   // 2.1.103 (owner's list 07.12: «не нажимается»)
+        self.numberOfLines = 1;
+        self.lineBreakMode = NSLineBreakByTruncatingTail;
+    }
+    return self;
+}
+@end
+
+// 2.1.121 (owner 10.12, photo: «хуйня с „когда в тик токе был“»; the screenshot: the chips in the card, then the date, then
+// the music): the room for the date line and the music is at the bio block's foot, but on your own profile TikTok's chip
+// row («TikTok Studio», the mod's chips) is a block of its own UNDER the bio block — so the date sat in the card above the
+// chips, with the music's empty room between them. That row is now raised by the room (CLDProfileLook.x moves it, told
+// through the key below), and the date line and the music pill go under it, on the header itself (so the pill takes taps).
+const void *CLDFootUpKey(void) { return sel_registerName("cld_footUp"); }
+CGFloat CLDProfileSideExtra(void);   // CLDProfileLook.x (22.12): how much further in the bio card keeps its text and chips
+static CGFloat CLDPlainY(UIView *v, UIView *root) {   // its place in `root` as the parents laid it out, transforms left out
+    CGFloat y = 0;
+    for (UIView *u = v; u && u != root; u = u.superview) {
+        y += u.center.y - u.bounds.size.height * u.layer.anchorPoint.y;
+        if (u.superview) y -= u.superview.bounds.origin.y;
+    }
+    return y;
+}
+// 22.12 (owner, Saved 335646, photo: the date line above the bio card and the music pill over its text — «плеер улетел»):
+// the date and the pill went at the bio block's foot less the room it was measured with; when TikTok lays the block out
+// without that room (it laid out an older measure — the account's music or date came after it), the foot less the room
+// lands inside the bio's text. The lowest thing the bio shows, in the header: the card ends 14 pt under it, the date line
+// 6 pt under the card, so the foot is never above it.
+static CGFloat CLDBioShownBottom(UIView *header, UIView *bioRow) {
+    CGFloat bottom = -1;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:bioRow.subviews];
+    for (int n = 0; q.count && n < 300; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if (v.hidden || v.alpha < 0.05 || [v isKindOfClass:CLDOwnButton.class] || [v isKindOfClass:CLDProfileCapsule.class]
+            || [v isKindOfClass:CLDJoinedLine.class] || [v.accessibilityIdentifier isEqualToString:@"cld.musicRow"]) continue;
+        BOOL leaf = [v isKindOfClass:UILabel.class] || [v isKindOfClass:UICollectionViewCell.class] || [v isKindOfClass:UIControl.class]
+                 || [NSStringFromClass(v.class) hasPrefix:@"TTT"];
+        if (!leaf) { [q addObjectsFromArray:v.subviews]; continue; }
+        if (v.bounds.size.width > 4 && v.bounds.size.height > 4) bottom = MAX(bottom, CGRectGetMaxY([v convertRect:v.bounds toView:header]));
+    }
+    return bottom;
+}
+// 23.12: a cell of TikTok's row with nothing in it (no words, no picture).
+BOOL CLDCellBlank(UIView *cell) {
+    if (![cell isKindOfClass:UICollectionViewCell.class]) return NO;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell];
+    for (int n = 0; q.count && n < 60; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if (v.hidden || v.alpha < 0.05) continue;
+        if (v.layer.contents) return NO;
+        if ([v isKindOfClass:UILabel.class] && (((UILabel *)v).text.length || ((UILabel *)v).attributedText.length)) return NO;
+        if ([v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image) return NO;
+        if (v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.02) return NO;
+        for (CALayer *l in v.layer.sublayers) if (![l.delegate isKindOfClass:UIView.class] && !l.hidden && l.opacity > 0.05) return NO;   // drawn by hand
+        [q addObjectsFromArray:v.subviews];
+    }
+    return YES;
+}
+// Anything to be seen in TikTok's row: a cell with something in it, or the mod's own chips.
+static BOOL CLDRowHasSight(UIView *sec) {
+    for (UIView *v in sec.subviews) {
+        if (v.hidden || v.alpha < 0.05 || v.bounds.size.width < 8 || v.bounds.size.height < 8) continue;
+        if ([v isKindOfClass:CLDProfileCapsule.class]) return YES;
+        if ([v isKindOfClass:UICollectionViewCell.class] && !CLDCellBlank(v)) return YES;
+    }
+    return NO;
+}
+static CGFloat CLDFootTop(UIView *header, UIView *bioRow) {
+    CGFloat F = [objc_getAssociatedObject(bioRow, kBioJoinedKey) doubleValue] + [objc_getAssociatedObject(bioRow, kBioMusicKey) doubleValue];
+    CGFloat gap = [objc_getAssociatedObject(bioRow, kBioGapKey) doubleValue];
+    UIView *sec = CLDFindClassIn(header, @"TTKProfileAdvancedSectionView", 8), *box = nil;
+    if (F > 0 && sec && !sec.hidden && sec.bounds.size.height >= 20 && ![sec isDescendantOfView:bioRow] && CLDRowHasSight(sec)) {
+        box = sec;
+        while (box.superview && box.superview != header && ![bioRow isDescendantOfView:box.superview]) box = box.superview;
+        if ([bioRow isDescendantOfView:box] || CLDPlainY(box, header) < CLDPlainY(bioRow, header) + bioRow.bounds.size.height - 2) box = nil;
+    }
+    for (UIView *u = sec; u && u != header && ![bioRow isDescendantOfView:u]; u = u.superview)
+        objc_setAssociatedObject(u, CLDFootUpKey(), box ? @(F) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!box) {
+        CGFloat y = [bioRow convertPoint:CGPointMake(0, bioRow.bounds.size.height - gap - F) toView:header].y;
+        CGFloat shown = F > 0 ? CLDBioShownBottom(header, bioRow) : -1;
+        if (shown > y + 2) {   // the block has no room for the rows yet: under the text, and TikTok measures again
+            static int told;
+            if (told++ < 4) CLDLog(@"profile rows: foot %.0f inside the bio (its text ends at %.0f) — under it, measuring again", y, shown);
+            CLDAskRemeasure(bioRow);
+            y = shown;
+        }
+        return y;
+    }
+    // the chips' foot as TikTok laid them out, then where they are shown: the card's lift (the bio block's) and the room
+    CGFloat bottom = 0;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:sec.subviews];
+    for (int n = 0; q.count && n < 200; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if (v.hidden || v.alpha < 0.05 || CLDCellBlank(v)) continue;
+        if ([v isKindOfClass:UICollectionViewCell.class] || [v isKindOfClass:UIControl.class] || [v isKindOfClass:UILabel.class]) {
+            if (v.bounds.size.height > 4) bottom = MAX(bottom, CLDPlainY(v, header) + v.bounds.size.height);
+            continue;
+        }
+        [q addObjectsFromArray:v.subviews];
+    }
+    if (bottom <= 0) bottom = CLDPlainY(sec, header) + sec.bounds.size.height - 4;
+    // 23.12: the chip row has a shift of its own (the bio card's gap between the text and the chips, CLDProfileLook.x)
+    CGFloat shift = [sec convertPoint:CGPointMake(0, sec.bounds.origin.y) toView:header].y - CLDPlainY(sec, header);
+    if (shift > -F + 30) shift = [bioRow convertPoint:CGPointZero toView:header].y - CLDPlainY(bioRow, header) - F;   // not raised yet
+    return bottom + shift;
+}
+
+// The line under the bio card (the room is given by the block's height hook)
+static void CLDPlaceJoined(UIView *header, UIView *bioRow, NSString *uid, CGFloat footTop) {
+    if (!bioRow || !header) return;
+    CLDJoinedLine *line = nil;
+    for (UIView *v in header.subviews) if ([v isKindOfClass:CLDJoinedLine.class]) { line = (CLDJoinedLine *)v; break; }
+    for (UIView *v in bioRow.subviews.copy) if ([v isKindOfClass:CLDJoinedLine.class]) [v removeFromSuperview];
+    CGFloat room = [objc_getAssociatedObject(bioRow, kBioJoinedKey) doubleValue];
+    if (room <= 0 || !CLDJoinedShown(uid)) { [line removeFromSuperview]; return; }
+    if (!line) { line = [CLDJoinedLine new]; [header addSubview:line]; }
+    line.uid = uid;
+    UIFont *font = [CLDTheme.shared bodyFontOfSize:13 weight:UIFontWeightRegular];
+    if (line.font != font) line.font = font;
+    line.textColor = [UIColor.labelColor colorWithAlphaComponent:0.6];
+    NSString *t = CLDJoinedText(CLDJoinedDate(uid));
+    if (![line.text isEqualToString:t]) line.text = t;
+    CGFloat W = header.bounds.size.width;
+    // 2.1.107 (owner: «должен быть снизу капсулы с описанием, как у эталона»): the card (CLDProfileLook.x) ends 14 pt under
+    // the last of the bio, the line 6 pt under the card
+    CGRect f = CGRectMake(16, footTop + 20, MAX(0, W - 32), room - 22);
+    if (!CGRectEqualToRect(line.frame, f)) line.frame = f;
+    CLDFrontAll(header, @[line]);
+}
+
+static const void *kStripKey = &kStripKey;
+// Where the mod's chips go: YES — into TikTok's row; NO — the row at the bio's foot (or, with no room there yet, the line of
+// the @handle). When the bio was measured for the other place, TikTok is asked to measure it again.
+static BOOL CLDChooseRow(UIView *header, UIView *bioRow, UIScrollView *row, NSString *uid) {
+    BOOL shows = CLDRowShows(row, header);
+    if (!bioRow || !bioRow.window || !objc_getAssociatedObject(bioRow, kBioMeasuredKey)) return shows;
+    NSInteger items = CLDRowItems(CLDProfileHeaderComponent(header));
+    NSNumber *dead = objc_getAssociatedObject(bioRow, kBioDeadKey);
+    if (dead && dead.integerValue != items) { objc_setAssociatedObject(bioRow, kBioDeadKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); dead = nil; }
+    if (dead) shows = NO;
+    BOOL foot = [objc_getAssociatedObject(bioRow, kBioCapsKey) boolValue], noRow = dead || items == 0 || (items < 0 && !shows);
+    if (items > 0 && !shows && !dead) {   // TikTok has chips and may still be laying its row out: a second for that
+        CFTimeInterval age = CACurrentMediaTime() - [objc_getAssociatedObject(bioRow, kBioMeasuredAtKey) doubleValue];
+        noRow = foot || age > 1;
+        static const void *kLookKey = &kLookKey;
+        if (!noRow && !objc_getAssociatedObject(bioRow, kLookKey)) {
+            objc_setAssociatedObject(bioRow, kLookKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            __weak UIView *wh = header, *wb = bioRow;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                UIView *b = wb;
+                if (b) objc_setAssociatedObject(b, kLookKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [wh setNeedsLayout];
+            });
+        }
+    }
+    objc_setAssociatedObject(bioRow, kBioNoRowKey, @(noRow), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSUInteger chips = CLDFootChips(uid);
+    BOOL want = noRow && chips > 0;
+    static NSString *said;
+    static int told;
+    NSString *now = [NSString stringWithFormat:@"%d %ld %d %d %lu", objc_getAssociatedObject(bioRow, kBioBtnKey) != nil, (long)items, shows, foot, (unsigned long)chips];
+    if (told < 12 && ![now isEqualToString:said]) {
+        told++; said = now;
+        CLDLog(@"profile chips: own %d, TikTok's %ld, its row %.0fx%.0f shows %d (inset %.0f, offset %.0f), at the bio's foot %d, ours %lu, extra %.0f",
+               objc_getAssociatedObject(bioRow, kBioBtnKey) != nil, (long)items, row.bounds.size.width, row.bounds.size.height, shows,
+               row.contentInset.left, row.contentOffset.x, foot, (unsigned long)chips, [objc_getAssociatedObject(bioRow, kBioExtraKey) doubleValue]);
+    }
+    if (want != foot) CLDAskRemeasure(bioRow);
+    return shows && !foot;
+}
+
+// 23.12: what of the chip can be seen: its box less all that cuts it (lists, clipped boxes, the card's mask on TikTok's row).
+static CGRect CLDSeenPart(UIView *v, UIView *header) {
+    CGRect r = [v convertRect:v.bounds toView:header];
+    for (UIView *u = v.superview; u; u = u.superview) {
+        if (u.hidden || u.alpha < 0.05) return CGRectZero;
+        if (u.clipsToBounds) r = CGRectIntersection(r, [u convertRect:u.bounds toView:header]);
+        if ([u.layer.mask.name isEqualToString:@"cld.chipsMask"]) r = CGRectIntersection(r, [u convertRect:u.layer.mask.frame toView:header]);
+        if (CGRectIsNull(r) || u == header) break;
+    }
+    return CGRectIsNull(r) ? CGRectZero : r;
+}
+// The chips are in TikTok's row: a moment later, when both have been laid out, the first one is looked for on the screen. If it
+// cannot be seen the row is given up and the chips get their own at the bio's foot.
+static void CLDCheckRowSoon(UIView *header, UIView *bioRow, UIScrollView *row, UIView *chip) {
+    static const void *kCheckKey = &kCheckKey;
+    if (!bioRow || !header.window || objc_getAssociatedObject(bioRow, kCheckKey)) return;
+    objc_setAssociatedObject(bioRow, kCheckKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *wh = header, *wb = bioRow, *wc = chip;
+    __weak UIScrollView *wr = row;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIView *h = wh, *b = wb, *c = wc;
+        UIScrollView *w = wr;
+        if (b) objc_setAssociatedObject(b, kCheckKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!h.window || !b || !w || !c || c.superview != w || w.isTracking || w.isDragging || w.isDecelerating) return;
+        if (!CLDRowShows(w, h)) { [h setNeedsLayout]; return; }   // hidden meanwhile: CLDChooseRow's to decide
+        if (w.contentOffset.x > -w.contentInset.left + 1 && w.contentOffset.x != 0) return;   // the finger moved it
+        CLDRowRoom(w, [objc_getAssociatedObject(w, kRowRoomKey) doubleValue]);
+        CGRect seen = CLDSeenPart(c, h);
+        if (seen.size.width >= MIN(40, c.bounds.size.width * 0.5) && seen.size.height >= c.bounds.size.height * 0.6) return;
+        NSInteger items = CLDRowItems(CLDProfileHeaderComponent(h));
+        CLDLog(@"profile chips: not seen in TikTok's row (%ld of its own, %.0fx%.0f, content %.0f, inset %.0f, offset %.0f, seen %.0fx%.0f): to the bio's foot",
+               (long)items, w.bounds.size.width, w.bounds.size.height, w.contentSize.width, w.contentInset.left, w.contentOffset.x, seen.size.width, seen.size.height);
+        objc_setAssociatedObject(b, kBioDeadKey, @(items), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [h setNeedsLayout];
+    });
+}
 static void CLDLayoutCapsules(UIView *header) {
     UIView *bioRow = CLDFindBioRow(header);
     NSString *uid = objc_getAssociatedObject(bioRow, kBioUIDKey) ?: CLDHeaderUID(header);
+    if (!uid.length && CLDOnOwnProfileScreen(header)) uid = [CLDRegistry.shared currentUID];   // 23.12: measured before TikTok knew whose it is
+    CGFloat footTop = 0;
+    @try { if (bioRow) footTop = CLDFootTop(header, bioRow); CLDPlaceJoined(header, bioRow, uid, footTop); } @catch (__unused NSException *e) {}
+    // 2.1.126 (owner 10.12: plates only with the new look off, capsules with it on): a plate left on the header goes
+    for (UIView *v in header.subviews.copy) if ([v.accessibilityIdentifier isEqualToString:@"cld.framePlate"]) [v removeFromSuperview];
     // TikTok measured the block before it knew it was your profile (no room for the buttons): now, on screen, it is known
     // — the block is marked and TikTok is asked to measure again.
     if (bioRow && bioRow.window && [CLDSettings.shared boolForKey:@"feature.m3Profile"] && !objc_getAssociatedObject(bioRow, kBioBtnKey)) {
@@ -932,6 +1668,19 @@ static void CLDLayoutCapsules(UIView *header) {
         if (CLDOnOwnProfileScreen(header) || (uid.length && me.length && [uid isEqualToString:me])) {
             if (!objc_getAssociatedObject(bioRow, kBioMineKey)) CLDLog(@"profile buttons: own profile known only on screen, asking TikTok to measure again");
             objc_setAssociatedObject(bioRow, kBioMineKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            CLDAskRemeasure(bioRow);
+        }
+    }
+    // 2.1.126 (owner 10.12: «вкладки в профиле наезжают иногда»): the date line and the music row came after TikTok had
+    // measured the block (the account's music and its date arrive later), and the tabs below kept the old place under them.
+    // What the foot needs now is compared with what was measured; a difference asks TikTok to measure again.
+    if (bioRow && bioRow.window && [CLDSettings.shared boolForKey:@"feature.m3Profile"] && uid.length && objc_getAssociatedObject(bioRow, kBioGapKey)) {
+        CGFloat wantJoined = CLDJoinedShown(uid) ? kJoinedH : 0;
+        CGFloat wantMusic = CLDMusicFor(uid, nil).count > 0 ? CLDMusicRoom(wantJoined) : 0;   // 2.1.131: no room for a «+ музыка» capsule
+        CGFloat hadJoined = [objc_getAssociatedObject(bioRow, kBioJoinedKey) doubleValue], hadMusic = [objc_getAssociatedObject(bioRow, kBioMusicKey) doubleValue];
+        if (fabs(wantJoined - hadJoined) > 0.5 || fabs(wantMusic - hadMusic) > 0.5) {
+            static int told;
+            if (told++ < 4) CLDLog(@"profile rows: date %.0f→%.0f, music %.0f→%.0f — asking TikTok to measure again", hadJoined, wantJoined, hadMusic, wantMusic);
             CLDAskRemeasure(bioRow);
         }
     }
@@ -943,22 +1692,124 @@ static void CLDLayoutCapsules(UIView *header) {
     BOOL plated = !newLook && bioRow && CLDLayoutPlates(bioRow, uid);
     if (uid && !plated && [CLDRegistry.shared frameIDForUID:uid].length) [kinds addObject:@"frame"];
     if (uid && CLDTelegramFor(uid)) [kinds addObject:@"tg"];
+    // 2.1.74 (owner: «добавь такое же добавление музыки в профиль»): the account's music first; on your own profile with none
+    // yet, a capsule to add it
+    NSArray *music = uid ? CLDMusicFor(uid, header) : nil;
+    BOOL mineHere = uid.length && [uid isEqualToString:[CLDRegistry.shared currentUID] ?: @""];
+    if (music.count) [kinds insertObject:@"music" atIndex:0];
+    // 2.1.75: the capsule to add music never showed (its branch could not be reached)
+    // 2.1.131 (owner 11.12: «капсула "+музыка" … должна не отображаться», when no track is added): no capsule to add one —
+    // a track is put on the profile from the player (music tab → profile button)
+    if (mineHere) {   // 2.1.74: your stickers, put on the header from here
+        NSArray *items = [CLDCosmeticsFor(uid, header)[@"items"] isKindOfClass:NSArray.class] ? CLDCosmeticsFor(uid, header)[@"items"] : nil;
+        if (items.count) [kinds addObject:@"stickers"];
+    }
+    // 2.1.79 (owner: «систему подарков, скайтокенов удали полностью»): the gift capsules are gone
+    // 2.1.78 (owner: «не отображается то, когда ты в TikTok впервые зашёл»): the date was the last words of a row that
+    // scrolls sideways, out of sight; it now comes right after the music (first when there is none)
+    // 2.1.99: with the new look it is the reference's own line under the block (CLDPlaceJoined), not a chip
+    if (!newLook && uid && CLDJoinedDate(uid) && ![CLDSettings.shared boolForKey:@"profile.noJoined"])
+        [kinds insertObject:@"since" atIndex:[kinds.firstObject isEqualToString:@"music"] ? 1 : 0];
+    // 2.1.74 (owner: «лайки/дизлайки, наверное, лучше удали»): the capsule is gone (the code stays for later)
+    // 2.1.75: in the order the account set (me.json "caps"); what it did not place keeps its place after them
+    NSArray *capsOrder = uid ? CLDCapsOrderFor(uid) : nil;
+    if (capsOrder.count && kinds.count > 1) {
+        NSArray *sorted = [kinds sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+            NSUInteger ia = [capsOrder indexOfObject:CLDCapKey(a)], ib = [capsOrder indexOfObject:CLDCapKey(b)];
+            return ia == ib ? NSOrderedSame : ia < ib ? NSOrderedAscending : NSOrderedDescending;
+        }];
+        [kinds setArray:sorted];
+    }
+    if (mineHere) { gCLDOwnKinds = [kinds copy]; gCLDOwnHeader = header; }
     NSMutableArray<CLDProfileCapsule *> *caps = objc_getAssociatedObject(header, kCapsulesKey);
     if (!caps) { caps = [NSMutableArray array]; objc_setAssociatedObject(header, kCapsulesKey, caps, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     while (caps.count > kinds.count) { [caps.lastObject removeFromSuperview]; [caps removeLastObject]; }
     // 2.1.14 (owner: «кнопки «Изменить» и «Поделиться» часто пропадают»): they were laid out only after the plates, so a
     // profile with no plate yet (the list of recommendations and frames not loaded) had none.
     @try { CLDLayoutOwnButtons(header, bioRow); } @catch (__unused NSException *e) {}
-    if (!kinds.count) return;
+    UIScrollView *row0 = newLook ? (UIScrollView *)CLDFindClassIn(header, @"TTKProfileAdvancedSectionView", 8) : nil;
+    BOOL inRow = newLook && CLDChooseRow(header, bioRow, row0, uid);
+    if (!inRow || !kinds.count) CLDRowRoom(row0, 0);
+    CLDChipStrip *strip = objc_getAssociatedObject(header, kStripKey);
+    if (!kinds.count) { [strip removeFromSuperview]; return; }
     while (caps.count < kinds.count) [caps addObject:[CLDProfileCapsule new]];
     UIColor *acc = CLDTheme.shared.accentBright;
     for (NSUInteger i = 0; i < kinds.count; i++) {
         CLDProfileCapsule *c = caps[i];
         c.kind = kinds[i]; c.uid = uid;
+        c.m3Chip = NO;   // a reused capsule: the new profile's chip rows set it again
+        c.label.font = [CLDTheme.shared bodyFontOfSize:14 weight:UIFontWeightSemibold];   // a reused capsule loses the quiet look
         NSString *fid = [CLDRegistry.shared frameIDForUID:uid];
         BOOL frame = [kinds[i] isEqualToString:@"frame"];
         // 2.1.13 (owner: «рамка должна показываться не смайликом, а её картинкой»): the frame's own picture, then its name.
         BOOL bad = [kinds[i] isEqualToString:@"bad"];
+        if ([kinds[i] isEqualToString:@"plike"]) {
+            c.icon.image = nil;
+            c.icon.hidden = YES;
+            c.label.attributedText = CLDPLikeText(CLDPLikeFor(uid, nil), c.label.font, UIColor.labelColor);
+            c.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:0.07];
+            continue;
+        }
+        if ([kinds[i] isEqualToString:@"stickers"]) {
+            c.icon.image = [UIImage systemImageNamed:@"face.smiling"];
+            c.icon.hidden = NO;
+            c.icon.tintColor = acc;
+            c.label.text = CLDL(@"Стикеры");
+            c.label.textColor = UIColor.labelColor;
+            c.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:0.07];
+            objc_setAssociatedObject(c, @selector(layoutSubviews), header, OBJC_ASSOCIATION_ASSIGN);
+            continue;
+        }
+        if ([kinds[i] isEqualToString:@"music"] || [kinds[i] isEqualToString:@"musicAdd"]) {
+            BOOL add = [kinds[i] isEqualToString:@"musicAdd"];
+            NSDictionary *first = add ? nil : music.firstObject;
+            c.icon.hidden = NO;
+            c.icon.tintColor = acc;
+            if (add) {
+                c.icon.image = [UIImage systemImageNamed:@"plus"];
+                c.label.text = CLDL(@"Музыка");
+            } else {
+                // 2.1.79 (owner's photo 2, the reference: «[обложка] ▶ Wild Side»): the track's cover in a circle, then the
+                // play / pause sign and the name
+                static NSCache<NSString *, UIImage *> *round;
+                if (!round) round = [NSCache new];
+                NSString *cv = [first[@"cover"] isKindOfClass:NSString.class] ? first[@"cover"] : nil;
+                UIImage *pic = cv ? [round objectForKey:cv] : nil;
+                if (!pic && cv) {
+                    __weak UIView *wh = header;
+                    CLDMusicCoverFor(first, ^(UIImage *img) {
+                        if (!img) return;
+                        CGFloat s2 = 44;
+                        UIImage *r = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(s2, s2)] imageWithActions:^(__unused UIGraphicsImageRendererContext *x) {
+                            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, s2, s2)] addClip];
+                            CGFloat k = MAX(s2 / img.size.width, s2 / img.size.height);
+                            CGSize d = CGSizeMake(img.size.width * k, img.size.height * k);
+                            [img drawInRect:CGRectMake((s2 - d.width) / 2, (s2 - d.height) / 2, d.width, d.height)];
+                        }];
+                        [round setObject:[r imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal] forKey:cv];
+                        [wh setNeedsLayout];
+                    });
+                }
+                [c trackNamed:[first[@"title"] isKindOfClass:NSString.class] && [first[@"title"] length] ? first[@"title"] : CLDL(@"Музыка") cover:pic
+                          own:[uid isEqualToString:CLDRegistry.shared.currentUID ?: @""]];
+            }
+            c.label.textColor = UIColor.labelColor;
+            // 2.1.121: the screenshot's pill — a breath of the text over the page and a quiet outline (CLDProfileCapsule)
+            c.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:0.06];
+            objc_setAssociatedObject(c, @selector(layoutSubviews), header, OBJC_ASSOCIATION_ASSIGN);
+            continue;
+        }
+        if ([kinds[i] isEqualToString:@"since"]) {
+            // 2.1.72 (owner's photo: «В TikTok с 19 сентября 2025»): the whole date; 2.1.74 (owner: «надпись должна быть просто
+            // текстом, как на фото»): no chip — quiet words, no picture, no plate
+            c.icon.image = nil;
+            c.icon.hidden = YES;
+            c.label.text = CLDJoinedText(CLDJoinedDate(uid));
+            c.label.textColor = UIColor.secondaryLabelColor;
+            c.label.font = [CLDTheme.shared bodyFontOfSize:13 weight:UIFontWeightRegular];
+            c.backgroundColor = UIColor.clearColor;
+            continue;
+        }
         if ([kinds[i] isEqualToString:@"tg"]) {
             UIColor *tgBlue = [UIColor colorWithRed:0x2A / 255.0 green:0xAB / 255.0 blue:0xEE / 255.0 alpha:1];
             c.icon.image = [UIImage systemImageNamed:@"paperplane.fill"];
@@ -969,30 +1820,56 @@ static void CLDLayoutCapsules(UIView *header) {
             c.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:0.07];
             continue;
         }
-        UIImage *pic = frame ? CLDFramePic(fid) : [UIImage systemImageNamed:bad ? @"minus.circle.fill" : @"checkmark.seal.fill"];
+        // 2.1.82 (owner, photo 1: «на «Рекомендовано» такой же смайлик из этого же шрифта, а на «не рекомендовано» — крестик»):
+        // the emoji ✅ / ❌ themselves (Apple's emoji font), drawn into the chip's picture
+        UIImage *pic = frame ? CLDFramePic(fid) : CLDEmojiPic(bad ? @"❌" : @"✅");
         c.icon.image = pic;
         c.icon.hidden = pic == nil;
         c.icon.tintColor = bad ? UIColor.systemRedColor : acc;
         NSString *frameName = CLDFrameName(fid);
         c.label.text = frame ? (pic ? frameName : [@"🖼 " stringByAppendingString:frameName])
-                     : bad ? CLDL(@"Не рекомендовано") : (pic ? CLDL(@"Рекомендовано") : CLDL(@"✅ Рекомендовано"));
+                     : bad ? CLDL(@"Не рекомендовано") : CLDL(@"Рекомендовано");
         c.label.textColor = UIColor.labelColor;
         // Material 3 tonal chips: one surface, a breath of the accent (red for «не рекомендовано»); the icon tells them apart
         // 2.1.52: TikTok's own chips — a neutral surface; only the icon carries the colour
         c.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:0.1];
     }
+    CGFloat musicRoom = newLook && bioRow ? [objc_getAssociatedObject(bioRow, kBioMusicKey) doubleValue] : 0;
+    for (CLDProfileCapsule *c in caps) if ([c.accessibilityIdentifier isEqualToString:@"cld.musicRow"]) c.accessibilityIdentifier = nil;
+    if (musicRoom > 0) {   // 2.1.110: the music pill on its own row, centred, under the date line (2.1.121: on every profile)
+        CLDProfileCapsule *mc = nil;
+        for (CLDProfileCapsule *c in caps) if ([c.kind isEqualToString:@"music"] || [c.kind isEqualToString:@"musicAdd"]) { mc = c; break; }
+        if (mc) {
+            CGFloat W = header.bounds.size.width, joinedH = [objc_getAssociatedObject(bioRow, kBioJoinedKey) doubleValue];
+            mc.label.font = [CLDTheme.shared bodyFontOfSize:14 weight:UIFontWeightMedium];   // 18.12: 14 (photo 01)
+            mc.bounds = CGRectMake(0, 0, 100, kMusicCapH);
+            CGFloat w = MIN([mc fitWidth], W - 32);   // 23.12: as wide as its words, 16 from the screen's edges at least
+            if (mc.superview != header) [header addSubview:mc];
+            mc.accessibilityIdentifier = @"cld.musicRow";   // the bio card leaves it out (CLDProfileLook.x)
+            mc.frame = CGRectMake(round((W - w) / 2.0), footTop + (joinedH > 0 ? joinedH : 14) + kMusicOver, w, kMusicCapH);
+            [mc setNeedsLayout];
+            CLDFrontAll(header, @[mc]);
+            NSMutableArray *rest = [caps mutableCopy];
+            [rest removeObject:mc];
+            caps = rest;
+        }
+    }
     // 2.1.13 (owner: «новый вид профиля как у эталон, прям такой же»): the mod's plates are chips at the START of TikTok's
     // own row of chips (TTKProfileAdvancedSectionView: «TikTok Studio» …), inside the bio card. TikTok's chips move right
     // by their room (the list's left inset), so nothing overlaps and no height is needed.
-    if ([CLDSettings.shared boolForKey:@"feature.m3Profile"]) {
-        UIScrollView *adv = (UIScrollView *)CLDFindClassIn(header, @"TTKProfileAdvancedSectionView", 8);
-        static const void *kAdvInsetKey = &kAdvInsetKey;
-        if ([adv isKindOfClass:UIScrollView.class] && !adv.hidden && adv.bounds.size.height >= 24) {
-            CGFloat h = MIN(28, adv.bounds.size.height - 4), y = (adv.bounds.size.height - h) / 2, x = 16, gap = 8;
+    if (inRow) {
+        UIScrollView *adv = row0;
+        [strip removeFromSuperview];
+        {
+            // 19.12 (owner, Saved 327343, 331603: «такие же отступы у капсулы «Ангельское свечение», все точно также»): the
+            // reference's chip — 32 high, 8 corners, 8 between chips, the tonal accent container (CLDChipLook)
+            // 22.12: the row starts as far in as the bio's text (CLDProfileSideExtra — TikTok's chips move by its section inset)
+            CGFloat base = 16 + CLDProfileSideExtra();
+            CGFloat h = MIN(32, adv.bounds.size.height - 2), y = (adv.bounds.size.height - h) / 2, x = base, gap = 8;
             adv.clipsToBounds = YES;   // 2.1.54: never past the capsule
             // 2.1.62 (owner's photo: the frame chip lay over «+ Добавить описание»): TikTok may put a chip of its own on the
             // same line OUTSIDE this list (an empty bio's «Добавить описание»). The mod's chips start after it.
-            CGFloat start = 16;
+            CGFloat start = base;
             {
                 CGRect band = [adv convertRect:CGRectMake(0, y, adv.bounds.size.width, h) toView:header];
                 NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:header.subviews];
@@ -1011,47 +1888,58 @@ static void CLDLayoutCapsules(UIView *header) {
             x = start;
             NSMutableArray<CLDProfileCapsule *> *placed = [NSMutableArray array];
             for (CLDProfileCapsule *c in caps) {
-                c.label.font = [CLDTheme.shared bodyFontOfSize:13 weight:UIFontWeightSemibold];
+                CLDChipLook(c);
                 c.bounds = CGRectMake(0, 0, 100, h);
-                CGFloat w = MIN(220, [c fitWidth]);
+                CGFloat w = MIN(240, [c fitWidth]);
                 if (c.superview != adv) [adv addSubview:c];
                 c.bounds = CGRectMake(0, 0, w, h);
                 [placed addObject:c];
                 x += w + gap;
             }
-            CGFloat room = placed.count ? x - 16 : 0;   // with the room before them (start > 16)
-            CGFloat had = [objc_getAssociatedObject(adv, kAdvInsetKey) doubleValue];
-            if (fabs(room - had) > 0.5) {
-                UIEdgeInsets in = adv.contentInset;
-                in.left += room - had;
-                adv.contentInset = in;
-                if (adv.contentOffset.x <= 0) adv.contentOffset = CGPointMake(-in.left, adv.contentOffset.y);
-                objc_setAssociatedObject(adv, kAdvInsetKey, @(room), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
+            CGFloat room = placed.count ? x - base : 0;   // with the room before them (start > base)
+            CLDRowRoom(adv, room);
             // in the list's content space: left of TikTok's first chip, which now starts after them
             CGFloat cx = start - room;
             for (CLDProfileCapsule *c in placed) { c.frame = CGRectMake(cx, y, c.bounds.size.width, h); cx += c.bounds.size.width + gap; }
             CLDFrontAll(adv, placed);
             CLDClipToCapsule(adv);
+            // TikTok lets its list scroll only when its own chips do not fit; with the mod's it may be longer than the row
+            if (room > 0 && !adv.scrollEnabled && adv.contentSize.width + adv.contentInset.left > adv.bounds.size.width + 1) adv.scrollEnabled = YES;
+            if (placed.count) CLDCheckRowSoon(header, bioRow, adv, placed.firstObject);
             return;
         }
     }
-    CGFloat bioGap = [objc_getAssociatedObject(bioRow, kBioGapKey) doubleValue];
-    if (newLook && bioRow && [objc_getAssociatedObject(bioRow, kBioRowKey) doubleValue] > bioGap + 1) {
-        CGFloat bh = MIN(28, kCapRowH - 4), bx = 16, by = bioRow.bounds.size.height - bioGap - kCapRowH + (kCapRowH - bh) / 2, bend = bioRow.bounds.size.width - 16;
+    CGFloat bioGap = [objc_getAssociatedObject(bioRow, kBioGapKey) doubleValue] + musicRoom;
+    CGFloat joinedH = [objc_getAssociatedObject(bioRow, kBioJoinedKey) doubleValue];   // 2.1.99: the date line's room is not the chips'
+    if (newLook && bioRow && [objc_getAssociatedObject(bioRow, kBioRowKey) doubleValue] - joinedH > bioGap + 1) {
+        // as wide as the card (12 from the header's sides), so a chip scrolled away is cut at the card's edge; the first one
+        // is in line with the bio's text (22.12)
+        CGFloat W = header.bounds.size.width, cardX = 12, pad = 16 + CLDProfileSideExtra() - cardX, bh = MIN(32, kCapRowH - 4), bx = pad;
+        CGFloat left = [header convertPoint:CGPointMake(cardX, 0) toView:bioRow].x;
+        if (!strip) {
+            strip = [CLDChipStrip new];
+            objc_setAssociatedObject(header, kStripKey, strip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (strip.superview != bioRow) [bioRow addSubview:strip];
+        CGRect sf = CGRectMake(left, bioRow.bounds.size.height - bioGap - joinedH - kCapRowH + (kCapRowH - bh) / 2, W - 2 * cardX, bh);
+        if (!CGRectEqualToRect(strip.frame, sf)) strip.frame = sf;
         for (CLDProfileCapsule *c in caps) {
-            c.label.font = [CLDTheme.shared bodyFontOfSize:13 weight:UIFontWeightSemibold];
+            CLDChipLook(c);
             c.bounds = CGRectMake(0, 0, 100, bh);
-            CGFloat w = MIN([c fitWidth], bend - bx);
-            if (w < 36) { [c removeFromSuperview]; continue; }
-            if (c.superview != bioRow) [bioRow addSubview:c];
-            c.frame = CGRectMake(bx, by, w, bh);
+            CGFloat w = MIN(240, [c fitWidth]);
+            if (c.superview != strip) [strip addSubview:c];
+            c.frame = CGRectMake(bx, 0, w, bh);
             bx += w + 8;
         }
-        CLDFrontAll(bioRow, caps);
+        CGSize all = CGSizeMake(bx - 8 + pad, bh);
+        if (!CGSizeEqualToSize(strip.contentSize, all)) strip.contentSize = all;
+        CGFloat most = MAX(0, all.width - sf.size.width);
+        if (strip.contentOffset.x > most) strip.contentOffset = CGPointMake(most, 0);
+        CLDFrontAll(bioRow, @[strip]);
         CLDClipToCapsule(bioRow);
         return;
     }
+    [strip removeFromSuperview];
     // a) the own profile's pill row («TikTok Studio» …)
     UIView *studio = CLDFindLabel(header, ^BOOL(NSString *t) { return [t containsString:@"TikTok Studio"]; }, 12);
     UIView *pill = nil;
@@ -1119,8 +2007,13 @@ static void CLDLayoutCapsules(UIView *header) {
             [q addObjectsFromArray:v.subviews];
         }
     }
+    // 21.12 (spec «реальный профиль TikTok»: the frame chip 32 high, corners 8 — not a 16 pill —, 16 of padding, 14 medium,
+    // 8 apart): with the new profile look every chip on this line is the same Material 3 chip as inside the bio card
+    BOOL m3Line = [CLDSettings.shared boolForKey:@"feature.m3Profile"] && !compact;
+    if (m3Line) h = MIN(32, MAX(h, 28));
     for (CLDProfileCapsule *c in caps) {
-        c.label.font = [CLDTheme.shared bodyFontOfSize:h >= 30 ? 14 : 12 weight:UIFontWeightSemibold];
+        if (m3Line) CLDChipLook(c);
+        else c.label.font = [CLDTheme.shared bodyFontOfSize:h >= 30 ? 14 : 12 weight:UIFontWeightSemibold];
         CGFloat w = [c fitWidth];
         if (compact && x + w > endX) {   // only the icon (or the emoji), the words open on a tap as before
             BOOL pic = c.icon.image && !c.icon.hidden;
@@ -1131,13 +2024,14 @@ static void CLDLayoutCapsules(UIView *header) {
         if (x + w > endX) { [c removeFromSuperview]; continue; }   // no room on this line: never over TikTok's own
         if (c.superview != row) [row addSubview:c];
         c.frame = CGRectMake(x, round(midY - h / 2), w, h);
-        x += w + 6;
+        x += w + (m3Line ? 8 : 6);
     }
     CLDFrontAll(row, caps);
 }
 
 static void CLDLayoutPlate(UIView *header) {
     @try { CLDLayoutCapsules(header); } @catch (__unused NSException *e) {}
+    @try { CLDLayoutProfileStickers(header, CLDHeaderUID(header)); } @catch (__unused NSException *e) {}
     NSDictionary *rec = CLDSocialRec(CLDHeaderUID(header));
     // TikTok never measured the header through -viewHeight (47.6+): the @handle line instead.
     if (!objc_getAssociatedObject(header, kPlateHKey)) {
@@ -1219,14 +2113,19 @@ static BOOL gInBioMeasure;
         id pageUser = CLDKV(ctx, @"currentPageUser");
         NSString *uid = pageUser ? [CLDRegistry.shared uidFromUser:pageUser] : nil;
         if (!uid.length) uid = CLDHeaderUID(v);
+        if (!uid.length && CLDOnOwnProfileScreen(v)) uid = [CLDRegistry.shared currentUID];
         id isCur = CLDKV(ctx, @"isCurrentUser");
         BOOL mine = look && ([isCur respondsToSelector:@selector(boolValue)] ? [isCur boolValue]
                                                                               : (uid.length && [uid isEqualToString:[CLDRegistry.shared currentUID]]));
         // 2.1.15: what the screen showed it (once on screen) or the Profile tab's own screen says «yours» too
         if (look && !mine && ([objc_getAssociatedObject(v, kBioMineKey) boolValue] || CLDOnOwnProfileScreen(v))) mine = YES;
-        // Your own profile has TikTok's chip row («TikTok Studio»): the plates go there (no room needed). Anyone else's: a
-        // row at the bio's foot.
-        BOOL caps = look && !mine && CLDCapsuleCount(uid) > 0;
+        // With a row of TikTok's own chips («TikTok Studio») the mod's go there, no room needed. Without one: a row at the
+        // bio's foot (23.12: on your own profile too).
+        NSInteger items = CLDRowItems(CLDKV(me, @"p_parentViewComponent"));
+        NSNumber *seen = objc_getAssociatedObject(v, kBioNoRowKey);
+        BOOL noRow = items == 0 || (seen ? seen.boolValue : items < 0 && !mine);
+        BOOL caps = look && noRow && CLDFootChips(uid) > 0;
+        objc_setAssociatedObject(v, kBioCapsKey, caps ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v, kBioUIDKey, uid, OBJC_ASSOCIATION_COPY_NONATOMIC);
         // 2.1.23: the old look's plates (recommendation, frame) at the bio's foot
         BOOL oldLook = ![CLDSettings.shared boolForKey:@"feature.m3Profile"] && h > 4;
@@ -1237,7 +2136,14 @@ static BOOL gInBioMeasure;
             [CLDPlatedUIDs() addObject:uid];   // the recommendation is a plate here now: the profile's badge row drops it
             dispatch_async(dispatch_get_main_queue(), ^{ [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil]; });
         }
-        CGFloat gap = look ? kBioGapH : 0, foot = (caps ? kCapRowH : 0) + gap + plates;
+        CGFloat joinedH = look && CLDJoinedShown(uid) ? kJoinedH : 0;
+        objc_setAssociatedObject(v, kBioJoinedKey, joinedH > 0 ? @(joinedH) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+        // 2.1.110: the music row under the date line (only once the account's music is known; until then it stays a chip)
+        BOOL hasMusic = look && uid.length && CLDMusicFor(uid, nil).count > 0;   // 2.1.131: no «+ музыка» capsule
+        CGFloat musicH = hasMusic ? CLDMusicRoom(joinedH) : 0;
+        objc_setAssociatedObject(v, kBioMusicKey, musicH > 0 ? @(musicH) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CGFloat gap = look ? kBioGapH : 0, foot = (caps ? kCapRowH : 0) + joinedH + musicH + gap + plates;
         objc_setAssociatedObject(v, kBioRowKey, foot > 0 ? @(foot) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v, kBioGapKey, gap > 0 ? @(gap) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v, kBioBtnKey, mine ? @(kBtnRowH) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1253,6 +2159,18 @@ static BOOL gInBioMeasure;
         objc_setAssociatedObject(v, kBioMeasuredAtKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } @catch (__unused NSException *e) {}
     return h;
+}
+%end
+// 23.12: after signing in to another account TikTok puts its row back to its start (0); with the mod's chips it starts earlier
+%hook TTKProfileAdvancedSectionView
+- (void)setContentOffset:(CGPoint)p {   // the same without animation: a refresh of the list (not the finger, not its glide)
+    UIScrollView *me = (UIScrollView *)self;
+    if (p.x == 0 && [objc_getAssociatedObject(self, kRowRoomKey) doubleValue] > 0 && !me.isTracking && !me.isDragging && !me.isDecelerating) p.x = -me.contentInset.left;
+    %orig(p);
+}
+- (void)setContentOffset:(CGPoint)p animated:(BOOL)animated {
+    if (p.x == 0 && [objc_getAssociatedObject(self, kRowRoomKey) doubleValue] > 0) p.x = -((UIScrollView *)self).contentInset.left;
+    %orig(p, animated);
 }
 %end
 // 2.1.14: TikTok lays its bio out again by itself (a translation arriving, «…ещё»): the room for the mod's rows is kept.
@@ -1293,3 +2211,124 @@ BOOL CLDModDisabled(void);
     if (vh) method_getReturnType(vh, rt, sizeof rt);
     if (vh && rt[0] == 'd') %init(BioRow);
 }
+
+#pragma mark - the order of the capsules (2.1.75)
+
+static NSString *CLDCapName(NSString *key) {
+    NSDictionary *m = @{ @"rec": CLDL(@"Рекомендовано"), @"frame": CLDL(@"Рамка"), @"tg": @"Telegram", @"music": CLDL(@"Музыка"),
+                         @"since": CLDL(@"Дата в TikTok"), @"stickers": CLDL(@"Стикеры"), @"plike": CLDL(@"Оценки") };
+    return m[key] ?: key;
+}
+@interface CLDCapsOrderVC : CLDM3List
+@property (nonatomic, strong) NSMutableArray<NSString *> *keys;
+@property (nonatomic, copy) NSArray<NSString *> *rest;   // placed before, not on the profile now: kept after these
+@end
+@implementation CLDCapsOrderVC {
+    BOOL _saving;
+}
+// 23.12: the page of the menu's long lists in Material 3
+- (NSString *)pageCaption { return CLDL(@"Под описанием профиля"); }
+- (NSString *)pageBackGlyph { return @"xmark"; }
+- (void)pageBack { [self cancel]; }
+- (NSArray<CLDM3Round *> *)pageButtons {
+    __weak CLDCapsOrderVC *ws = self;
+    CLDM3Round *ok = [CLDM3Round glyph:@"checkmark" label:CLDL(@"Готово") tap:^{ [ws save]; }];
+    ok.filled = YES;
+    ok.enabled = !_saving;
+    return @[ok];
+}
+- (void)busy:(BOOL)on {
+    _saving = on;
+    self.navigationItem.rightBarButtonItem.enabled = !on;
+    [self pageChanged];
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = CLDL(@"Порядок капсул");
+    self.tableView.editing = YES;
+    if (self.m3) return;
+    [self.tableView registerClass:UITableViewCell.class forCellReuseIdentifier:@"c"];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(save)];
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel target:self action:@selector(cancel)];
+}
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)self.keys.count; }
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    if (self.m3) {
+        UITableViewCell *m = CLDListCell(tv, UITableViewCellStyleDefault, @"c");
+        m.textLabel.text = CLDCapName(self.keys[(NSUInteger)ip.row]);
+        m.selectionStyle = UITableViewCellSelectionStyleNone;
+        m.showsReorderControl = YES;
+        return m;
+    }
+    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"c" forIndexPath:ip];
+    c.textLabel.text = CLDCapName(self.keys[(NSUInteger)ip.row]);
+    c.textLabel.font = [CLDTheme.shared bodyFontOfSize:16 weight:UIFontWeightMedium];
+    return c;
+}
+- (BOOL)tableView:(UITableView *)tv canMoveRowAtIndexPath:(NSIndexPath *)ip { return YES; }
+- (UITableViewCellEditingStyle)tableView:(UITableView *)tv editingStyleForRowAtIndexPath:(NSIndexPath *)ip { return UITableViewCellEditingStyleNone; }
+- (BOOL)tableView:(UITableView *)tv shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)ip { return NO; }
+- (void)tableView:(UITableView *)tv moveRowAtIndexPath:(NSIndexPath *)from toIndexPath:(NSIndexPath *)to {
+    NSString *k = self.keys[(NSUInteger)from.row];
+    [self.keys removeObjectAtIndex:(NSUInteger)from.row];
+    [self.keys insertObject:k atIndex:(NSUInteger)to.row];
+    if (!self.m3) return;
+    NSInteger n = (NSInteger)self.keys.count;   // the group's outer corners go with the places, not with the rows
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (CLDM3Cell *c in tv.visibleCells) {
+            NSIndexPath *p = [tv indexPathForCell:c];
+            if (p && [c isKindOfClass:CLDM3Cell.class]) [c first:p.row == 0 last:p.row + 1 == n];
+        }
+    });
+}
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+    return CLDL(@"Перетащи капсулы за полоски справа. Этот порядок видят все, у кого стоит SkyTok.");
+}
+- (void)cancel { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)save {
+    NSMutableArray *all = [self.keys mutableCopy];
+    for (NSString *k in self.rest) if (![all containsObject:k] && all.count < 10) [all addObject:k];
+    if (_saving) return;
+    [self busy:YES];
+    __weak CLDCapsOrderVC *ws = self;
+    CLDSocialPublishMe(@{ @"caps": all }, ^(BOOL ok, NSString *msg) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CLDCapsOrderVC *s = ws;
+            if (!ok) {
+                [s busy:NO];
+                if (CLDM3Say(CLDL(@"Не сохранилось"), msg ?: CLDL(@"Попробуй позже."), CLDL(@"Понятно"))) return;
+                UIAlertController *a = [UIAlertController alertControllerWithTitle:CLDL(@"Не сохранилось") message:msg ?: CLDL(@"Попробуй позже.") preferredStyle:UIAlertControllerStyleAlert];
+                [a addAction:[UIAlertAction actionWithTitle:CLDL(@"Понятно") style:UIAlertActionStyleCancel handler:nil]];
+                [s presentViewController:a animated:YES completion:nil];
+                return;
+            }
+            [gCLDOwnHeader setNeedsLayout];
+            [s dismissViewControllerAnimated:YES completion:nil];
+        });
+    });
+}
+@end
+
+static void CLDCapsReorder(UIViewController *host) {
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    for (NSString *k in gCLDOwnKinds ?: @[]) { NSString *key = CLDCapKey(k); if (![keys containsObject:key]) [keys addObject:key]; }
+    if (keys.count < 2) {
+        [CLDInfoCard showWithIcon:[UIImage systemImageNamed:@"arrow.up.arrow.down"] tint:CLDTheme.shared.accentBright title:CLDL(@"Порядок капсул")
+                             body:gCLDOwnKinds ? CLDL(@"Менять местами можно, когда в профиле две капсулы и больше.")
+                                               : CLDL(@"Открой свой профиль в TikTok и зажми любую капсулу под описанием.") details:@[]];
+        return;
+    }
+    CLDCapsOrderVC *vc = [CLDCapsOrderVC new];
+    vc.keys = keys;
+    NSString *me = [CLDRegistry.shared currentUID];
+    vc.rest = me ? CLDCapsOrderFor(me) : nil;
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:CLDM3Paged(vc)];
+    if (vc.m3) nav.navigationBarHidden = YES;
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    if (@available(iOS 15.0, *)) {
+        nav.sheetPresentationController.detents = @[UISheetPresentationControllerDetent.mediumDetent, UISheetPresentationControllerDetent.largeDetent];
+        nav.sheetPresentationController.prefersGrabberVisible = YES;
+    }
+    [host presentViewController:nav animated:YES completion:nil];
+}
+void CLDCapsReorderOpen(UIViewController *host) { CLDCapsReorder(host); }   // the menu's row

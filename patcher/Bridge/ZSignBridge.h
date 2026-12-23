@@ -87,6 +87,8 @@ int ct_ipa_info(const char *ipaPath, char *bundleID, int bundleLen, char *versio
 
 // Extracts a zip (the mod package) into outDir. Returns 0 on success.
 int ct_unzip(const char *zipPath, const char *outDir);
+/// 0 when the zip has at most maxFiles entries and maxBytes unpacked in all.
+int ct_zip_check(const char *zipPath, long long maxFiles, long long maxBytes);
 
 // Reads a .p12 with OpenSSL (the same parser the signer uses): handles AES/PBES2 files from OpenSSL 3,
 // legacy RC2/3DES ones and empty passwords, which iOS' SecPKCS12Import rejects with errSecDecode.

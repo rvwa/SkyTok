@@ -11,6 +11,7 @@
 #import "CLDRegistry.h"
 #import "CLDBadgeView.h"
 #import "CLDLoc.h"
+#import "CLDAdminDevice.h"
 #import <Security/Security.h>
 
 static NSDictionary *gMe, *gRec;
@@ -43,6 +44,7 @@ static void CLDFetch(NSString *path, void (^done)(NSDictionary *)) {
     NSString *url = [NSString stringWithFormat:@"%@%@?t=%lld", base, path, (long long)(NSDate.date.timeIntervalSince1970 / 20)];
     NSURLRequest *req = [NSURLRequest requestWithURL:[NSURL URLWithString:url]
                                          cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
+    CLDAdminSign(req);
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         // 2.1.47: the same bytes as last time are not parsed again (the lists are big and mostly unchanged)
         static NSMutableDictionary<NSString *, NSData *> *seen;
@@ -214,6 +216,7 @@ static void CLDSend(NSString *method, NSString *path, NSDictionary *body, NSStri
     NSString *proof = meUID ? CLDVerifyToken(meUID) : nil;
     if (proof) [req setValue:proof forHTTPHeaderField:@"x-skytok-verify"];
     if (body) req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+    CLDAdminSign(req);
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
         NSDictionary *j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
@@ -264,7 +267,7 @@ void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *ms
     gNeedsVerify = NO;
     // 2.1.40: not verified on this phone: the menu asks for it first. 2.1.61: the server takes no change without the proof
     // (428), so nothing is sent until there is one, whether or not /verify.json has been read yet.
-    if (!CLDVerifyToken(uid) && ![[CLDSettings.shared objectForKey:@"badges.ghToken"] isKindOfClass:NSString.class]) {
+    if (!CLDVerifyToken(uid) && ![CLDAdminTokenNow([CLDSettings.shared objectForKey:@"badges.ghToken"]) isKindOfClass:NSString.class]) {
         gNeedsVerify = YES;
         if (done) done(NO, CLDL(@"Сначала подтверди аккаунт."));
         return;
@@ -272,7 +275,7 @@ void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *ms
     NSMutableDictionary *body = [fields mutableCopy];
     body[@"secret"] = CLDSecretFor(uid);
     // 2.1.9: an admin's token goes along: the server then moves the account's binding to this device.
-    NSString *admin = [CLDSettings.shared objectForKey:@"badges.ghToken"];
+    NSString *admin = CLDAdminTokenNow([CLDSettings.shared objectForKey:@"badges.ghToken"]);
     if (![admin isKindOfClass:NSString.class]) admin = nil;
     // 0.84 (owner: «меняешь цвет ника — надпись «Стандартный» меняется только после перезахода в меню»):
     // what the server accepted is known here at once; the menu redraws on CLDSocialChanged.
@@ -311,7 +314,7 @@ void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *ms
 // takes), the answer as JSON — for the promo codes' screen (CLDPromoAdmin.m).
 void CLDSocialAdmin(NSString *method, NSString *path, NSDictionary *body, void (^done)(NSInteger code, id json)) {
     NSString *base = CLDSocialBase();
-    NSString *admin = [CLDSettings.shared objectForKey:@"badges.ghToken"];
+    NSString *admin = CLDAdminTokenNow([CLDSettings.shared objectForKey:@"badges.ghToken"]);
     if (!base || ![admin isKindOfClass:NSString.class] || ![admin length]) { if (done) done(0, @{@"error": @"no admin token"}); return; }
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[base stringByAppendingString:path]]];
     req.HTTPMethod = method;
@@ -319,10 +322,12 @@ void CLDSocialAdmin(NSString *method, NSString *path, NSDictionary *body, void (
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     [req setValue:[@"Bearer " stringByAppendingString:admin] forHTTPHeaderField:@"Authorization"];
     if (body) req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+    CLDAdminSign(req);
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, __unused NSError *e) {
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
         id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
         CLDLog(@"social: admin %@ %@ → %ld", method, path, (long)code);
+        CLDAdminNoteRefusal(code, j);
         dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(code, j); });
     }] resume];
 }
@@ -331,7 +336,7 @@ void CLDSocialAdmin(NSString *method, NSString *path, NSDictionary *body, void (
 // (POST /promo/img, the raw JPEG with the admin token) and comes back as its https address.
 void CLDSocialUploadPromoImage(UIImage *img, void (^done)(NSString *url, NSString *err)) {
     NSString *base = CLDSocialBase();
-    NSString *admin = [CLDSettings.shared objectForKey:@"badges.ghToken"];
+    NSString *admin = CLDAdminTokenNow([CLDSettings.shared objectForKey:@"badges.ghToken"]);
     if (!base || ![admin isKindOfClass:NSString.class] || ![admin length]) { done(nil, CLDL(@"Нет токена сервера")); return; }
     CGFloat k = MIN(1.0, 1600 / MAX(img.size.width, img.size.height));
     UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
@@ -346,6 +351,7 @@ void CLDSocialUploadPromoImage(UIImage *img, void (^done)(NSString *url, NSStrin
     [req setValue:@"image/jpeg" forHTTPHeaderField:@"Content-Type"];
     [req setValue:[@"Bearer " stringByAppendingString:admin] forHTTPHeaderField:@"Authorization"];
     req.HTTPBody = jpg;
+    CLDAdminSign(req);
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
         id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
@@ -367,7 +373,7 @@ void CLDSocialSetRec(NSString *uid, BOOL on, NSString *reason, void (^done)(BOOL
 }
 BOOL CLDSocialRecIsBad(NSDictionary *rec) { return [rec isKindOfClass:NSDictionary.class] && [rec[@"kind"] isEqual:@"bad"]; }
 void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, void (^done)(BOOL ok, NSString *msg)) {
-    NSString *token = [CLDSettings.shared objectForKey:@"badges.ghToken"];
+    NSString *token = CLDAdminTokenNow([CLDSettings.shared objectForKey:@"badges.ghToken"]);
     if (![token isKindOfClass:NSString.class] || !token.length) { if (done) done(NO, @"no token"); return; }
     NSDictionary *body = on ? @{@"reason": reason ?: @"", @"byName": [CLDRegistry.shared currentUsername] ?: @"",
                                 @"by": [CLDRegistry.shared currentUID] ?: @"", @"kind": bad ? @"bad" : @"good"} : nil;
@@ -385,7 +391,7 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
 // server takes the admin token instead of the holder's device secret (0.84, owner: «через админ
 // панель полностью менять кастом бейдж людям»).
 void CLDSocialAdminEditCustom(NSString *uid, NSString *cid, NSString *title, NSString *desc, NSData *png, void (^done)(BOOL ok, NSString *msg)) {
-    NSString *token = [CLDSettings.shared objectForKey:@"badges.ghToken"];
+    NSString *token = CLDAdminTokenNow([CLDSettings.shared objectForKey:@"badges.ghToken"]);
     if (![token isKindOfClass:NSString.class] || !token.length) { if (done) done(NO, CLDL(@"Нет токена сервера")); return; }
     NSMutableDictionary *c = [NSMutableDictionary dictionary];
     c[@"title"] = title ?: @"";
@@ -396,7 +402,7 @@ void CLDSocialAdminEditCustom(NSString *uid, NSString *cid, NSString *title, NSS
 
 // Admin: forget which device owns a uid (its next write binds the device it comes from).
 void CLDSocialResetBinding(NSString *uid, void (^done)(BOOL ok, NSString *msg)) {
-    NSString *token = [CLDSettings.shared objectForKey:@"badges.ghToken"];
+    NSString *token = CLDAdminTokenNow([CLDSettings.shared objectForKey:@"badges.ghToken"]);
     if (![token isKindOfClass:NSString.class] || !token.length) { if (done) done(NO, CLDL(@"Нет токена сервера")); return; }
     CLDSend(@"DELETE", [@"/sec/" stringByAppendingString:uid], nil, token, done);
 }
@@ -410,7 +416,7 @@ void CLDSocialSyncSoon(void) {   // 2.1.48: a frame picked in the menu goes out 
 static void CLDSocialSyncSelf(void) {
     NSString *uid = [CLDRegistry.shared currentUID];
     // 2.1.40: once the server verifies accounts, only a verified one shows its frame / handle to others
-    if (!uid.length || (!CLDVerifyToken(uid) && ![[CLDSettings.shared objectForKey:@"badges.ghToken"] isKindOfClass:NSString.class])) return;
+    if (!uid.length || (!CLDVerifyToken(uid) && ![CLDAdminTokenNow([CLDSettings.shared objectForKey:@"badges.ghToken"]) isKindOfClass:NSString.class])) return;
     NSMutableDictionary *f = [NSMutableDictionary dictionary];
     // 2.1.4: the joke «country» this user posts from (or none) — other SkyTok users show it on their videos.
     NSString *jc = CLDRegionJokeKey() ?: @"";

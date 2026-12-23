@@ -7,7 +7,7 @@
 # apps cannot share one bundle id. Display name/icon stay "Claudetok" (cosmetic,
 # like another mod's own name over the same id).
 #
-# Run (Linux / distrobox skytok):  bash $HOME/Claudetok/build/repack.sh "$HOME/work/TikTok_v48.0.0.ipa"
+# Run (Linux / distrobox skytok):  bash $HOME/SkyTok/build/repack.sh "$HOME/work/TikTok_v48.2.0.ipa"
 #
 # cyan bundles an ElleKit/CydiaSubstrate shim so the tweak's hooks work on a
 # non-jailbroken (sideloaded) install, and rewrites the CydiaSubstrate load path.
@@ -84,6 +84,13 @@ plistlib.dump(d, open(dst, 'wb'), fmt=plistlib.FMT_BINARY)
 print('skytok:// scheme (patcher login)')
 PY
 rm -f "$STAGE/Info.orig.plist"
+# 22.12: SkyGlass.dylib (SwiftUI Liquid Glass, build/build-skyglass.sh) beside the mod; not injected — the mod loads it on
+# iOS 26+ after checking its hash. Added before the TrollStore blob step below, so it is signed like the rest.
+if [ -f "$OUT/SkyGlass.dylib" ]; then
+  mkdir -p "$STAGE/$APPDIR/Frameworks"
+  cp "$OUT/SkyGlass.dylib" "$STAGE/$APPDIR/Frameworks/"
+  echo "SkyGlass.dylib -> $APPDIR/Frameworks"
+fi
 (cd "$STAGE" && zip -q -r "$OUT/Claudetok.ipa" Payload)
 rm -rf "$STAGE"
 # TikTok ships 62 language packs (Languages/*.zip); only English (the base, en.awelocdata)

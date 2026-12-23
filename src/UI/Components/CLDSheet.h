@@ -11,10 +11,27 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, readonly, getter=isClosing) BOOL closing;   // 0.84: on its way out
 
-// 2.1.54 (owner: «убери везде эти плавающие окна; где настроить — штука, которая разворачивается по нажатию»): a host may
-// show a choice in place (the mod's menu opens it under the row that asked); YES = handled, no sheet.
-extern BOOL (^CLDSheetInlineOptions)(UIViewController *host, NSString *title, NSArray<NSString *> *options, NSArray<UIColor *> *swatches,
-                                     NSArray<UIImage *> *images, NSInteger selected, void (^onPick)(NSInteger index));
+// 16.12: a message with one «Понятно» is a short note at the foot (the reference's toast). YES = handled.
+extern BOOL (^CLDSheetSay)(UIViewController *host, NSString *title, NSString *_Nullable text);
+
+// 21.12 (Nothing mockup «стиль дизайна»): a choice among big pictures with their names under them; tapping only marks
+// one (the chosen card turns light), «Применить» applies it, «Отмена» leaves everything as it was.
++ (void)showPicturesFrom:(UIViewController *)host
+                   title:(NSString *)title
+                  images:(NSArray<UIImage *> *)images
+                  labels:(NSArray<NSString *> *)labels
+                selected:(NSInteger)selected
+                 onApply:(void (^)(NSInteger index))onApply;
+
+// 22.12 (Nothing mockups «иконка приложения», «эффект»): square picture cards in a row that scrolls sideways, the name
+// under each; the chosen card turns light. A template picture takes the card's ink, any other keeps its own colours.
+// «Применить» applies, «Отмена» leaves everything as it was.
++ (void)showCardsFrom:(UIViewController *)host
+                title:(NSString *)title
+               images:(NSArray<UIImage *> *)images
+               labels:(NSArray<NSString *> *)labels
+             selected:(NSInteger)selected
+              onApply:(void (^)(NSInteger index))onApply;
 
 // Single choice. onPick fires right away (live apply), then the sheet closes.
 + (void)showOptionsFrom:(UIViewController *)host
