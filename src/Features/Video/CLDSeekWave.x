@@ -5,7 +5,10 @@
 // straight line with a dot at its end. AWEFeedPlayerBottomProgressBar (feed and opened videos, a slider) keeps its touch
 // handling, only its own picture is hidden.
 //
-// One clock draws the bars that can be seen and stops by itself: a paused, covered or scrolled-away bar costs nothing.
+// 25.12 (Saved 338252: «мод начал лагать»): the wave was drawn anew from the main thread sixty times a second for as long as a
+// video played, while TikTok builds its next page on that same thread. It is made once now, one wavelength longer than the bar,
+// and Core Animation moves it, its end, the rest of the line and the handle; the main thread is asked only when the player says
+// where it is.
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import "CLDSettings.h"
@@ -19,37 +22,24 @@ static const CGFloat kLambda = 28, kRise = 3, kAir = 5;
 @property (nonatomic) BOOL held;                // the finger is on it
 @property (nonatomic) CFTimeInterval valueAt;   // 2.1.1: when its slider last got a value from the player
 @property (nonatomic) BOOL ghosted;             // hidden as a stale copy over a live bar
-- (BOOL)step:(CFTimeInterval)now;               // draws; NO = nothing moves any more
 - (void)recolor;
 @end
 
-static NSHashTable<CLDSeekWaveView *> *gMoving;
-static CADisplayLink *gWaveLink;
-@interface CLDSeekClock : NSObject
-@end
-@implementation CLDSeekClock
-+ (void)tick:(CADisplayLink *)l {
-    for (CLDSeekWaveView *v in gMoving.allObjects) if (![v step:l.timestamp]) [gMoving removeObject:v];
-    if (!gMoving.count) { [gWaveLink invalidate]; gWaveLink = nil; }
-}
-+ (void)wake:(CLDSeekWaveView *)v {
-    if (!gMoving) gMoving = [NSHashTable weakObjectsHashTable];
-    [gMoving addObject:v];
-    if (gWaveLink) return;
-    gWaveLink = [CADisplayLink displayLinkWithTarget:CLDSeekClock.class selector:@selector(tick:)];
+static NSString * const kGlide = @"cld.glide", * const kSwell = @"cld.swell";
+static NSArray<NSString *> *CLDRunKeys(void) { return @[@"transform.translation.x", @"strokeStart", @"strokeEnd"]; }
+static CAFrameRateRange CLDWaveRate(void) {
     float hz = NSProcessInfo.processInfo.isLowPowerModeEnabled ? 30 : 60;
-    gWaveLink.preferredFrameRateRange = CAFrameRateRangeMake(30, hz, hz);
-    [gWaveLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    return CAFrameRateRangeMake(30, hz, hz);
 }
-@end
 
 @implementation CLDSeekWaveView {
-    CAShapeLayer *_wave, *_rest;
+    CAShapeLayer *_wave, *_rest;       // _wave: the bar's width and one wavelength more; its stroke's ends show what is watched
     CALayer *_dot, *_knob;
     double _from, _to;                 // the drawn fraction goes between them in _over seconds from _t0
-    CFTimeInterval _t0, _over, _last;  // _last: the frame before
+    CFTimeInterval _t0, _over;
     CFTimeInterval _moved, _beat;      // when the player last moved it on, and how often it does
-    CGFloat _phase, _high, _grip;      // the wave's place and height, 0…1 of the finger's hold
+    CFTimeInterval _runAt;             // since when the wave moves
+    BOOL _plays, _watched;
 }
 - (instancetype)initWithFrame:(CGRect)f {
     if ((self = [super initWithFrame:f])) {
@@ -76,55 +66,135 @@ static CADisplayLink *gWaveLink;
 }
 - (double)shownAt:(CFTimeInterval)now { return _over > 0 && now < _t0 + _over ? _from + (_to - _from) * MAX(0, now - _t0) / _over : _to; }
 
-// On the screen, not faded out and not scrolled away.
-- (BOOL)seen {
-    UIWindow *w = self.window;
-    if (!w || self.alpha < 0.02) return NO;
-    int n = 0;
-    for (UIView *u = self; u && n < 40; u = u.superview, n++) if (u.hidden || u.alpha < 0.02) return NO;
-    return CGRectIntersectsRect([self convertRect:self.bounds toView:w], w.bounds);
+// under the finger: 6 thick, the handle 5 × 24; else 4 and 4 × 18
+- (CGFloat)thick { return _held ? 6 : 4; }
+- (CGFloat)half { return _held ? 2.5 : 2; }
+- (CGFloat)wide { return self.bounds.size.width; }
+- (CGPathRef)newWave:(CGFloat)high CF_RETURNS_RETAINED {
+    CGFloat mid = self.bounds.size.height / 2, end = self.wide + kLambda, k = 2 * M_PI / kLambda;
+    CGMutablePathRef p = CGPathCreateMutable();
+    CGPathMoveToPoint(p, NULL, 0, mid);
+    for (CGFloat x = 2; x < end; x += 2) CGPathAddLineToPoint(p, NULL, x, mid + sin(x * k) * high);
+    CGPathAddLineToPoint(p, NULL, end, mid + sin(end * k) * high);
+    return p;
 }
+// where the parts stand with `f` watched
+- (CGFloat)waveEnd:(double)f { return MAX(self.thick / 2, self.wide * f - kAir) / (self.wide + kLambda); }
+- (CGFloat)restStart:(double)f { return MIN(1, (self.wide * f + kAir + 2) / (self.wide - self.thick / 2)); }
+- (CGFloat)knobX:(double)f { return MIN(self.wide - self.half, MAX(self.half, self.wide * f)); }
 
-- (BOOL)step:(CFTimeInterval)now {
-    if (![self seen]) { _last = 0; return NO; }   // the next value or layout wakes it
-    CGFloat dt = _last > 0 ? MIN(0.05, now - _last) : 0;
-    _last = now;
-    // the player tells where it is a few times a second (long videos every two): silent for longer than usual = paused
-    BOOL plays = !_held && _moved > 0 && now - _moved < MIN(2.6, MAX(0.7, _beat * 1.8));
-    CGFloat high = plays ? kRise : 0, grip = _held ? 1 : 0;
-    _high += (high - _high) * MIN(1, dt * 8);
-    _grip += (grip - _grip) * MIN(1, dt * 14);
-    if (plays) _phase = fmod(_phase + dt * kLambda * 1.2, kLambda);
-    if (fabs(_high - high) < 0.04) _high = high;
-    if (fabs(_grip - grip) < 0.01) _grip = grip;
-    [self drawAt:[self shownAt:now]];
-    return plays || _high != high || _grip != grip || now < _t0 + _over;
+// The end stands at once; what is left of the way there is added to it and runs out, so it adds up with the wave's own motion.
+static void CLDGlideTo(CALayer *l, NSString *key, CGFloat from, CGFloat to, CFTimeInterval left) {
+    [l setValue:@(to) forKeyPath:key];
+    if (left < 0.02 || fabs(from - to) < 1e-6) { [l removeAnimationForKey:kGlide]; return; }
+    CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:key];
+    a.additive = YES;
+    a.fromValue = @(from - to);
+    a.toValue = @0;
+    a.duration = left;
+    a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+    a.preferredFrameRateRange = CLDWaveRate();
+    [l addAnimation:a forKey:kGlide];
 }
-- (void)drawAt:(double)f {
-    CGSize s = self.bounds.size;
-    if (s.width < 8) return;
-    CGFloat mid = s.height / 2, thick = 4 + 2 * _grip, at = s.width * MIN(1, MAX(0, f));
-    CGFloat half = 2 + 0.5 * _grip, tall = 9 + 3 * _grip;
-    CGMutablePathRef w = CGPathCreateMutable(), r = CGPathCreateMutable();
-    CGFloat to = at - kAir, x0 = thick / 2, k = 2 * M_PI / kLambda;
-    if (to > x0) {
-        CGPathMoveToPoint(w, NULL, x0, mid + sin((x0 + _phase) * k) * _high);
-        if (_high > 0) for (CGFloat x = x0 + 2; x < to; x += 2) CGPathAddLineToPoint(w, NULL, x, mid + sin((x + _phase) * k) * _high);
-        CGPathAddLineToPoint(w, NULL, to, mid + sin((to + _phase) * k) * _high);
-    }
-    CGFloat from = at + kAir + 2, end = s.width - thick / 2;
-    if (from < end) { CGPathMoveToPoint(r, NULL, from, mid); CGPathAddLineToPoint(r, NULL, end, mid); }
+- (void)aim {
+    if (self.wide < 8) return;
+    CFTimeInterval now = CACurrentMediaTime(), left = _over > 0 ? _t0 + _over - now : 0;
+    double shown = MIN(1, MAX(0, [self shownAt:now])), to = MIN(1, MAX(0, _to));
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    _wave.path = w; _rest.path = r;
-    _wave.lineWidth = _rest.lineWidth = thick;
-    CGFloat d = thick / 1.2;
-    _dot.frame = CGRectMake(end - d / 2, mid - d / 2, d, d);
-    _dot.cornerRadius = d / 2;
-    _knob.frame = CGRectMake(MIN(s.width - 2 * half, MAX(0, at - half)), mid - tall, 2 * half, 2 * tall);
-    _knob.cornerRadius = half;
+    CLDGlideTo(_wave, @"strokeEnd", [self waveEnd:shown], [self waveEnd:to], left);
+    CLDGlideTo(_rest, @"strokeStart", [self restStart:shown], [self restStart:to], left);
+    CLDGlideTo(_knob, @"position.x", [self knobX:shown], [self knobX:to], left);
     [CATransaction commit];
-    CGPathRelease(w); CGPathRelease(r);
+}
+// what the finger's hold changes: at once, or in 0.18 s
+- (void)gripAnimated:(BOOL)animated {
+    CGFloat w = self.wide, mid = self.bounds.size.height / 2, thick = self.thick, d = thick / 1.2;
+    if (w < 8) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CGMutablePathRef line = CGPathCreateMutable();
+    CGPathMoveToPoint(line, NULL, 0, mid);
+    CGPathAddLineToPoint(line, NULL, w - thick / 2, mid);
+    _rest.path = line;
+    CGPathRelease(line);
+    _wave.strokeStart = thick / 2 / (w + kLambda);
+    [CATransaction commit];
+    [CATransaction begin];
+    if (animated) {
+        [CATransaction setAnimationDuration:0.18];
+        [CATransaction setAnimationTimingFunction:[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]];
+    } else [CATransaction setDisableActions:YES];
+    _wave.lineWidth = _rest.lineWidth = thick;
+    _dot.bounds = CGRectMake(0, 0, d, d);
+    _dot.cornerRadius = d / 2;
+    _dot.position = CGPointMake(w - thick / 2, mid);
+    _knob.bounds = CGRectMake(0, 0, 2 * self.half, _held ? 24 : 18);
+    _knob.cornerRadius = self.half;
+    [CATransaction commit];
+}
+// One wavelength to the left, for ever: the line goes and the ends of its stroke go against it, so they stand on the screen.
+- (void)run {
+    if (self.wide < 8) return;
+    CGFloat part = kLambda / (self.wide + kLambda);
+    CFTimeInterval at = [_wave convertTime:_runAt fromLayer:nil];
+    for (NSString *key in CLDRunKeys()) {
+        BOOL moves = [key hasPrefix:@"transform"];
+        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:key];
+        a.additive = !moves;
+        a.fromValue = @0;
+        a.toValue = @(moves ? -kLambda : part);
+        a.duration = 1 / 1.2;
+        a.beginTime = at;
+        a.repeatCount = INFINITY;
+        a.removedOnCompletion = NO;   // it goes on after the app was away
+        a.preferredFrameRateRange = CLDWaveRate();
+        [_wave addAnimation:a forKey:key];
+    }
+}
+- (void)setPlays:(BOOL)on {
+    if (on == _plays) {
+        if (on && ![_wave animationForKey:@"strokeEnd"]) [self run];
+        return;
+    }
+    _plays = on;
+    if (on && ![_wave animationForKey:@"strokeEnd"]) { _runAt = CACurrentMediaTime(); [self run]; }
+    if (self.wide < 8) return;
+    // it rises as it starts and lies flat as it stops, and only a flat one stands still
+    CGPathRef was = NULL, now = [self newWave:on ? kRise : 0];   // kept: the shown layer is a copy that goes with its path
+    if ([_wave animationForKey:kSwell]) was = CGPathRetain(((CAShapeLayer *)_wave.presentationLayer).path);
+    if (!was) was = CGPathRetain(_wave.path);
+    CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"path"];
+    a.fromValue = (__bridge id)(was ?: now);
+    a.duration = 0.35;
+    a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    a.preferredFrameRateRange = CLDWaveRate();
+    __weak CLDSeekWaveView *weak = self;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [CATransaction setCompletionBlock:^{ [weak rest]; }];
+    _wave.path = now;
+    [_wave addAnimation:a forKey:kSwell];
+    [CATransaction commit];
+    CGPathRelease(now);
+    CGPathRelease(was);
+}
+- (void)rest {
+    if (_plays) return;
+    for (NSString *key in CLDRunKeys()) [_wave removeAnimationForKey:key];
+}
+// the player tells where it is a few times a second (long videos every two): silent for longer than usual = paused
+- (CFTimeInterval)patience { return MIN(2.6, MAX(0.7, _beat * 1.8)); }
+- (void)watch:(CFTimeInterval)wait {
+    _watched = YES;
+    __weak CLDSeekWaveView *weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [weak listen]; });
+}
+- (void)listen {
+    CFTimeInterval left = _moved + self.patience - CACurrentMediaTime();
+    if (_plays && left > 0.02) { [self watch:left]; return; }
+    _watched = NO;
+    [self setPlays:NO];
 }
 
 - (void)setFraction:(double)f {
@@ -139,25 +209,51 @@ static CADisplayLink *gWaveLink;
     _to = f;
     _t0 = now;
     _over = glide ? dt : 0;
-    if (!_held) _moved = now;
-    [CLDSeekClock wake:self];
+    [self aim];
+    if (_held) return;
+    _moved = now;
+    if (!self.window) return;
+    [self setPlays:YES];
+    if (!_watched) [self watch:self.patience];
 }
 - (void)setHeld:(BOOL)held {
     if (held == _held) return;
     _held = held;
-    [CLDSeekClock wake:self];
+    if (held) [self setPlays:NO];
+    [self gripAnimated:YES];
+    [self aim];
 }
-- (void)didMoveToWindow { [super didMoveToWindow]; if (self.window) [CLDSeekClock wake:self]; }
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window) return;
+    [self aim];
+    if (_plays) [self run];
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
+    if (self.wide < 8) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     _wave.frame = _rest.frame = self.bounds;
-    [self drawAt:[self shownAt:CACurrentMediaTime()]];
-    [CLDSeekClock wake:self];
+    [_wave removeAnimationForKey:kSwell];
+    CGPathRef p = [self newWave:_plays ? kRise : 0];
+    _wave.path = p;
+    CGPathRelease(p);
+    CGPoint at = _knob.position;
+    _knob.position = CGPointMake(at.x, self.bounds.size.height / 2);
+    [CATransaction commit];
+    [self gripAnimated:NO];
+    [self aim];
+    if (_plays) [self run];
 }
 @end
 
 // 0.84 (owner: «добавь возможность вырубить кастомную полоску перемотки»): its own switch.
 static BOOL CLDSeekWaveOn(void) { return [CLDSettings.shared boolForKey:@"feature.accentTint"] && [CLDSettings.shared boolForKey:@"feature.seekWave"]; }
+
+// How far below its middle a seek bar is drawn: the wave's handle under the finger, or TikTok's own thin line. The tab bar's
+// side (CLDM3Hook.x) keeps that much of it clear.
+CGFloat CLDSeekReach(UIView *bar) { return MAX(bar.bounds.size.height / 2, CLDSeekWaveOn() ? 12 : 0); }
 
 static double CLDFractionOf(UISlider *s) {
     float span = s.maximumValue - s.minimumValue;
@@ -173,8 +269,8 @@ static const void *kSeekWaveKey2 = &kSeekWaveKey2;
 // was hidden, TikTok's hints and labels on it too. A view that holds words (a label, a tip, a bubble) is left as it is.
 static BOOL CLDHoldsWords(UIView *v, int depth) {
     if ([v isKindOfClass:UILabel.class]) return YES;
-    NSString *cn = NSStringFromClass(v.class);
-    if ([cn containsString:@"Label"] || [cn containsString:@"Tip"] || [cn containsString:@"Hint"] || [cn containsString:@"Guide"] || [cn containsString:@"Bubble"]) return YES;
+    Class c = v.class;
+    if (CLDClassHas(c, @"Label") || CLDClassHas(c, @"Tip") || CLDClassHas(c, @"Hint") || CLDClassHas(c, @"Guide") || CLDClassHas(c, @"Bubble")) return YES;
     if (depth <= 0) return NO;
     for (UIView *s in v.subviews) if (CLDHoldsWords(s, depth - 1)) return YES;
     return NO;

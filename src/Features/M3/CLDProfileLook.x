@@ -15,6 +15,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <CoreText/CoreText.h>
 #import "CLDSafeKV.h"
 #import "CLDSettings.h"
 #import "CLDTheme.h"
@@ -351,6 +352,8 @@ static void CLDBioPlate(id comp, UIView *header) {
     // What the bio really shows: its visible content, not our buttons, not empty room.
     CGRect u = CGRectNull, words = CGRectNull, chips = CGRectNull;   // the two together, the bio's own part, the chip row
     UIView *joined = nil;
+    CGFloat lowEnd = -CGFLOAT_MAX;
+    BOOL lowText = NO;   // the lowest thing in the card is a line of text
     for (UIView *part in @[bio ?: (UIView *)NSNull.null, adv ?: (UIView *)NSNull.null]) {
         if (![part isKindOfClass:UIView.class] || part.hidden || part.alpha < 0.05 || ![part isDescendantOfView:header]) continue;
         NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:part.subviews];
@@ -367,6 +370,7 @@ static void CLDBioPlate(id comp, UIView *header) {
                 if (CGRectIsNull(r)) continue;
                 if (part == adv) r.origin.y -= footUp;   // where it is about to be
                 u = CGRectUnion(u, r);
+                if (CGRectGetMaxY(r) >= lowEnd) { lowEnd = CGRectGetMaxY(r); lowText = [v isKindOfClass:UILabel.class]; }
                 if (part == adv) chips = CGRectUnion(chips, r); else words = CGRectUnion(words, r);
                 continue;
             }
@@ -389,7 +393,7 @@ static void CLDBioPlate(id comp, UIView *header) {
             CGRect lead = CGRectIsNull(words) ? chips : words;
             CGFloat lift = MAX(-14, MIN(28, CGRectGetMinY(lead) - first)), rowLift = lift;
             if (!CGRectIsNull(words) && !CGRectIsNull(chips) && CGRectGetMinY(chips) > CGRectGetMinY(words) + 4)
-                rowLift = MAX(lift - 12, MIN(lift + 24, CGRectGetMinY(chips) - (CGRectGetMaxY(words) - lift + kCardGap)));
+                rowLift = MAX(lift - 12, MIN(lift + 40, CGRectGetMinY(chips) - (CGRectGetMaxY(words) - lift + kCardGap)));
             for (UIView *part in @[bio ?: (UIView *)NSNull.null, adv ?: (UIView *)NSNull.null]) {
                 if (![part isKindOfClass:UIView.class] || ![part isDescendantOfView:header]) continue;
                 part.transform = CGAffineTransformMakeTranslation(0, part == adv ? -rowLift - footUp : -lift);
@@ -408,7 +412,10 @@ static void CLDBioPlate(id comp, UIView *header) {
         objc_setAssociatedObject(adv, kLiftKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     CGFloat W = header.bounds.size.width;
-    CGRect f = CGRectMake(kCardSide, CGRectGetMinY(u) - kCardTop, W - kCardSide * 2, u.size.height + kCardTop + kCardFoot);
+    // 24.12 (Saved 338012: «отступ снизу большой, хотя там ничего нету»): under a line of text there is the room of its own
+    // descenders as well, so with words at the bottom the foot is 2 pt less and looks the same as the top
+    CGFloat foot = lowText ? kCardFoot - 2 : kCardFoot;
+    CGRect f = CGRectMake(kCardSide, CGRectGetMinY(u) - kCardTop, W - kCardSide * 2, u.size.height + kCardTop + foot);
     // never over the block above it (name, counters, avatar — the header's first child)
     UIView *top = header.subviews.firstObject;
     for (UIView *s in header.subviews) if (!s.hidden && s != plate && s.bounds.size.height > 40) { top = s; break; }
@@ -428,6 +435,11 @@ static void CLDBioPlate(id comp, UIView *header) {
     }
     UIView *under = bio && [bio isDescendantOfView:header] ? bio : adv;
     while (under && under.superview != header) under = under.superview;
+    // 25.12 (Saved 338629: an empty strip in the card where TikTok's chips are): the chip row can stand before the bio in the
+    // header (the bio came later), and a card right under the bio covered it
+    UIView *row = adv && [adv isDescendantOfView:header] ? adv : nil;
+    while (row && row.superview != header) row = row.superview;
+    if (row && under && [header.subviews indexOfObject:row] < [header.subviews indexOfObject:under]) under = row;
     if (plate.superview != header || (under && [header.subviews indexOfObject:plate] > [header.subviews indexOfObject:under])) {
         [plate removeFromSuperview];
         if (under) [header insertSubview:plate belowSubview:under]; else [header insertSubview:plate atIndex:0];
@@ -481,7 +493,10 @@ static void CLDBioPlate(id comp, UIView *header) {
     // 2.1.58 (owner's photo 2: «капсулы с тг, рекомендовано и т. д. при листании не должны выходить за капсулу»): the row of
     // chips (TikTok's own list, wider than the card) is cut at the card's sides, 10 pt in, like icons scrolled under a
     // folder's edge. The mask is on the component's container, which does not scroll.
-    if ([adv isKindOfClass:UIView.class] && [adv isDescendantOfView:header]) {
+    // 25.12: a row that is not in the card (nothing of it to be seen yet) is not cut by it: the card's edge hid it whole
+    if (CGRectIsNull(chips)) {
+        if ([adv isKindOfClass:UIView.class] && [adv.layer.mask.name isEqualToString:@"cld.chipsMask"]) adv.layer.mask = nil;
+    } else if ([adv isKindOfClass:UIView.class] && [adv isDescendantOfView:header]) {
         CGRect inAdv = [header convertRect:f toView:adv];
         CALayer *m = adv.layer.mask;
         if (![m.name isEqualToString:@"cld.chipsMask"]) {
@@ -516,6 +531,12 @@ static void CLDLookApply(id comp) {
         if ([box isKindOfClass:UIView.class]) cta = box;
         if (cta) CLDStyleButtons(cta);
     } @catch (__unused NSException *e) {}
+}
+
+// the mod's chips have just been put into the bio (CLDRecPlaque.x): the card is measured again in the same pass
+void CLDProfileLookAgain(UIView *header) {
+    CLDHeaderParts *p = objc_getAssociatedObject(header, kPartsKey);
+    if (p.comp) CLDLookApply(p.comp);
 }
 
 %group Look
@@ -669,19 +690,54 @@ static void CLDGridGuardSoon(UIViewController *vc) {
 // 23.12 (owner's photo, Saved 336680: the tops of the bio's first line cut off): TikTok holds the bio's lines at 17 pt (21 in
 // its other layout) whatever the font; the app-wide font at the owner's size needs more, and what stood over the line fell
 // outside the label. The line gets the font's own height. The same attributes measure the text, so the header grows with it.
+// 24.12 (Saved 338011, 338012: the tops still cut): those attributes only measure. What is drawn gets its own paragraph style,
+// with the same 17 pt, from TikTok's helper; both go through here now, and a line is as high as its tallest letter (a letter
+// or an emoji from another face stands higher than the font itself).
+static CGFloat CLDBioLineNeed(NSAttributedString *a, UIFont *f) {
+    CGFloat need = MAX(f.lineHeight, CLDFontAdjusted(f).lineHeight);
+    if (a.length) {
+        CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)a);
+        if (line) {
+            CGFloat up = 0, down = 0;
+            CTLineGetTypographicBounds(line, &up, &down, NULL);
+            CFRelease(line);
+            if (up + down > need + 1.5) need = MIN(up + down, need * 1.8);
+        }
+    }
+    return ceil(need);
+}
+static NSParagraphStyle *CLDBioRoomyStyle(NSParagraphStyle *p, CGFloat need) {
+    if (![p isKindOfClass:NSParagraphStyle.class] || p.maximumLineHeight <= 0 || need <= p.maximumLineHeight + 0.5) return nil;
+    NSMutableParagraphStyle *mine = [p mutableCopy];
+    mine.maximumLineHeight = need;
+    mine.minimumLineHeight = MAX(p.minimumLineHeight, need - 0.0001);
+    return mine;
+}
+%group BioDrawn
+%hook TTKProfileBioSignatureMentionHelper
++ (id)p_applyBasicAttributesTo:(id)text {
+    id made = %orig;
+    if (![made isKindOfClass:NSAttributedString.class] || ![(NSAttributedString *)made length]) return made;
+    NSAttributedString *a = made;
+    UIFont *f = [a attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
+    if (![f isKindOfClass:UIFont.class]) return made;
+    NSParagraphStyle *mine = CLDBioRoomyStyle([a attribute:NSParagraphStyleAttributeName atIndex:0 effectiveRange:NULL], CLDBioLineNeed(a, f));
+    if (!mine) return made;
+    NSMutableAttributedString *m = [a mutableCopy];
+    [m addAttribute:NSParagraphStyleAttributeName value:mine range:NSMakeRange(0, m.length)];
+    return m;
+}
+%end
+%end
 %group BioLines
 %hook TTKProfileBIOSignatureComponent
 - (id)p_getFontAttributes {
     NSDictionary *d = %orig;
     if (![d isKindOfClass:NSDictionary.class]) return d;
-    NSParagraphStyle *p = d[NSParagraphStyleAttributeName];
     UIFont *f = d[NSFontAttributeName];
-    if (![p isKindOfClass:NSParagraphStyle.class] || ![f isKindOfClass:UIFont.class] || p.maximumLineHeight <= 0) return d;
-    CGFloat need = ceil(CLDFontAdjusted(f).lineHeight);
-    if (need <= p.maximumLineHeight + 0.5) return d;
-    NSMutableParagraphStyle *mine = [p mutableCopy];
-    mine.maximumLineHeight = need;
-    mine.minimumLineHeight = MAX(p.minimumLineHeight, need - 0.0001);
+    if (![f isKindOfClass:UIFont.class]) return d;
+    NSParagraphStyle *mine = CLDBioRoomyStyle(d[NSParagraphStyleAttributeName], CLDBioLineNeed(nil, f));
+    if (!mine) return d;
     NSMutableDictionary *m = [d mutableCopy];
     m[NSParagraphStyleAttributeName] = mine;
     return m;
@@ -732,6 +788,9 @@ static void CLDGridGuardSoon(UIViewController *vc) {
         Method fa = class_getInstanceMethod(NSClassFromString(@"TTKProfileBIOSignatureComponent"), NSSelectorFromString(@"p_getFontAttributes"));
         const char *ft = fa ? method_getTypeEncoding(fa) : NULL;
         if (ft && ft[0] == '@') %init(BioLines);
+        Method dr = class_getClassMethod(NSClassFromString(@"TTKProfileBioSignatureMentionHelper"), NSSelectorFromString(@"p_applyBasicAttributesTo:"));
+        const char *dt = dr ? method_getTypeEncoding(dr) : NULL;
+        if (dt && dt[0] == '@') %init(BioDrawn);
         if (a && b && c && a[0] == 'd' && b[0] == 'd' && strncmp(c, "{UIEdgeInsets=dddd}", 19) == 0) %init(BioSides);
         else CLDLog(@"profile look: bio side padding not found in this TikTok (%s / %s / %s)", a ?: "-", b ?: "-", c ?: "-");
     }

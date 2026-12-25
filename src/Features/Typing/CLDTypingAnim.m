@@ -17,6 +17,7 @@ UIFont *CLDFontAdjusted(UIFont *f);
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import "CLDSettings.h"
+#import "CLDLogger.h"
 
 static const void *kPrevTextKey = &kPrevTextKey;
 static const void *kPrevAttrKey = &kPrevAttrKey;   // the styled text before the change (deleted glyphs)
@@ -52,6 +53,16 @@ static const void *kSavedMaskKey = &kSavedMaskKey;
 // space and masked a view that does not draw the text, so in search the copy flew in
 // beside the real letters (owner's video). No canvas found → no effect.
 + (UIView *)canvasOf:(UIView *)space {
+    // 25.12 (Saved 338252: «текст как будто тяжело печатается»): looked for once a field, not three walks on every letter
+    static __weak UIView *ofSpace, *found;
+    UIView *known = found;
+    if (known && ofSpace == space && known.window && [known isDescendantOfView:space]) return known;
+    known = [self findCanvasOf:space];
+    ofSpace = space;
+    found = known;
+    return known;
+}
++ (UIView *)findCanvasOf:(UIView *)space {
     for (NSString *want in @[@"TextLayoutCanvasView", @"TextContainerView", @"TextFieldCanvasView"]) {
         NSMutableArray<UIView *> *level = [NSMutableArray arrayWithObject:space];
         for (int d = 0; d < 5 && level.count; d++) {
@@ -73,6 +84,44 @@ static const void *kSavedMaskKey = &kSavedMaskKey;
 
 + (NSAttributedString *)attributedOf:(UIView *)input {
     return [input isKindOfClass:UITextField.class] ? ((UITextField *)input).attributedText : ((UITextView *)input).attributedText;
+}
+
+// 25.12 (Saved 338252: «текст … не применяется»): the keyboard shows the word it guesses in grey after the caret, and a field
+// holds that guess as marked text. It counted as text being composed, so no letter played while there was a guess on screen,
+// and a letter that had begun was cut off by the guess's own change; a guess that went turned to dust as if it had been
+// deleted. The field's text is what was typed: the guess is left out. NO: letters are being composed (Chinese, Japanese).
++ (BOOL)typedIn:(UIView *)input text:(NSString **)text styled:(NSAttributedString **)styled {
+    NSString *all = [self textOf:input];
+    NSAttributedString *at = [self attributedOf:input];
+    id<UITextInput> ti = (id<UITextInput>)input;
+    UITextRange *mark = ti.markedTextRange;
+    BOOL typed = YES;
+    if (mark && !mark.isEmpty) {
+        NSInteger from = [ti offsetFromPosition:ti.beginningOfDocument toPosition:mark.start], to = [ti offsetFromPosition:ti.beginningOfDocument toPosition:mark.end];
+        UITextRange *sel = ti.selectedTextRange;
+        NSInteger caret = sel ? [ti offsetFromPosition:ti.beginningOfDocument toPosition:sel.start] : to;
+        if (from >= 0 && to > from && caret <= from && to <= (NSInteger)all.length) {
+            NSRange guess = NSMakeRange((NSUInteger)from, (NSUInteger)(to - from));
+            if (at.length == all.length) {
+                NSMutableAttributedString *m = [at mutableCopy];
+                [m deleteCharactersInRange:guess];
+                at = m;
+            }
+            all = [all stringByReplacingCharactersInRange:guess withString:@""];
+        } else typed = NO;
+    }
+    *text = all;
+    *styled = at;
+    return typed;
+}
+// Why a letter came in plain, for a report (the first few of a run, never the text).
++ (void)plain:(UIView *)input why:(NSString *)why {
+    static NSMutableSet<NSString *> *told;
+    NSString *s = [NSString stringWithFormat:@"typing: plain in %@: %@", NSStringFromClass(input.class), why];
+    if (!told) told = [NSMutableSet set];
+    if (told.count >= 12 || [told containsObject:s]) return;
+    [told addObject:s];
+    CLDLog(@"%@", s);
 }
 
 + (void)updateMaskOf:(UIView *)canvas anims:(NSArray<CLDTypeAnim *> *)anims {
@@ -135,25 +184,35 @@ BOOL CLDInVideoEditor(UIView *v) {
 + (void)changed:(NSNotification *)n {
     UIView *input = n.object;
     if (![input isKindOfClass:UIView.class] || !input.window) return;
-    if (CLDInVideoEditor(input)) return;
+    static __weak UIView *asked;   // 25.12: the walk up to the editor once a field
+    static BOOL editor;
+    if (asked != input) { asked = input; editor = CLDInVideoEditor(input); }
+    if (editor) return;
     // 21.12 (Saved 332797, the DM hang while typing): with the effect off nothing is kept — the DM field's whole attributed
     // text (mentions, stickers) was copied twice on every letter for nothing
     NSInteger style = [self style];
     if (style <= 0) return;
-    NSString *now = [self textOf:input];
+    NSString *now = nil;
+    NSAttributedString *full = nil;
+    BOOL typed = [self typedIn:input text:&now styled:&full];
     NSString *was = objc_getAssociatedObject(input, kPrevTextKey) ?: @"";
     NSAttributedString *wasAttr = objc_getAssociatedObject(input, kPrevAttrKey);
     objc_setAssociatedObject(input, kPrevTextKey, now, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    objc_setAssociatedObject(input, kPrevAttrKey, [self attributedOf:input], OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(input, kPrevAttrKey, full, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    if (typed && [now isEqualToString:was]) return;   // only the guess or the colours changed: a letter on its way goes on
     id<UITextInput> ti = (id<UITextInput>)input;
     BOOL secure = [input respondsToSelector:@selector(isSecureTextEntry)] && [(id)input isSecureTextEntry];
     NSUInteger gone = now.length < was.length ? was.length - now.length : 0;
-    if (!secure && !ti.markedTextRange && gone > 0 && (gone <= 4 || ([self dust] && gone <= 400))) {
+    if (!secure && typed && gone > 0 && (gone <= 4 || ([self dust] && gone <= 400))) {
         [self deleted:input was:was wasAttr:wasAttr now:now style:style];
         return;
     }
     NSUInteger added = now.length > was.length ? now.length - was.length : 0;
-    if (secure || ti.markedTextRange || added == 0 || added > 4) { [self cancelAllOf:input]; return; }
+    if (secure || !typed || added == 0 || added > 4) {
+        if (!typed) [self plain:input why:@"being composed"];
+        [self cancelAllOf:input];
+        return;
+    }
     // Where it went in: after the common prefix; the rest must be the old tail.
     NSUInteger p = 0, max = was.length;
     while (p < max && [now characterAtIndex:p] == [was characterAtIndex:p]) p++;
@@ -165,9 +224,9 @@ BOOL CLDInVideoEditor(UIView *v) {
     UITextPosition *a = [ti positionFromPosition:ti.beginningOfDocument offset:(NSInteger)r.location];
     UITextPosition *b = a ? [ti positionFromPosition:a offset:(NSInteger)r.length] : nil;
     UITextRange *tr = (a && b) ? [ti textRangeFromPosition:a toPosition:b] : nil;
-    if (!tr) return;
+    if (!tr) { [self plain:input why:@"no range"]; return; }
     CGRect rect = [ti firstRectForRange:tr];
-    if (CGRectIsNull(rect) || CGRectIsInfinite(rect) || rect.size.width < 1 || rect.size.height < 1) return;
+    if (CGRectIsNull(rect) || CGRectIsInfinite(rect) || rect.size.width < 1 || rect.size.height < 1) { [self plain:input why:@"no place"]; return; }
     UIView *space = [ti respondsToSelector:@selector(textInputView)] ? ti.textInputView : input;   // rects are in here
     if (![space isKindOfClass:UIView.class] || ![space isDescendantOfView:input.window]) return;
     UIView *canvas = [self canvasOf:space];
@@ -176,12 +235,16 @@ BOOL CLDInVideoEditor(UIView *v) {
     // superview stayed where the letter had been).
     UIView *host = space;
     if (canvas && (host == canvas || [host isDescendantOfView:canvas])) host = canvas.superview;   // never under our own mask
-    if (!canvas || !host) return;
-    if (canvas.layer.mask && !objc_getAssociatedObject(canvas, kSavedMaskKey)) return;   // the app masks it: leave it
+    if (!canvas || !host) {
+        NSMutableArray *parts = [NSMutableArray array];
+        for (UIView *v in space.subviews) [parts addObject:NSStringFromClass(v.class)];
+        [self plain:input why:[NSString stringWithFormat:@"no view that draws the letters among %@", [parts componentsJoinedByString:@", "]]];
+        return;
+    }
+    if (canvas.layer.mask && !objc_getAssociatedObject(canvas, kSavedMaskKey)) { [self plain:input why:@"masked by the app"]; return; }   // leave it
 
     // The copy, laid on the real glyphs' baseline (from the caret, which spans the line's
     // ascender-to-descender box).
-    NSAttributedString *full = [self attributedOf:input];
     NSAttributedString *piece = r.location + r.length <= full.length ? [full attributedSubstringFromRange:r] : nil;
     UIFont *font = piece.length ? [piece attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] : nil;
     if (![font isKindOfClass:UIFont.class]) return;
@@ -216,7 +279,10 @@ BOOL CLDInVideoEditor(UIView *v) {
     [anims addObject:anim];
     [self updateMaskOf:canvas anims:anims];
 
+    static int told;
+    if (told++ < 2) CLDLog(@"typing: style %ld in %@, letters drawn by %@", (long)style, NSStringFromClass(input.class), NSStringFromClass(canvas.class));
     double dur = (style == 2 ? 0.34 : 0.3) / [self speed];
+    double seen = MIN(0.12, dur * 0.4);   // 25.12: a letter can be read long before it has come to rest; it faded in to the end
     __weak UIView *winput = input;
     [CATransaction begin];
     [CATransaction setCompletionBlock:^{ UIView *i = winput; if (i) [CLDTypingAnim finish:anim of:i]; else [anim.ghost removeFromSuperview]; }];
@@ -229,6 +295,7 @@ BOOL CLDInVideoEditor(UIView *v) {
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
         fade.fromValue = @0;
         fade.toValue = @1;
+        fade.duration = seen;
         fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
         CAAnimationGroup *g = [CAAnimationGroup animation];
         g.animations = @[ rise, fade ];
@@ -255,8 +322,9 @@ BOOL CLDInVideoEditor(UIView *v) {
             [parts addObject:rad];
         }
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        fade.fromValue = @0.15;
+        fade.fromValue = @0.25;
         fade.toValue = @1;
+        fade.duration = seen;
         [parts addObject:fade];
         CABasicAnimation *grow = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
         grow.fromValue = @1.12;
@@ -376,7 +444,7 @@ BOOL CLDInVideoEditor(UIView *v) {
     CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
     fade.fromValue = appear ? @0 : @1;
     fade.toValue = appear ? @1 : @0;
-    fade.duration = dur * (appear ? 0.5 : 1);
+    fade.duration = appear ? MIN(0.12, dur * 0.4) : dur;
     [parts addObject:fade];
     CAKeyframeAnimation *k = nil;
     if (style == 3) {
@@ -434,8 +502,11 @@ BOOL CLDInVideoEditor(UIView *v) {
         @try { (void)((UITextView *)input).layoutManager; } @catch (__unused NSException *e) {}
     }
     if ([self style] <= 0) return;
-    objc_setAssociatedObject(input, kPrevTextKey, [self textOf:input], OBJC_ASSOCIATION_COPY_NONATOMIC);
-    objc_setAssociatedObject(input, kPrevAttrKey, [self attributedOf:input], OBJC_ASSOCIATION_COPY_NONATOMIC);
+    NSString *text = nil;
+    NSAttributedString *styled = nil;
+    [self typedIn:input text:&text styled:&styled];
+    objc_setAssociatedObject(input, kPrevTextKey, text, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(input, kPrevAttrKey, styled, OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
 
 + (void)ended:(NSNotification *)n {

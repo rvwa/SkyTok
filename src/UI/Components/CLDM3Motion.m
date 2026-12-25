@@ -53,6 +53,14 @@ UIViewPropertyAnimator *CLDSpringRun(CLDSpringKind spring, void (^set)(void), vo
     return r;
 }
 
+void CLDMove(CLDSpringKind spring, CFTimeInterval seconds, CGFloat damping, void (^set)(void), void (^done)(void)) {
+    if (CLDTheme.shared.design == CLDDesignMaterial) { CLDSpringRun(spring, set, done); return; }
+    UIViewAnimationOptions o = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction;
+    void (^end)(BOOL) = done ? ^(__unused BOOL f) { done(); } : nil;
+    if (damping < 1) [UIView animateWithDuration:seconds delay:0 usingSpringWithDamping:damping initialSpringVelocity:0 options:o animations:set completion:end];
+    else [UIView animateWithDuration:seconds delay:0 options:o animations:set completion:end];
+}
+
 @interface CLDMenuClock : NSObject
 @end
 @implementation CLDMenuClock {
@@ -86,19 +94,104 @@ UIViewPropertyAnimator *CLDSpringRun(CLDSpringKind spring, void (^set)(void), vo
 
 void CLDMotionStop(NSObject *owner, NSString *key) {
     NSMutableDictionary *all = objc_getAssociatedObject(owner, &kCurves);
-    CLDMenuClock *c = all[key];
+    id c = all[key];
     [all removeObjectForKey:key];
     [c stop];
 }
-CGFloat CLDPageSide(CGFloat width, CGFloat usual) { return width > 640 + usual * 2 ? floor((width - 640) / 2) : usual; }
-void CLDMotionRun(NSObject *owner, NSString *key, CFTimeInterval seconds, void (^step)(CGFloat), void (^done)(void)) {
-    if (!owner) return;
-    CLDMotionStop(owner, key);
+static NSMutableDictionary *CLDRunning(NSObject *owner) {
     NSMutableDictionary *all = objc_getAssociatedObject(owner, &kCurves);
     if (!all) {
         all = [NSMutableDictionary dictionary];
         objc_setAssociatedObject(owner, &kCurves, all, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    return all;
+}
+
+const CGFloat CLDSpringOwnSpeed = CGFLOAT_MAX;
+@interface CLDMenuSpring : NSObject
+@end
+@implementation CLDMenuSpring {
+    @public
+    __weak NSObject *_owner;
+    NSString *_key;
+    double _off, _speed, _to, _w, _z, _near;   // how far from the end, units a second, the end, √stiffness, the damping ratio
+    CFTimeInterval _at;
+    void (^_step)(CGFloat);
+    void (^_done)(void);
+    CADisplayLink *_link;
+}
+// the damped oscillator's own solution over the time since the last frame, so a dropped frame changes nothing
+- (void)move:(double)t {
+    double x = _off, v = _speed, e = exp(-_z * _w * t);
+    if (_z < 1) {
+        double d = _w * sqrt(1 - _z * _z), b = (v + _z * _w * x) / d, c = cos(d * t), s = sin(d * t);
+        _off = e * (x * c + b * s);
+        _speed = e * ((b * d - _z * _w * x) * c - (x * d + _z * _w * b) * s);
+    } else {
+        double b = v + _w * x;
+        _off = e * (x + b * t);
+        _speed = e * (b - _w * (x + b * t));
+    }
+}
+- (void)tick:(CADisplayLink *)l {
+    NSObject *o = _owner;
+    if (!o) { [self stop]; return; }
+    double t = l.targetTimestamp - _at;
+    if (t > 0) { _at = l.targetTimestamp; [self move:MIN(t, 0.1)]; }
+    void (^step)(CGFloat) = _step;
+    if (fabs(_off) > _near || fabs(_speed) > _near * 60) { if (step) step(_to + _off); return; }
+    void (^done)(void) = _done;
+    double end = _to;
+    NSMutableDictionary *all = objc_getAssociatedObject(o, &kCurves);
+    if (all[_key] == self) [all removeObjectForKey:_key];
+    [self stop];
+    if (step) step(end);
+    if (done) done();
+}
+- (void)stop { [_link invalidate]; _link = nil; _step = nil; _done = nil; }
+@end
+
+void CLDSpringTo(NSObject *owner, NSString *key, CLDSpringKind spring, CGFloat now, CGFloat to, void (^step)(CGFloat), void (^done)(void)) {
+    CLDSpringToAt(owner, key, spring, now, to, CLDSpringOwnSpeed, step, done);
+}
+void CLDSpringToAt(NSObject *owner, NSString *key, CLDSpringKind spring, CGFloat now, CGFloat to, CGFloat speed, void (^step)(CGFloat), void (^done)(void)) {
+    if (!owner) return;
+    if (CLDMenuCalm() || UIAccessibilityIsReduceMotionEnabled()) {
+        CLDMotionStop(owner, key);
+        if (step) step(to);
+        if (done) done();
+        return;
+    }
+    id was = ((NSDictionary *)objc_getAssociatedObject(owner, &kCurves))[key];
+    double from = now, v = speed == CLDSpringOwnSpeed ? 0 : speed;
+    if ([was isKindOfClass:CLDMenuSpring.class]) {
+        CLDMenuSpring *s = was;
+        from = s->_to + s->_off;
+        if (speed == CLDSpringOwnSpeed) v = s->_speed;
+    }
+    CLDMotionStop(owner, key);
+    static const double K[6][2] = { { 0.6, 800 }, { 0.8, 380 }, { 0.8, 200 }, { 1, 3800 }, { 1, 1600 }, { 1, 800 } };
+    CLDMenuSpring *s = [CLDMenuSpring new];
+    s->_owner = owner;
+    s->_key = [key copy];
+    s->_to = to;
+    s->_off = from - to;
+    s->_speed = v;
+    s->_z = K[spring][0];
+    s->_w = sqrt(K[spring][1]);
+    s->_near = MAX(1e-4, 0.0015 * MAX(fabs(from - to), fabs(v) / s->_w));
+    s->_at = CACurrentMediaTime();
+    s->_step = [step copy];
+    s->_done = [done copy];
+    s->_link = [CADisplayLink displayLinkWithTarget:s selector:@selector(tick:)];
+    if (@available(iOS 15.0, *)) s->_link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+    CLDRunning(owner)[key] = s;
+    [s->_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+CGFloat CLDPageSide(CGFloat width, CGFloat usual) { return width > 640 + usual * 2 ? floor((width - 640) / 2) : usual; }
+void CLDMotionRun(NSObject *owner, NSString *key, CFTimeInterval seconds, void (^step)(CGFloat), void (^done)(void)) {
+    if (!owner) return;
+    CLDMotionStop(owner, key);
     CLDMenuClock *c = [CLDMenuClock new];
     c->_owner = owner;
     c->_key = [key copy];
@@ -108,6 +201,6 @@ void CLDMotionRun(NSObject *owner, NSString *key, CFTimeInterval seconds, void (
     c->_done = [done copy];
     c->_link = [CADisplayLink displayLinkWithTarget:c selector:@selector(tick:)];
     if (@available(iOS 15.0, *)) c->_link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
-    all[key] = c;
+    CLDRunning(owner)[key] = c;
     [c->_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }

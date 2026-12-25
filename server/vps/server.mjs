@@ -157,7 +157,7 @@ const isBadgesPath = (p) =>
   /^\/(me|sec|rec)\/\d{1,30}$/.test(p) || /^\/rebind\/\d{1,30}(\/ok)?$/.test(p) || /^\/img\/[A-Za-z0-9_-]{1,64}\.png$/.test(p) ||
   /^\/pimg\/[0-9a-f]{24}\.(jpg|png)$/.test(p) || p === "/promo/img" ||
   p === "/config.json" || p === "/promo" || p === "/promo.json" || p === "/promo/redeem" || p === "/grantlog.json" ||
-  /^\/promo\/[A-Za-z0-9-]{12,14}\/(revoke|takeback)$/.test(p) || /^\/grantlog\/\d{1,30}$/.test(p);
+  /^\/promo\/[A-Za-z0-9-]{12,14}\/(revoke|enable|takeback)$/.test(p) || /^\/grantlog\/\d{1,30}$/.test(p);
 
 // ---- static big files straight from disk ----------------------------------------------------------------
 const TYPES = { zip: "application/zip", ipa: "application/octet-stream", deb: "application/vnd.debian.binary-package", ttf: "font/ttf", otf: "font/otf" };
@@ -679,6 +679,23 @@ const skyidBadge = (give) => async (uid, id) => badgesQueue(async () => {
   await writeBadgesDoc({ BADGES }, doc);
   return true;
 });
+// many TikToks at once (skyid.mjs badgeRegistered): one write, one backup
+const skyidBadgeAll = (uids, id) => badgesQueue(async () => {
+  const doc = JSON.parse((await BADGES.get("badges")) || "{}"), at = Math.floor(Date.now() / 1000);
+  let given = 0;
+  for (const uid of uids) {
+    const e = doc[uid] && typeof doc[uid] === "object" ? doc[uid] : {};
+    e.badges = Array.isArray(e.badges) ? e.badges : [];
+    if (e.badges.includes(id)) continue;
+    e.badges.push(id);
+    e.grants = e.grants && typeof e.grants === "object" ? e.grants : {};
+    e.grants[id] = { by: "skyid", byName: "SkyID", at };
+    doc[uid] = e;
+    given++;
+  }
+  if (given) await writeBadgesDoc({ BADGES }, doc);
+  return given;
+});
 // 22.12 (owner: «сделай как в маргите все системы айди»): a badge the owner gave a SkyID is on all its TikToks, and a
 // TikTok linked later gets it too (the grant record is copied, so it still reads «Выдал @…»)
 async function skyidLinked(sky, uid) {
@@ -702,8 +719,9 @@ async function skyidLinked(sky, uid) {
 // redirect to it with the path and query. The API (/skyid/*) and the link URL the mod opens stay on skytok.site.
 const SKYID_HOST = /^[a-z0-9.-]{3,100}$/.test(process.env.SKYID_HOST || "") ? process.env.SKYID_HOST : "";
 const skyid = createSkyID({ dir: path.join(DATA, "skyid"), origin: PUBLIC_ORIGIN.origin, site: SKYID_HOST ? `https://${SKYID_HOST}` : PUBLIC_ORIGIN.origin, bot: process.env.TELEGRAM_BOT_USERNAME || "SkyTok_Robot",
-  modVerified: (uid, token) => accounts.modVerified(accountsEnv, uid, token), badge: { give: skyidBadge(true), take: skyidBadge(false) }, event,
+  modVerified: (uid, token) => accounts.modVerified(accountsEnv, uid, token), badge: { give: skyidBadge(true), take: skyidBadge(false), giveAll: skyidBadgeAll }, event,
   linked: (sky, uid) => skyidLinked(sky, uid) });
+skyid.badgeRegistered().then((n) => { if (n) console.log(`skyid: the badge given to ${n} TikToks of registered SkyIDs`); }, (e) => console.error("skyid badges:", e.message));
 const SKYID_SITE = { "id.html": "text/html; charset=utf-8", "privacy.html": "text/html; charset=utf-8", "about.html": "text/html; charset=utf-8", "terms.html": "text/html; charset=utf-8", "id.css": "text/css; charset=utf-8", "id.js": "text/javascript; charset=utf-8", "sky.svg": "image/svg+xml",
   "nunito-lat.woff2": "font/woff2", "nunito-cyr.woff2": "font/woff2", "jakarta-lat.woff2": "font/woff2" };
 // 20.12 (owner: «перенос значков на другой аккаунт… и разработчикам»): «Значки и награды» with the transfer, and apps

@@ -88,13 +88,14 @@ static void CLDRippleTouch(UIButton *b, NSSet<UITouch *> *touches) {
 // tiles, chips, sheet rows, the profile's capsules and buttons, the music mini player, the compose button — get the same
 // wave in every design, from the finger, inside their own shape. CLDRowView draws its own (with the hold morph);
 // switches, sliders and segmented controls keep the system's feedback. Decided once per class.
+// 24.12 (Saved 337741: «таббар мд3: убери эффект волны при нажатии»): not the tabs of the bar either: the reference's have none.
 static BOOL CLDOwnRippleClass(Class c) {
     static CFMutableDictionaryRef seen;
     if (!seen) seen = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
     const void *v = CFDictionaryGetValue(seen, (__bridge const void *)c);
     if (v) return v == (const void *)2;
     NSString *n = NSStringFromClass(c);
-    BOOL want = [n hasPrefix:@"CLD"] && ![n isEqualToString:@"CLDRowView"] && ![n containsString:@"Slider"] &&
+    BOOL want = [n hasPrefix:@"CLD"] && ![n isEqualToString:@"CLDRowView"] && ![n isEqualToString:@"CLDM3Item"] && ![n containsString:@"Slider"] &&
                 ![n containsString:@"Toggle"] && ![n containsString:@"Segment"] && ![n containsString:@"Switch"];
     CFDictionarySetValue(seen, (__bridge const void *)c, want ? (const void *)2 : (const void *)1);
     return want;

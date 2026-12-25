@@ -13,6 +13,7 @@
 
 void CLDAutoReportTouches(NSString *text);
 void CLDAutoReportSOS(NSString *text);
+NSString *CLDFontOdd(UIView *root);   // CLDFontHook.x
 BOOL CLDModDisabled(void);
 
 static NSString *CLDTWView(UIView *v) {
@@ -192,7 +193,8 @@ static void CLDTWScreenshot(void) {
         if (!w) for (UIWindow *x in UIApplication.sharedApplication.windows) if (x.isKeyWindow) { w = x; break; }
         CGPoint p = gLastTapW ? gLastTapP : CGPointMake(CGRectGetMidX(w.bounds), CGRectGetMidY(w.bounds));
         UIView *hit = w ? [w hitTest:p withEvent:nil] : nil;
-        CLDAutoReportSOS(CLDTWReport(@"SOS: two screenshots in 12 s (the user's freeze report), last tap", w, p, hit));
+        NSString *body = CLDTWReport(@"SOS: two screenshots in 12 s (the user's freeze report), last tap", w, p, hit), *odd = CLDFontOdd(w);
+        CLDAutoReportSOS(odd ? [body stringByAppendingFormat:@"-- texts not in the chosen font --\n%@", odd] : body);
         [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
     } @catch (__unused NSException *e) {}
 }

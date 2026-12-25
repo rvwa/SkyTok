@@ -11,6 +11,7 @@
 #import "CLDHostTheme.h"
 #import "CLDM3Foot.h"
 #import "CLDM3Motion.h"
+#import "CLDTouch.h"
 
 // 19.12 (owner, Saved 331892: «как в идеале должен выглядеть комментарий: красиво расположены бейджи»): 3 pt between badges,
 // as the reference sets each badge picture in the name's text (BadgeSpan, gap 3 dp).
@@ -806,8 +807,10 @@ static UIImage *CLDDotsShot(NSArray<UIColor *> *cols, CGFloat h) {
     CGFloat x = [t locationInView:self].x, h = self.bounds.size.height;
     NSUInteger i = 0;
     while (i < _visible && x + _scroll > [self widthOfFirst:i + 1 height:h] + CLDGap(h) / 2) i++;
-    if (_visible < _defs.count && i >= _visible) { [CLDBadgeCard showList:[_defs subarrayWithRange:NSMakeRange(_visible, _defs.count - _visible)]]; return; }   // the folded ones
-    [CLDBadgeCard showBadges:_defs startingAt:MIN(i, _defs.count - 1)];
+    BOOL folded = _visible < _defs.count && i >= _visible;
+    if (!folded) i = MIN(i, _defs.count - 1);
+    if (folded) { [CLDBadgeCard showList:[_defs subarrayWithRange:NSMakeRange(_visible, _defs.count - _visible)]]; return; }   // the folded ones
+    [CLDBadgeCard showBadges:_defs startingAt:i];
 }
 
 @end
@@ -860,6 +863,7 @@ UIImage *CLDBadgeIcon(CLDBadgeDef *d, CGFloat side) {
     UILabel *_pager;
     UIButton *_prev, *_next;
     BOOL _md, _closing;
+    NSMutableArray<UIView *> *_pictures;   // the badges of the page shown
 }
 static const NSUInteger kPerPage = 5;
 - (instancetype)initWithDefs:(NSArray<CLDBadgeDef *> *)defs frame:(CGRect)f {
@@ -929,7 +933,7 @@ static const NSUInteger kPerPage = 5;
         ok.layer.cornerRadius = 22;
         ok.layer.cornerCurve = kCACornerCurveContinuous;
         [ok.heightAnchor constraintEqualToConstant:_md ? 50 : 48].active = YES;
-        if (_md) { CLDM3DressButton(ok, YES); ok.layer.cornerRadius = 25; }
+        if (_md) CLDM3DressButton(ok, YES);
         [ok addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
         UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[title, _rows, pg, ok]];
         all.axis = UILayoutConstraintAxisVertical;
@@ -942,6 +946,11 @@ static const NSUInteger kPerPage = 5;
             [all.trailingAnchor constraintEqualToAnchor:_card.trailingAnchor constant:-24],
             [all.bottomAnchor constraintEqualToAnchor:_card.bottomAnchor constant:-20],
         ]];
+        for (NSNumber *way in @[@(UISwipeGestureRecognizerDirectionLeft), @(UISwipeGestureRecognizerDirectionRight)]) {
+            UISwipeGestureRecognizer *s = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(swipe:)];
+            s.direction = (UISwipeGestureRecognizerDirection)way.unsignedIntegerValue;
+            [_card addGestureRecognizer:s];
+        }
         [self fillPage];
     }
     return self;
@@ -949,6 +958,7 @@ static const NSUInteger kPerPage = 5;
 - (void)fillPage {
     CLDTheme *t = CLDTheme.shared;
     for (UIView *v in _rows.arrangedSubviews) [v removeFromSuperview];
+    _pictures = [NSMutableArray array];
     NSUInteger pages = MAX(1, (_defs.count + kPerPage - 1) / kPerPage);
     _page = MIN(_page, pages - 1);
     for (NSUInteger i = _page * kPerPage; i < MIN(_defs.count, (_page + 1) * kPerPage); i++) {
@@ -959,6 +969,7 @@ static const NSUInteger kPerPage = 5;
         icon.contentMode = UIViewContentModeScaleAspectFit;
         [icon.widthAnchor constraintEqualToConstant:40].active = YES;
         [icon.heightAnchor constraintEqualToConstant:40].active = YES;
+        [_pictures addObject:icon];
         UILabel *name = [UILabel new];
         name.text = d.title;
         name.font = [t bodyFontOfSize:16 weight:UIFontWeightBold];
@@ -997,15 +1008,19 @@ static const NSUInteger kPerPage = 5;
     _next.alpha = _next.enabled ? 1 : 0.35;
     [self setNeedsLayout];
 }
-- (void)prevPage { if (_page > 0) [self turnTo:_page - 1]; }
-- (void)nextPage { [self turnTo:_page + 1]; }
-// The next page's words fade over the last ones while the card takes its new height.
-- (void)turnTo:(NSUInteger)page {
-    _page = page;
-    [[UISelectionFeedbackGenerator new] selectionChanged];
-    [UIView transitionWithView:_rows duration:0.2 options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
-                    animations:^{ [self fillPage]; [self->_rows layoutIfNeeded]; } completion:nil];
-    CLDSpringRun(CLDSpringDefault, ^{ [self setNeedsLayout]; [self layoutIfNeeded]; }, nil);
+- (void)prevPage { [self turn:NO]; }
+- (void)nextPage { [self turn:YES]; }
+- (void)swipe:(UISwipeGestureRecognizer *)s { [self turn:s.direction == UISwipeGestureRecognizerDirectionLeft]; }
+- (void)turn:(BOOL)forward {
+    if (forward ? (_page + 1) * kPerPage >= _defs.count : _page == 0) return;
+    _page += forward ? 1 : -1;
+    CLDHapticSelect();
+    CLDCardTurn(_rows, forward, ^{
+        [self fillPage];
+        [self->_rows layoutIfNeeded];
+        // the card takes the page's height while the page comes in
+        CLDSpringRun(CLDSpringDefault, ^{ [self setNeedsLayout]; [self layoutIfNeeded]; }, nil);
+    });
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -1017,20 +1032,14 @@ static const NSUInteger kPerPage = 5;
 }
 - (void)present {
     self.accessibilityViewIsModal = YES;
-    if (_md) { CLDHostThemeKeep(self); CLDM3DialogIn(_dim, _card); return; }
-    _dim.alpha = 0; _card.alpha = 0;
-    _card.transform = CGAffineTransformMakeScale(0.9, 0.9);
-    [UIView animateWithDuration:0.28 animations:^{ self->_dim.alpha = 1; self->_card.alpha = 1; }];
-    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.88 initialSpringVelocity:0 options:0
-                     animations:^{ self->_card.transform = CGAffineTransformIdentity; } completion:nil];
+    if (_md) CLDHostThemeKeep(self);
+    CLDCardOpen(_dim, _card, _pictures);
 }
 - (void)close {
     if (_closing) return;
     _closing = YES;
     self.userInteractionEnabled = NO;
-    if (_md) { CLDM3DialogOut(_dim, _card, ^{ [self removeFromSuperview]; }); return; }
-    [UIView animateWithDuration:0.18 animations:^{ self->_dim.alpha = 0; self->_card.alpha = 0; self->_card.transform = CGAffineTransformMakeScale(0.94, 0.94); }
-                     completion:^(__unused BOOL f) { [self removeFromSuperview]; }];
+    CLDCardClose(_dim, _card, ^{ [self removeFromSuperview]; });
 }
 - (BOOL)accessibilityPerformEscape { [self close]; return YES; }
 @end

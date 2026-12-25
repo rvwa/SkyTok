@@ -1,5 +1,6 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 #import "CLDM3Pictures.h"
+#import "CLDM3Foot.h"
 #import "CLDM3Home.h"
 #import "CLDM3Motion.h"
 #import "CLDMenuFont.h"
@@ -78,7 +79,7 @@ static void Move(UIView *v, BOOL animated, void (^b)(void)) {
     Told(v, was, YES);
 }
 
-#pragma mark - the ground
+#pragma mark - a picture
 
 @interface CLDM3Picture ()
 @property (nonatomic) CLDM3Pic kind;
@@ -90,34 +91,21 @@ static void Move(UIView *v, BOOL animated, void (^b)(void)) {
 @end
 @interface CLDPicWho : CLDM3Picture @end
 @interface CLDPicNick : CLDM3Picture @end
-@interface CLDPicPhone : CLDM3Picture @end
 @interface CLDPicStreak : CLDM3Picture @end
-@interface CLDPicNotices : CLDM3Picture @end
-@interface CLDPicChats : CLDM3Picture @end
-@interface CLDPicWave : CLDM3Picture @end
 @interface CLDPicKonata : CLDM3Picture @end
 @interface CLDPicFall : CLDM3Picture @end
-@interface CLDPicThanks : CLDM3Picture @end
-@interface CLDPicFile : CLDM3Picture @end
+@interface CLDPicFeed : CLDM3Picture @end
 
-@implementation CLDM3Picture {
-    CAGradientLayer *_ground;
-    NSMutableArray<CAShapeLayer *> *_cookies;
-}
+@implementation CLDM3Picture
 + (instancetype)of:(CLDM3Pic)kind {
     Class c = CLDPicWho.class;
     switch (kind) {
         case CLDM3PicWho: case CLDM3PicBadges: case CLDM3PicFont: c = CLDPicWho.class; break;
         case CLDM3PicNick: c = CLDPicNick.class; break;
-        case CLDM3PicPhone: c = CLDPicPhone.class; break;
         case CLDM3PicStreak: c = CLDPicStreak.class; break;
-        case CLDM3PicNotices: c = CLDPicNotices.class; break;
-        case CLDM3PicChats: c = CLDPicChats.class; break;
-        case CLDM3PicWave: c = CLDPicWave.class; break;
         case CLDM3PicKonata: case CLDM3PicScream: case CLDM3PicAlarm: case CLDM3PicKonataOne: c = CLDPicKonata.class; break;
         case CLDM3PicFall: c = CLDPicFall.class; break;
-        case CLDM3PicThanks: c = CLDPicThanks.class; break;
-        case CLDM3PicFile: c = CLDPicFile.class; break;
+        case CLDM3PicFeed: c = CLDPicFeed.class; break;
     }
     CLDM3Picture *p = [[c alloc] initWithFrame:CGRectMake(0, 0, 360, 180)];
     p.kind = kind;
@@ -127,35 +115,24 @@ static void Move(UIView *v, BOOL animated, void (^b)(void)) {
 }
 - (CGFloat)height {
     switch (self.kind) {
-        case CLDM3PicWho: return 186;
-        case CLDM3PicBadges: return 172;
-        case CLDM3PicNick: return 148;
-        case CLDM3PicFont: return 138;
-        case CLDM3PicPhone: return 263;
-        case CLDM3PicStreak: case CLDM3PicScream: case CLDM3PicAlarm: return 183;
-        case CLDM3PicKonataOne: return 400;
-        case CLDM3PicNotices: return 197;
-        case CLDM3PicChats: return 187;
-        case CLDM3PicWave: return 161;
-        case CLDM3PicKonata: return 180;
-        case CLDM3PicFall: return 175;
-        case CLDM3PicThanks: return 220;
-        case CLDM3PicFile: return 188;
+        case CLDM3PicWho: return 164;
+        case CLDM3PicBadges: return 150;
+        case CLDM3PicNick: return 88;
+        case CLDM3PicFont: return 116;
+        case CLDM3PicStreak: return 183;
+        case CLDM3PicScream: case CLDM3PicAlarm: case CLDM3PicKonataOne: return 160;
+        case CLDM3PicKonata: return 148;
+        case CLDM3PicFall: return 140;
+        case CLDM3PicFeed: return 150;
     }
-    return 180;
+    return 148;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
-    self.layer.cornerRadius = 24;
-    self.layer.cornerCurve = kCACornerCurveContinuous;
     self.clipsToBounds = YES;
     self.userInteractionEnabled = NO;
     self.isAccessibilityElement = YES;
     self.accessibilityTraits = UIAccessibilityTraitImage;
-    _ground = [CAGradientLayer layer];
-    [self.layer addSublayer:_ground];
-    _cookies = [NSMutableArray array];
-    for (int i = 0; i < 4; i++) { CAShapeLayer *c = [CAShapeLayer layer]; [_cookies addObject:c]; [self.layer addSublayer:c]; }
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(changed:) name:CLDSettingsDidChangeNotification object:nil];
     return self;
 }
@@ -173,26 +150,10 @@ static void Move(UIView *v, BOOL animated, void (^b)(void)) {
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     if (self.window && [self read]) [self setNeedsLayout];
-    [self turn:self.window != nil];
     [self live:self.window != nil];
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
-    BOOL thanks = self.kind == CLDM3PicThanks, light = CLDTheme.shared.menuLight;
-    const CGRect at[4] = { { { -64, H - 129 }, { 182, 182 } }, { { W - 114, -64 }, { 163, 163 } }, { { 47, 20 }, { 39, 39 } }, { { W - 75, H - 49 }, { 38, 38 } } };
-    const CGFloat day[4] = { 0.198, 0.242, 0.286, 0.33 }, night[4] = { 0.09, 0.11, 0.13, 0.15 };
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _ground.frame = self.bounds;
-    _ground.colors = @[(id)Role(thanks ? CLDRoleHeroStart : CLDRolePreviewStart).CGColor, (id)Role(thanks ? CLDRoleHeroEnd : CLDRolePreviewEnd).CGColor];
-    for (int i = 0; i < 4; i++) {
-        _cookies[i].bounds = (CGRect){ CGPointZero, at[i].size };   // it carries a turn: placed by its middle
-        _cookies[i].position = CGPointMake(CGRectGetMidX(at[i]), CGRectGetMidY(at[i]));
-        _cookies[i].path = CLDCookiePath(at[i].size.width, 10).CGPath;
-        _cookies[i].fillColor = [UIColor colorWithWhite:1 alpha:light ? day[i] : night[i]].CGColor;
-    }
-    [CATransaction commit];
     self.accessibilityLabel = [self saying];
     [UIView performWithoutAnimation:^{ [self place]; }];
     [self live:self.window != nil];
@@ -205,27 +166,19 @@ static void Move(UIView *v, BOOL animated, void (^b)(void)) {
 - (void)build {}
 - (void)place {}
 - (BOOL)read { return NO; }
-// The four shapes of the ground turn as slowly as the sky's (3.6° a second) while the picture is on the screen.
-- (void)turn:(BOOL)on {
-    const CGFloat speed[4] = { 2.25, -3.15, 3.6, -3.6 };
-    static CFTimeInterval born;   // one clock: a picture made anew goes on from where the last one stood
-    if (!born) born = CACurrentMediaTime();
-    for (int i = 0; i < 4; i++) {
-        CALayer *c = _cookies[i];
-        if (!on || CLDMenuCalm() || [CLDSettings.shared perfMode]) { [c removeAnimationForKey:@"cld.turn"]; continue; }
-        if ([c animationForKey:@"cld.turn"]) continue;
-        CABasicAnimation *t = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-        t.byValue = @(speed[i] > 0 ? M_PI * 2 : -M_PI * 2);
-        t.duration = 360 / fabs(speed[i]);
-        t.repeatCount = HUGE_VALF;
-        t.removedOnCompletion = NO;
-        t.beginTime = [c convertTime:born fromLayer:nil];
-        if (@available(iOS 15.0, *)) t.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
-        [c addAnimation:t forKey:@"cld.turn"];
-    }
-}
 - (void)live:(__unused BOOL)on {}
 - (NSString *)saying { return CLDL(@"Предпросмотр"); }
+// What moves through the picture goes out softly at its edges: it has no ground to be cut by.
+- (void)fadeOut:(BOOL)sideways {
+    CAGradientLayer *g = [self.layer.mask isKindOfClass:CAGradientLayer.class] ? (CAGradientLayer *)self.layer.mask : [CAGradientLayer layer];
+    CGFloat at = 16 / MAX(33, sideways ? self.bounds.size.width : self.bounds.size.height);
+    g.frame = self.bounds;
+    g.colors = @[(id)UIColor.clearColor.CGColor, (id)UIColor.blackColor.CGColor, (id)UIColor.blackColor.CGColor, (id)UIColor.clearColor.CGColor];
+    g.locations = @[@0, @(at), @(1 - at), @1];
+    g.startPoint = sideways ? CGPointMake(0, 0.5) : CGPointMake(0.5, 0);
+    g.endPoint = sideways ? CGPointMake(1, 0.5) : CGPointMake(0.5, 1);
+    self.layer.mask = g;
+}
 // The nick given as a view, kept inside the picture.
 - (void)seatTitle:(CGFloat)centre {
     UIView *t = self.title;
@@ -245,31 +198,31 @@ static void Move(UIView *v, BOOL animated, void (^b)(void)) {
     BOOL small = self.kind == CLDM3PicBadges;
     _art = [CLDAvatarArt art];
     [self addSubview:_art];
-    _name = Words(self, nil, small ? 21 : 22, small ? 760 : 780, Role(CLDRoleOnSurface), NSTextAlignmentCenter);
-    _at = Words(self, nil, small ? 13.5 : 14, small ? 430 : 480, Role(CLDRoleOnContainer), NSTextAlignmentCenter);
+    _name = Words(self, nil, small ? 21 : 22, 700, Role(CLDRoleOnSurface), NSTextAlignmentCenter);
+    _at = Words(self, nil, 14, 400, Role(CLDRoleOnSurfaceVariant), NSTextAlignmentCenter);
 }
 - (void)place {
     BOOL small = self.kind == CLDM3PicBadges;
     CGFloat W = self.bounds.size.width, d = small ? 64 : 80;
     if (self.kind == CLDM3PicFont) {
         _art.picture = self.avatar;
-        _art.frame = CGRectMake(0, 1, W, 62 + 24);
+        _art.frame = CGRectMake(0, -6, W, 62 + 24);
         _name.text = self.nick;
         _name.hidden = self.title != nil;
         _at.hidden = YES;
-        Stand(_name, 16, 101, W - 32);
-        [self seatTitle:101];
+        Stand(_name, 16, 94, W - 32);
+        [self seatTitle:94];
         return;
     }
     _art.picture = self.avatar;
     _art.frameID = self.frameID;
-    _art.frame = CGRectMake(0, (small ? 22 : 23) - 12, W, d + 24);   // the drawing keeps 12 above and below the avatar
+    _art.frame = CGRectMake(0, 0, W, d + 24);   // the drawing keeps 12 above and below the avatar
     _name.text = self.nick;
     _at.text = self.handle;
     _name.hidden = self.title != nil;
-    Stand(_name, 16, small ? 112 : 129, W - 32);
-    [self seatTitle:small ? 112 : 129];
-    Stand(_at, 16, small ? 141 : 154, W - 32);
+    Stand(_name, 16, small ? 102 : 118, W - 32);
+    [self seatTitle:small ? 102 : 118];
+    Stand(_at, 16, small ? 130 : 144, W - 32);
 }
 - (NSString *)saying { return [NSString stringWithFormat:@"%@, %@ %@", CLDL(@"Предпросмотр"), self.nick ?: @"", self.handle ?: @""]; }
 @end
@@ -277,7 +230,7 @@ static void Move(UIView *v, BOOL animated, void (^b)(void)) {
 @implementation CLDPicNick {
     UILabel *_name;
 }
-- (void)build { _name = Words(self, nil, 29, 800, Role(CLDRoleOnSurface), NSTextAlignmentCenter); }
+- (void)build { _name = Words(self, nil, 28, 700, Role(CLDRoleOnSurface), NSTextAlignmentCenter); }
 - (void)place {
     _name.text = self.nick;
     _name.hidden = self.title != nil;
@@ -285,44 +238,6 @@ static void Move(UIView *v, BOOL animated, void (^b)(void)) {
     [self seatTitle:self.bounds.size.height / 2];
 }
 - (NSString *)saying { return [NSString stringWithFormat:@"%@, %@", CLDL(@"Предпросмотр"), self.nick ?: @""]; }
-@end
-
-#pragma mark - 15: the feed
-
-@implementation CLDPicPhone {
-    CLDPhoneArt *_phone;
-    NSMutableArray<UIView *> *_glow;
-    BOOL _ambient;
-}
-- (void)build {
-    _glow = [NSMutableArray array];
-    for (int i = 0; i < 6; i++) {
-        UIView *g = [UIView new];
-        g.layer.cornerRadius = 36;
-        g.layer.cornerCurve = kCACornerCurveContinuous;
-        g.backgroundColor = [CLDTheme colorFromHex:0x93B7FF];
-        [self addSubview:g];
-        [_glow addObject:g];
-    }
-    _phone = [CLDPhoneArt art];
-    [self addSubview:_phone];
-}
-- (BOOL)read {
-    BOOL a = [CLDSettings.shared boolForKey:@"video.ambient"], ch = a != _ambient;
-    _ambient = a;
-    return ch;
-}
-- (void)place {
-    CGFloat W = self.bounds.size.width;
-    CGRect p = CGRectMake((W - 114) / 2, 17, 114, 229);
-    _phone.avatar = self.avatar;
-    _phone.frame = CGRectMake(0, 7, W, 249);   // the drawing keeps 10 above and below the phone
-    for (int i = 0; i < 6; i++) {
-        _glow[i].frame = CGRectInset(p, -(26 - 5 * i), -(11 - 4 * i));
-        _glow[i].alpha = _ambient ? 0.105 : 0;
-    }
-}
-- (NSString *)saying { return CLDL(@"Как выглядит лента"); }
 @end
 
 #pragma mark - 18: the streak
@@ -406,142 +321,6 @@ static void Move(UIView *v, BOOL animated, void (^b)(void)) {
 }
 @end
 
-#pragma mark - 21: the notices
-
-static NSString *const kHide[4] = { @"notices.hideLikes", @"notices.hideComments", @"notices.hideFollows", @"notices.hideMentions" };
-@implementation CLDPicNotices {
-    NSMutableArray<UIView *> *_rows;
-    NSMutableArray<UIImageView *> *_marks;
-    NSMutableArray<UILabel *> *_words;
-    UILabel *_none;
-    BOOL _hidden[4];
-}
-- (void)build {
-    NSArray *g = @[@"heart.fill", @"bubble.left.and.bubble.right", @"person.fill.badge.plus", @"at"];
-    NSArray *w = @[CLDL(@"Твоё видео понравилось"), CLDL(@"Новый комментарий"), CLDL(@"Новый подписчик"), CLDL(@"Тебя отметили")];
-    _rows = [NSMutableArray array]; _marks = [NSMutableArray array]; _words = [NSMutableArray array];
-    for (NSUInteger i = 0; i < 4; i++) {
-        UIView *r = [UIView new];
-        r.layer.cornerRadius = 18;
-        r.layer.cornerCurve = kCACornerCurveContinuous;
-        r.backgroundColor = Role(CLDRoleContainerHigh);
-        [self addSubview:r];
-        [_rows addObject:r];
-        UIImageView *m = Pic(r, [UIImage cld_glyph:g[i] box:24]);
-        m.tintColor = Role(CLDRolePrimary);
-        [_marks addObject:m];
-        [_words addObject:Words(r, w[i], 15, 600, Role(CLDRoleOnSurface), NSTextAlignmentLeft)];
-    }
-    _none = Words(self, CLDL(@"Уведомления скрыты"), 16, 600, Role(CLDRoleOnContainer), NSTextAlignmentCenter);
-}
-- (BOOL)read {
-    BOOL ch = NO;
-    for (int i = 0; i < 4; i++) { BOOL h = [CLDSettings.shared boolForKey:kHide[i]]; if (h != _hidden[i]) ch = YES; _hidden[i] = h; }
-    return ch;
-}
-- (void)place {
-    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
-    NSInteger n = 0, at = 0;
-    for (int i = 0; i < 4; i++) if (!_hidden[i]) n++;
-    CGFloat h = MIN(55, floor((H - 24 - 4 * MAX(0, n - 1)) / MAX(1, n))), top = (H - (h * n + 4 * MAX(0, n - 1))) / 2;
-    for (int i = 0; i < 4; i++) {
-        UIView *r = _rows[i];
-        CGFloat y = top + (h + 4) * at;
-        r.frame = CGRectMake(12, MIN(y, H - h - 12), W - 24, h);   // a hidden one goes where it stood
-        r.alpha = _hidden[i] ? 0 : 1;
-        _marks[i].frame = CGRectMake(13, (h - 24) / 2, 24, 24);
-        Stand(_words[i], 50, h / 2, W - 24 - 50 - 14);
-        if (!_hidden[i]) at++;
-    }
-    Stand(_none, 16, H / 2, W - 32);
-    _none.alpha = n ? 0 : 1;
-}
-- (NSString *)saying {
-    NSMutableArray *s = [NSMutableArray arrayWithObject:CLDL(@"Предпросмотр")];
-    for (int i = 0; i < 4; i++) if (!_hidden[i] && _words.count == 4) [s addObject:_words[i].text];
-    return [s componentsJoinedByString:@", "];
-}
-@end
-
-#pragma mark - 33: the inbox
-
-@implementation CLDPicChats {
-    UIView *_card[2], *_logo;
-    UIImageView *_face[2], *_cloud;
-    UILabel *_who[2], *_said[2], *_count;
-    BOOL _new;
-}
-- (void)build {
-    for (int i = 0; i < 2; i++) {
-        _card[i] = [UIView new];
-        _card[i].layer.cornerCurve = kCACornerCurveContinuous;
-        [self addSubview:_card[i]];
-        _who[i] = Words(_card[i], i ? nil : @"SkyTok", 16, 680, Role(CLDRoleOnSurface), NSTextAlignmentLeft);
-        _said[i] = Words(_card[i], i ? CLDL(@"Печатает…") : CLDL(@"Вышло обновление"), 14, 440, i ? Role(CLDRolePrimary) : Role(CLDRoleOnSurfaceVariant), NSTextAlignmentLeft);
-    }
-    _logo = [UIView new];
-    _logo.layer.cornerRadius = 25;
-    _logo.backgroundColor = UIColor.blackColor;
-    [_card[0] addSubview:_logo];
-    _cloud = Pic(_logo, [UIImage cld_glyph:@"cloud.fill" box:32]);
-    _cloud.tintColor = UIColor.whiteColor;
-    _face[1] = Pic(_card[1], nil);
-    _face[1].contentMode = UIViewContentModeScaleAspectFill;
-    _face[1].layer.cornerRadius = 25;
-    _face[1].clipsToBounds = YES;
-    _count = Words(_card[0], @"1", 13, 650, Role(CLDRoleOnPrimary), NSTextAlignmentCenter);
-    _count.backgroundColor = Role(CLDRolePrimary);
-    _count.layer.cornerRadius = 12.5;
-    _count.clipsToBounds = YES;
-}
-- (BOOL)read {
-    id v = [CLDSettings.shared objectForKey:@"inbox.m3"];
-    BOOL n = !v || [v boolValue], ch = n != _new;
-    _new = n;
-    return ch;
-}
-- (void)place {
-    CGFloat W = self.bounds.size.width;
-    // the Material inbox: every chat on a card of its own; TikTok's: a plain list
-    for (int i = 0; i < 2; i++) {
-        _card[i].frame = CGRectMake(12, 12 + 83 * i, W - 24, 79);
-        _card[i].layer.cornerRadius = _new ? 20 : 0;
-        _card[i].backgroundColor = _new ? Role(CLDRoleContainerHigh) : [Role(CLDRoleContainerHigh) colorWithAlphaComponent:0];
-        CGFloat x = _new ? 75 : 67;
-        Stand(_who[i], x, 29, W - 24 - x - 56);
-        Stand(_said[i], x, 51, W - 24 - x - 56);
-    }
-    _logo.frame = CGRectMake(_new ? 13 : 5, 14, 50, 50);
-    _cloud.frame = CGRectMake(9, 9, 32, 32);
-    _face[1].frame = _logo.frame;
-    _face[1].image = self.avatar;
-    _who[1].text = self.nick;
-    _count.frame = CGRectMake(W - 24 - 21 - 25, 27, 25, 25);
-}
-@end
-
-#pragma mark - 23: the diary
-
-static const uint8_t kBar[36] = { 9, 27, 46, 15, 67, 88, 28, 75, 95, 34, 53, 61, 23, 17, 16, 23, 31, 73, 55, 40, 99, 71, 32, 83, 57, 16, 34, 15, 10, 39, 56, 13, 75, 91, 24, 77 };
-@implementation CLDPicWave {
-    NSMutableArray<UIView *> *_bars;
-}
-- (void)build {
-    _bars = [NSMutableArray array];
-    for (int i = 0; i < 36; i++) {
-        UIView *b = [UIView new];
-        b.layer.cornerRadius = 2.5;
-        b.backgroundColor = Role(i < 23 ? CLDRoleOnContainer : CLDRoleAccent);
-        [self addSubview:b];
-        [_bars addObject:b];
-    }
-}
-- (void)place {
-    CGFloat x0 = (self.bounds.size.width - 36 * 8.9 + 3.9) / 2;
-    for (int i = 0; i < 36; i++) _bars[i].frame = CGRectMake(x0 + 8.9 * i, 80 - kBar[i] / 2.0, 5, kBar[i]);
-}
-@end
-
 #pragma mark - 24, 25, 26: the konatas
 
 @implementation CLDPicKonata {
@@ -568,7 +347,7 @@ static const uint8_t kBar[36] = { 9, 27, 46, 15, 67, 88, 28, 75, 95, 34, 53, 61,
 - (void)place {
     CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
     UIBezierPath *p = [UIBezierPath bezierPath];
-    CGFloat y = H - (self.kind == CLDM3PicKonataOne ? 55 : 28);
+    CGFloat y = H - 20;
     [p moveToPoint:CGPointMake(0, y)];
     for (CGFloat x = 0; x < W; x += 28) {
         [p addQuadCurveToPoint:CGPointMake(x + 14, y) controlPoint:CGPointMake(x + 7, y - 4)];
@@ -576,12 +355,13 @@ static const uint8_t kBar[36] = { 9, 27, 46, 15, 67, 88, 28, 75, 95, 34, 53, 61,
     }
     _water.path = p.CGPath;
     _water.strokeColor = Role(CLDRoleWave).CGColor;
-    if (self.kind == CLDM3PicKonataOne) { CGFloat d = MIN(320, W - 40); Seat(_them[0], CGRectMake((W - d) / 2, 351 - d, d, d)); return; }
-    if (self.kind == CLDM3PicAlarm) { Seat(_them[0], CGRectMake(24, 14, W - 48, H - 28)); return; }
-    if (_them.count == 1) { Seat(_them[0], CGRectMake((W - 114) / 2, H - 156, 114, 114)); return; }
-    Seat(_them[0], CGRectMake(28, H - 91, 60, 60));
-    Seat(_them[1], CGRectMake((W - 96) / 2, H - 126, 96, 96));
-    Seat(_them[2], CGRectMake(W - 82, H - 152, 50, 50));
+    [self fadeOut:YES];
+    _water.hidden = self.kind == CLDM3PicAlarm;
+    if (self.kind == CLDM3PicAlarm) { Seat(_them[0], CGRectMake(0, 6, W, H - 12)); return; }
+    if (_them.count == 1) { Seat(_them[0], CGRectMake((W - 114) / 2, H - 138, 114, 114)); return; }
+    Seat(_them[0], CGRectMake(28, H - 83, 60, 60));
+    Seat(_them[1], CGRectMake((W - 96) / 2, H - 118, 96, 96));
+    Seat(_them[2], CGRectMake(W - 82, H - 134, 50, 50));
 }
 // weightless: they drift; the screamer: once in three seconds the konata jumps out
 - (void)live:(BOOL)on {
@@ -631,7 +411,7 @@ static const uint8_t kBar[36] = { 9, 27, 46, 15, 67, 88, 28, 75, 95, 34, 53, 61,
     _drawn = -1;
     _bits = [NSMutableArray array];
     for (int i = 0; i < 43; i++) { CALayer *l = [CALayer layer]; [self.layer addSublayer:l]; [_bits addObject:l]; }
-    _name = Words(self, nil, 27, 760, Role(CLDRoleOnSurface), NSTextAlignmentCenter);
+    _name = Words(self, nil, 22, 700, Role(CLDRoleOnSurface), NSTextAlignmentCenter);
 }
 - (BOOL)read {
     NSInteger w = MAX(0, MIN(4, [CLDSettings.shared integerForKey:@"particles.kind"]));
@@ -672,6 +452,7 @@ static const uint8_t kBar[36] = { 9, 27, 46, 15, 67, 88, 28, 75, 95, 34, 53, 61,
     [CATransaction commit];
     _name.text = @[CLDL(@"Выкл"), CLDL(@"Снег"), CLDL(@"Листья"), CLDL(@"Дождь"), CLDL(@"Своя картинка")][(NSUInteger)_what];
     Stand(_name, 16, H / 2, W - 32);
+    [self fadeOut:NO];
 }
 - (void)live:(BOOL)on {
     CGFloat H = self.bounds.size.height;
@@ -692,191 +473,89 @@ static const uint8_t kBar[36] = { 9, 27, 46, 15, 67, 88, 28, 75, 95, 34, 53, 61,
 - (NSString *)saying { return [NSString stringWithFormat:@"%@, %@", CLDL(@"Предпросмотр"), _name.text ?: @""]; }
 @end
 
-#pragma mark - 32, 34
-
-@implementation CLDPicThanks {
-    UIView *_ring;
-    UIImageView *_heart;
-    UILabel *_big, *_small;
-}
-- (void)build {
-    _ring = CLDCookieLine(102, 11, [UIColor colorWithWhite:1 alpha:0.84]);
-    [self addSubview:_ring];
-    _heart = Pic(self, [UIImage cld_glyph:@"heart.fill" box:60]);
-    _big = Words(self, CLDL(@"Спасибо за поддержку!"), 23, 780, Role(CLDRoleOnSurface), NSTextAlignmentCenter);
-    _small = Words(self, CLDL(@"Ты помогаешь развивать SkyTok"), 15, 450, Pair(0x163963, 0xFFFFFF), NSTextAlignmentCenter);
-}
-- (void)place {
-    CGFloat W = self.bounds.size.width;
-    _ring.center = CGPointMake(W / 2, 67);
-    _heart.frame = CGRectMake((W - 60) / 2, 37, 60, 60);
-    _heart.tintColor = Pair(0x164881, 0xFFFFFF);
-    Stand(_big, 16, 146, W - 32);
-    Stand(_small, 16, 179, W - 32);
-}
-- (NSString *)saying { return [NSString stringWithFormat:@"%@ %@", _big.text ?: @"", _small.text ?: @""]; }
-@end
-
-@implementation CLDPicFile {
-    UIImageView *_mark;
-    UILabel *_name;
-}
-- (void)build {
-    _mark = Pic(self, [UIImage cld_glyph:@"curlybraces.square" box:86]);
-    _name = Words(self, @"skytok-settings.json", 18, 650, Role(CLDRoleOnSurface), NSTextAlignmentCenter);
-}
-- (void)place {
-    CGFloat W = self.bounds.size.width;
-    _mark.frame = CGRectMake((W - 86) / 2, 26, 86, 86);
-    _mark.tintColor = Role(CLDRoleOnContainer);
-    Stand(_name, 16, 143, W - 32);
-}
-- (NSString *)saying { return _name.text ?: @""; }
-@end
-
-#pragma mark - 14: the ages
-
-static const uint8_t kAge[20] = { 14, 19, 10, 18, 32, 44, 26, 53, 33, 36, 51, 41, 66, 44, 63, 77, 52, 74, 65, 88 };
-@implementation CLDM3Ages {
-    CGFloat _cut;      // the bars before it are out of the feed
-    UILabel *_old, *_new;
-}
-- (instancetype)initWithFrame:(CGRect)f {
-    if (!(self = [super initWithFrame:f])) return nil;
-    self.backgroundColor = UIColor.clearColor;
-    self.contentMode = UIViewContentModeRedraw;
-    self.isAccessibilityElement = NO;
-    _old = Words(self, CLDL(@"Старые"), 13, 450, Role(CLDRoleOnSurfaceVariant), NSTextAlignmentLeft);
-    _new = Words(self, CLDL(@"Недавние"), 13, 450, Role(CLDRoleOnSurfaceVariant), NSTextAlignmentRight);
-    return self;
-}
-static CGFloat CutFor(NSInteger h) {   // how many of the twenty bars are too old
-    return h <= 0 ? 0 : h <= 6 ? 15 : h <= 12 ? 12 : h <= 24 ? 10 : h <= 48 ? 8 : h <= 72 ? 6 : h <= 120 ? 4 : 2;
-}
-- (void)setHours:(NSInteger)hours { [self setHours:hours animated:NO]; }
-- (void)setHours:(NSInteger)hours animated:(BOOL)animated {
-    _hours = hours;
-    CGFloat from = _cut, to = CutFor(hours);
-    if (!animated || !self.window || CLDMenuCalm()) { CLDMotionStop(self, @"cut"); _cut = to; [self setNeedsDisplay]; return; }
-    __weak CLDM3Ages *ws = self;
-    CLDMotionRun(self, @"cut", 0.42, ^(CGFloat x) {
-        CLDM3Ages *me = ws;
-        if (!me) return;
-        me->_cut = from + (to - from) * CLDCurveValue(CLDCurveE, x);
-        [me setNeedsDisplay];
-    }, nil);
-}
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CGFloat W = self.bounds.size.width;
-    Stand(_old, 17, 144, W / 2 - 17);
-    Stand(_new, W / 2, 144, W / 2 - 17);
-}
-- (void)drawRect:(__unused CGRect)rect {
-    CGFloat W = self.bounds.size.width;
-    [Role(CLDRoleContainer) setFill];
-    [[UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:24] fill];
-    UIColor *kept = Role(CLDRolePrimary), *out = Pair(0xB3C9E5, 0x425678);
-    CGFloat step = (W - 38 - 11 + 0.7) / 19;
-    for (int i = 0; i < 20; i++) {
-        [CLDBentoMix(out, kept, MAX(0, MIN(1, i + 1 - _cut))) setFill];
-        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(19 + step * i, 116 - kAge[i], 11, kAge[i]) cornerRadius:4] fill];
-    }
-    [Role(CLDRoleSecondaryText) setFill];
-    UIRectFill(CGRectMake(17, 122, W - 34, 1));
-}
-@end
-
-#pragma mark - 12: the kinds kept out of the feed
-
-@implementation CLDM3Kinds {
-    NSArray<NSString *> *_keys, *_glyphs;
-    NSMutableArray<CLDM3Tile *> *_tiles;
-    NSMutableArray<UILabel *> *_names;
-    NSMutableArray<UIImageView *> *_marks;
-    UILabel *_note;
-}
-- (instancetype)initWithKeys:(NSArray<NSString *> *)keys names:(NSArray<NSString *> *)names glyphs:(NSArray<NSString *> *)glyphs {
-    if (!(self = [super initWithFrame:CGRectMake(0, 0, 360, 151)])) return nil;
-    _keys = keys; _glyphs = glyphs;
-    self.backgroundColor = Role(CLDRoleContainer);
-    self.layer.cornerRadius = 24;
-    self.layer.cornerCurve = kCACornerCurveContinuous;
-    _tiles = [NSMutableArray array]; _names = [NSMutableArray array]; _marks = [NSMutableArray array];
-    const CGFloat c[4] = { 19, 19, 19, 19 };
-    for (NSUInteger i = 0; i < keys.count; i++) {
-        CLDM3Tile *t = [[CLDM3Tile alloc] initWithFill:Role(CLDRolePrimaryContainer) corners:c];
-        t.align = NSTextAlignmentCenter;
-        t.side = 4;
-        t.foot = 14;
-        [_names addObject:[t say:names[i] size:12 wght:670 ink:Role(CLDRoleOnContainer) lines:1]];
-        UIImageView *m = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:glyphs[i] box:32]];
-        [t mark:m turn:0 where:^CGRect(CGSize s) { return CGRectMake((s.width - 32) / 2, 13, 32, 32); }];
-        [_marks addObject:m];
-        t.accessibilityTraits = UIAccessibilityTraitButton;
-        __weak typeof(self) ws = self;
-        NSString *key = keys[i];
-        t.onTap = ^{
-            BOOL on = ![CLDSettings.shared storedBoolForKey:key];
-            [CLDSettings.shared setBoolFromTouch:on forKey:key];
-            [ws paint:YES];
-            if (ws.onChange) ws.onChange(key, on);
-        };
-        [self addSubview:t];
-        [_tiles addObject:t];
-    }
-    _note = [UILabel new];
-    _note.text = CLDL(@"Выделенные категории скрыты из ленты");
-    _note.font = [CLDTheme.shared m3FontOfSize:13 wght:420];
-    _note.textColor = Role(CLDRoleOnSurfaceVariant);
-    _note.textAlignment = NSTextAlignmentCenter;
-    _note.numberOfLines = 0;
-    [self addSubview:_note];
-    [self paint:NO];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(changed:) name:CLDSettingsDidChangeNotification object:nil];
-    return self;
-}
-- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
-- (void)changed:(__unused NSNotification *)n {
-    __weak typeof(self) ws = self;
-    dispatch_async(dispatch_get_main_queue(), ^{ [ws paint:YES]; });
-}
-- (void)paint:(BOOL)animated {
-    void (^b)(void) = ^{
-        for (NSUInteger i = 0; i < self->_keys.count; i++) {
-            BOOL on = [CLDSettings.shared storedBoolForKey:self->_keys[i]];
-            self->_tiles[i].fill = Role(on ? CLDRoleSelection : CLDRolePrimaryContainer);
-            self->_names[i].textColor = Role(on ? CLDRoleSelectionInk : CLDRoleOnContainer);
-            self->_marks[i].tintColor = Role(on ? CLDRoleSelectionInk : CLDRolePrimary);
-            self->_tiles[i].accessibilityValue = on ? CLDL(@"скрыто") : CLDL(@"видно");
-        }
-    };
-    if (animated) Move(self, YES, b); else b();
-}
-- (CGFloat)noteHeight:(CGFloat)w { return ceil([_note sizeThatFits:CGSizeMake(w, CGFLOAT_MAX)].height); }
-- (CGFloat)height { return MAX(151, 116 + [self noteHeight:UIScreen.mainScreen.bounds.size.width - 30 - 32] + 17); }
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CGFloat W = self.bounds.size.width, n = MAX(1, _tiles.count), w = (W - 24 - 5 * (n - 1)) / n;
-    BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-    for (NSUInteger i = 0; i < _tiles.count; i++) _tiles[i].frame = CGRectMake(12 + (w + 5) * (rtl ? n - 1 - i : i), 12, w, 88);
-    _note.frame = CGRectMake(16, 116, W - 32, [self noteHeight:W - 32]);
-}
-@end
-
 #pragma mark - the page's button
 
 UIControl *CLDM3Button(NSString *text, BOOL primary, void (^tap)(void)) {
-    const CGFloat c[4] = { 25, 25, 25, 25 };
-    CLDM3Tile *t = [[CLDM3Tile alloc] initWithFill:Role(primary ? CLDRolePrimary : CLDRoleControlFill) corners:c];
-    UIColor *ink = Role(primary ? CLDRoleOnPrimary : CLDRolePrimary);
-    UILabel *l = [t say:text size:15.5 wght:670 ink:ink lines:1];
-    CGFloat h = MAX(50, ceil(l.font.lineHeight) + 26);
+    const CGFloat h = CLDM3ButtonHigh(), c[4] = { h / 2, h / 2, h / 2, h / 2 };   // Google's medium button, as in the panels
+    CLDM3Tile *t = [[CLDM3Tile alloc] initWithFill:Role(primary ? CLDRolePrimary : CLDRolePrimaryContainer) corners:c];
+    UIColor *ink = Role(primary ? CLDRoleOnPrimary : CLDRoleOnContainer);
+    UILabel *l = [t say:text size:16 wght:500 ink:ink lines:1];
     t.align = NSTextAlignmentCenter;
-    t.side = 16;
+    t.side = 24;
     t.foot = (h - ceil(l.font.lineHeight)) / 2;
     t.waveInk = ink;
+    t.heldRadius = 12;   // Google's pressed shape of a medium button
     t.onTap = tap;
     [t.heightAnchor constraintEqualToConstant:h].active = YES;
     return t;
 }
+
+#pragma mark - the feed's strip
+
+// Cards of 38 by 92, 6 apart, in the picture's middle: the videos stay, a kind that is hidden narrows to nothing and the rest
+// closes up over it. The line under it counts what is out.
+static const int kStrip[7] = { 0, 1, 0, 2, 0, 3, 0 };   // 0 a video, else the kind
+@implementation CLDPicFeed {
+    NSMutableArray<UIView *> *_cards;
+    NSMutableArray<UIView *> *_marks;   // the play glyph or the kind's name, over the cards so that it does not narrow with one
+    UILabel *_said;
+    BOOL _out[4];
+}
+- (NSArray<NSString *> *)keys { return @[@"", @"feature.hideLive", @"feature.hideAI", @"feed.hideMixes"]; }
+- (NSArray<NSString *> *)names { return @[@"", @"LIVE", CLDL(@"ИИ"), CLDL(@"Подборка")]; }
+- (void)build {
+    _cards = [NSMutableArray array];
+    _marks = [NSMutableArray array];
+    for (int i = 0; i < 7; i++) {
+        UIView *c = [UIView new];
+        c.layer.cornerRadius = 9;
+        c.layer.cornerCurve = kCACornerCurveContinuous;
+        c.clipsToBounds = YES;
+        [self addSubview:c];
+        [_cards addObject:c];
+        if (kStrip[i]) {
+            UILabel *l = Words(c, self.names[(NSUInteger)kStrip[i]], 11, 700, UIColor.whiteColor, NSTextAlignmentCenter);
+            [_marks addObject:l];
+        } else [_marks addObject:Pic(c, [UIImage cld_glyph:@"play.fill" box:20])];
+    }
+    _said = Words(self, nil, 12, 500, Role(CLDRoleOnSurfaceVariant), NSTextAlignmentCenter);
+}
+- (BOOL)read {
+    BOOL ch = NO;
+    for (NSUInteger k = 1; k < 4; k++) {
+        BOOL v = [CLDSettings.shared boolForKey:self.keys[k]];
+        ch |= v != _out[k];
+        _out[k] = v;
+    }
+    return ch;
+}
+- (void)place {
+    const CGFloat wide = 38, high = 92, gap = 6, top = 18;
+    UIColor *kinds[4] = { Role(CLDRolePrimaryContainer), [CLDTheme harmonicTurn:-34 chroma:36 darkTone:44],
+                          [CLDTheme harmonicTurn:40 chroma:38 darkTone:46], [CLDTheme harmonicTurn:-22 chroma:34 darkTone:30] };
+    CGFloat total = -gap;
+    for (int i = 0; i < 7; i++) if (!_out[kStrip[i]]) total += wide + gap;
+    CGFloat x = (self.bounds.size.width - total) / 2;
+    int out = 0;
+    for (int k = 1; k < 4; k++) out += _out[k];
+    for (NSUInteger i = 0; i < 7; i++) {
+        int k = kStrip[i];
+        UIView *c = _cards[i], *m = _marks[i];
+        BOOL off = _out[k];
+        CGFloat w = off ? 0 : wide, h = off ? high * 0.7 : high;
+        Seat(c, CGRectMake(off ? x - gap / 2 : x, top + (high - h) / 2, w, h));
+        c.alpha = off ? 0 : 1;
+        c.backgroundColor = kinds[k];
+        UIColor *ink = k ? [CLDTheme.shared inkOn:kinds[k]] : Role(CLDRoleOnContainer);
+        m.bounds = k ? CGRectMake(0, 0, high - 16, 20) : CGRectMake(0, 0, 20, 20);
+        m.center = CGPointMake(w / 2, h / 2);
+        m.transform = k ? CGAffineTransformMakeRotation(-M_PI_2) : CGAffineTransformIdentity;
+        if (k) ((UILabel *)m).textColor = ink; else m.tintColor = ink;
+        if (!off) x += wide + gap;
+    }
+    _said.textColor = Role(CLDRoleOnSurfaceVariant);
+    _said.text = out ? [NSString stringWithFormat:CLDL(@"Скрыто: %d"), out] : CLDL(@"Лента как у TikTok");
+    Stand(_said, 16, top + high + 20, self.bounds.size.width - 32);
+}
+- (NSString *)saying { return [NSString stringWithFormat:@"%@, %@", CLDL(@"Предпросмотр"), _said.text ?: @""]; }
+@end

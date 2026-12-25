@@ -162,9 +162,13 @@ static void cld_eng_release(void *ctx) {
 
 // What -[TTVideoEngine setAudioProcessor:] should get instead of `inner` (TikTok's processor, NULL for none): a new
 // processor of the mod with TikTok's inside; `inner` itself when it already is the mod's.
+BOOL CLDSponsorEngineIsOurs(void *wrapper) {
+    CLDEngineAudioWrapper *w = wrapper;
+    return w && w->context && w->process == cld_eng_process;
+}
 void *CLDSponsorEngineWrap(void *inner) {
     CLDEngineAudioWrapper *w = inner;
-    if (w && w->context && w->process == cld_eng_process) return inner;
+    if (CLDSponsorEngineIsOurs(inner)) return inner;
     CLDChain *c = calloc(1, sizeof *c);
     if (!c) return inner;
     c->pub.open = cld_eng_open; c->pub.process = cld_eng_process; c->pub.close = cld_eng_close; c->pub.release = cld_eng_release;
@@ -176,6 +180,13 @@ void *CLDSponsorEngineWrap(void *inner) {
     return &c->pub;
 }
 BOOL CLDSponsorAudioWanted(void) { return atomic_load_explicit(&gWanted, memory_order_relaxed); }
+// Has the sound of a player been coming in within the last `seconds`?
+BOOL CLDSponsorAudioHeard(double seconds) {
+    uint64_t at = atomic_load_explicit(&gSourceAt, memory_order_relaxed);
+    static mach_timebase_info_data_t tb;
+    if (!tb.denom) mach_timebase_info(&tb);
+    return at && (double)(mach_absolute_time() - at) * tb.numer / tb.denom < seconds * 1e9;
+}
 
 // 2.1.7: for the phrase listener (CLDSponsorSpeech.m): the mono samples written since `*cursor` (at most `max`), their
 // rate in `*rate`. A reader that fell far behind starts again half a second before now.
@@ -572,10 +583,16 @@ static void CLDBeatAnalyse(void) {
     if (cb) dispatch_async(dispatch_get_main_queue(), ^{ cb(power); });
 }
 
+void CLDSponsorEnginesTap(void);   // CLDEngineAudioTap.x
 void CLDBeatAudioRun(BOOL on, int mode, void (^onBeat)(double power)) {
     CLDAudioInstall();
     if (!gBQ) gBQ = dispatch_queue_create("skytok.beat.audio", DISPATCH_QUEUE_SERIAL);
-    dispatch_async(gQ, ^{ gWantBeat = on; atomic_store(&gWanted, gWantSponsor || gWantBeat || atomic_load(&gWantSpeech)); });
+    dispatch_async(gQ, ^{
+        BOOL was = atomic_load(&gWanted);
+        gWantBeat = on;
+        atomic_store(&gWanted, gWantSponsor || gWantBeat || atomic_load(&gWantSpeech));
+        if (on && !was) dispatch_async(dispatch_get_main_queue(), ^{ CLDSponsorEnginesTap(); });
+    });
     dispatch_async(gBQ, ^{
         gOnBeat = [onBeat copy];
         if (gBMode != mode) { gBMode = mode; CLDBeatReset(); }

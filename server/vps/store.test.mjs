@@ -59,6 +59,11 @@ function setup() {
   };
   return { store, call, events, published, upload, dir, db };
 }
+/// the author uploads a version of their app
+const version = async ({ call, upload }, uid, id, bundle) => {
+  const rid = (await call(uid, "POST", `/store/apps/${id}/releases`, { version: "1" })).j.id;
+  return upload(uid, rid, { bundle_id: bundle, version: "1", build: 1 });
+};
 const good = (over = {}) => ({ name: "Моя Прога", bundle: "com.example.proga", source: "https://github.com/a/b", license: "GPL-3.0",
   summary: { main: "Коротко" }, description: { main: "Описание приложения." }, ...over });
 
@@ -80,13 +85,24 @@ test("pictures, sizes, slugs, roles, texts", () => {
 });
 
 test("a request: checks, limits, the owner hears of it", async () => {
-  const { call, events } = setup();
+  const { call, events, upload } = setup();
   assert.equal((await call(null, "POST", "/store/apps", good())).status, 401);
   assert.equal((await call(USER, "POST", "/store/apps", good({ bundle: "nodot" }))).j.error, "bad_bundle");
   assert.equal((await call(USER, "POST", "/store/apps", good({ source: "http://x.y" }))).j.error, "bad_link");
   const r = await call(USER, "POST", "/store/apps", good());
   assert.equal(r.j.id, "moya-proga");
-  assert.match(events[0], /Моя Прога.*com\.example\.proga/);
+  // without a version there is nothing to look at: no message, not in the queue
+  assert.equal(events.length, 0);
+  assert.equal((await call(OWNER, "GET", "/store/queue.json")).j.apps.length, 0);
+  assert.equal((await call(OWNER, "GET", "/store/apps/mine.json")).j.waiting, 0);
+  assert.equal((await call(OWNER, "POST", "/store/admin/apps/moya-proga", { action: "approve" })).j.error, "no_release");
+  const v = async (ver) => (await call(USER, "POST", "/store/apps/moya-proga/releases", { version: ver })).j.id;
+  await upload(USER, await v("1.0"), { bundle_id: "com.example.proga", version: "1.0", build: 1 });
+  assert.match(events[0], /Моя Прога.*1\.0.*com\.example\.proga/);
+  await upload(USER, await v("1.1"), { bundle_id: "com.example.proga", version: "1.1", build: 2 });
+  assert.equal(events.length, 1);   // the same request, one message
+  assert.equal((await call(OWNER, "GET", "/store/queue.json")).j.apps.length, 1);
+  assert.equal((await call(OWNER, "GET", "/store/apps/mine.json")).j.waiting, 1);
   assert.equal((await call(OTHER, "POST", "/store/apps", good({ name: "Другое" }))).j.error, "bundle_taken");
   await call(USER, "POST", "/store/apps", good({ name: "Bb", bundle: "a.b" }));
   await call(USER, "POST", "/store/apps", good({ name: "Cc", bundle: "a.c" }));
@@ -108,19 +124,23 @@ test("release: draft, upload, the moderator downloads, then approves into the fe
   assert.equal((await upload(USER, rid, { bundle_id: "com.other", version: "1.0", build: 1 })).j.error, "bundle_mismatch");
   const up = await upload(USER, rid, { bundle_id: "com.example.proga", version: "1.0", build: 1 });
   assert.equal(up.j.status, "pending");
-  assert.ok(events.some((e) => /выпуск на проверке/.test(e)));
+  assert.ok(events.some((e) => /Заявка в SkyStore/.test(e)));
   // only the author and the moderators get the file before it is approved
   assert.equal((await store.downloadable(OTHER, rid, BADGES)).status, 403);
   const d = await store.downloadable(DEV, rid, BADGES);
   assert.ok(d.ok && fs.existsSync(d.path) && d.name === "moya-proga-1.0.ipa");
   const q = await call(DEV, "GET", "/store/queue.json");
   assert.equal(q.j.apps.length, 1);
-  assert.equal(q.j.releases.length, 1);
+  assert.equal(q.j.releases.length, 0);   // the first version is decided with the app
   assert.equal((await call(USER, "GET", "/store/queue.json")).status, 403);
-  // the app is approved; the release goes to the feed and its upload is removed
-  assert.equal((await call(DEV, "POST", "/store/admin/apps/moya-proga", { action: "approve" })).j.app.status, "approved");
-  const ok = await call(DEV, "POST", `/store/admin/releases/${rid}`, { action: "approve" });
-  assert.equal(ok.j.release.status, "approved");
+  // only the owner lets an app into the catalog; its version goes to the feed and the upload is removed
+  assert.equal((await call(DEV, "POST", `/store/admin/releases/${rid}`, { action: "approve" })).j.error, "app_first");
+  assert.equal((await call(DEV, "POST", "/store/admin/apps/moya-proga", { action: "approve" })).j.error, "owner_only");
+  assert.ok(!(await store.products(BASE)).some((x) => x.id === "moya-proga"));
+  const ok = await call(OWNER, "POST", "/store/admin/apps/moya-proga", { action: "approve" });
+  assert.equal(ok.j.app.status, "approved");
+  assert.equal(ok.j.app.releases[0].status, "approved");
+  assert.equal(published.length, 1);
   assert.deepEqual(published[0].notes, { ru: "Первый", en: "Первый", uk: "Первый", be: "Первый" });
   assert.equal(published[0].channel, "public");
   assert.ok(!fs.existsSync(d.path));
@@ -128,6 +148,13 @@ test("release: draft, upload, the moderator downloads, then approves into the fe
   const p = list.find((x) => x.id === "moya-proga");
   assert.ok(p.community && !p.verified && !p.official && p.bundle === "com.example.proga");
   assert.equal(list.find((x) => x.id === "skytok").official, true);
+  // the next version of an app that is in the catalog waits in «Выпуски», a developer may let it out
+  const next = (await call(USER, "POST", "/store/apps/moya-proga/releases", { version: "1.1" })).j.id;
+  await upload(USER, next, { bundle_id: "com.example.proga", version: "1.1", build: 2 });
+  assert.ok(events.some((e) => /Новый выпуск на проверке/.test(e)));
+  const q2 = await call(DEV, "GET", "/store/queue.json");
+  assert.deepEqual([q2.j.apps.length, q2.j.releases.length], [0, 1]);
+  assert.equal((await call(DEV, "POST", `/store/admin/releases/${next}`, { action: "approve" })).j.release.status, "approved");
 });
 
 test("the owner's own release goes out at once; a rejected one is gone", async () => {
@@ -144,8 +171,9 @@ test("the owner's own release goes out at once; a rejected one is gone", async (
 });
 
 test("Sky and the check mark are the owner's; a developer does not judge their own", async () => {
-  const { call, store } = setup();
+  const all4 = setup(), { call, store } = all4;
   await call(USER, "POST", "/store/apps", good());
+  await version(all4, USER, "moya-proga", "com.example.proga");
   assert.equal((await call(DEV, "POST", "/store/admin/apps/moya-proga", { action: "verify" })).j.error, "owner_only");
   assert.equal((await call(USER, "POST", "/store/admin/apps/moya-proga", { action: "approve" })).status, 403);
   await call(OWNER, "POST", "/store/admin/apps/moya-proga", { action: "approve" });
@@ -161,7 +189,7 @@ test("Sky and the check mark are the owner's; a developer does not judge their o
 });
 
 test("edit the page; test requests never reach the catalog", async () => {
-  const { call, store } = setup();
+  const env = setup(), { call, store } = env;
   await call(USER, "POST", "/store/apps", good());
   const e = await call(USER, "POST", "/store/apps/moya-proga", { name: "Новое", buttons: [{ title: "Telegram", url: "https://t.me/x" }, { title: "FAQ", text: "Ответы" }] });
   assert.equal(e.j.app.name, "Новое");
@@ -172,7 +200,8 @@ test("edit the page; test requests never reach the catalog", async () => {
   const apps = (await call(OWNER, "GET", "/store/admin/apps.json", null, "/store/admin/apps.json")).j.apps;
   const t = apps.find((a) => a.name === "Тест");
   assert.ok(t.test);
-  await call(OWNER, "POST", `/store/admin/apps/${t.id}`, { action: "approve" });
+  await version(env, DEV, t.id, "t.t");
+  assert.equal((await call(OWNER, "POST", `/store/admin/apps/${t.id}`, { action: "approve" })).j.app.status, "approved");
   assert.ok(!(await store.products(BASE)).some((x) => x.id === t.id));
 });
 

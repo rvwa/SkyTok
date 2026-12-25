@@ -191,6 +191,7 @@ export function createSkyIDRoutes(sky, { site, writeTokenOK, audit = () => {}, d
         // a migrated SkyID nobody can sign in to is offered to be linked again (the link moves it, skyid.mjs absorbInto)
         if (!a || a.status === "deleted" || await sky.unclaimed(id)) return send(200, { linked: false });
         const t = (await sky.tiktoks(id)).find((x) => x.uid === uid);
+        if (t && !t.badged) await sky.modSeen(id, uid).catch((e) => console.error("skyid badge:", e.message));
         const card = (await sky.publicOf({ ...a, status: "active" }));
         return send(200, { linked: true, ...card, linked_at: t?.linked || null, status: a.status });
       }

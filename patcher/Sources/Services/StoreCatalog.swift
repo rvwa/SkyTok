@@ -124,6 +124,9 @@ struct StoreApp: Codable, Equatable, Identifiable {
     var note: String?
     var updated: String?
     var releases: [StoreRelease]?
+
+    /// A request without an uploaded version is not sent to the owner yet (25.12).
+    var needsVersion: Bool { status == "pending" && !(releases ?? []).contains { $0.status == "pending" || $0.status == "approved" } }
 }
 
 /// A release waiting in the queue, with the app it belongs to.
@@ -141,7 +144,7 @@ struct QueuedRelease: Decodable, Identifiable {
 }
 
 struct MyApps: Decodable { let apps: [StoreApp]; let moderator: String?; let waiting: Int? }
-struct ModQueue: Decodable { let apps: [StoreApp]; let releases: [QueuedRelease] }
+struct ModQueue: Decodable { let moderator: String?; let apps: [StoreApp]; let releases: [QueuedRelease] }
 
 enum StoreStatus {
     static func word(_ s: String) -> String {
@@ -239,6 +242,8 @@ enum StoreAPI {
         case "already_published": return T("Этот выпуск уже опубликован.")
         case "too_many_pending": return T("Уже 3 заявки ждут проверки. Дождись ответа.")
         case "too_many_today", "too_many": return T("Слишком много заявок. Попробуй завтра.")
+        case "no_release": return T("У приложения ещё нет загруженной версии.")
+        case "app_first": return T("Сначала владелец одобряет само приложение.")
         case "own_submission": return T("Своё приложение одобряет владелец.")
         case "owner_only": return T("Это может только владелец.")
         case "not_pending": return T("Выпуск уже проверили.")

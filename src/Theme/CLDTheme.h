@@ -17,11 +17,10 @@ FOUNDATION_EXPORT NSString * const CLDDesignDidChangeNotification;
 
 typedef NS_ENUM(NSInteger, CLDRole) {
     CLDRoleSurface, CLDRoleContainer, CLDRoleContainerHigh, CLDRolePrimary, CLDRoleOnPrimary, CLDRoleOnSurface, CLDRoleOnSurfaceVariant,
-    CLDRolePrimaryContainer, CLDRoleOnContainer, CLDRoleSelection, CLDRoleSelectionInk, CLDRoleLilac, CLDRoleLilacInk,
-    CLDRoleIndigo, CLDRoleIndigoInk, CLDRoleIce, CLDRoleIceInk, CLDRoleSecondaryText, CLDRoleDeep, CLDRoleDeepIcon, CLDRoleControlFill,
-    CLDRoleControlHigh, CLDRoleAccent, CLDRoleHeroStart, CLDRoleHeroEnd, CLDRoleHeroInk, CLDRoleTrackOn, CLDRoleTrackOff,
-    CLDRoleOutline, CLDRoleThumb, CLDRoleThumbIcon, CLDRoleThumbOff, CLDRoleThumbOffIcon, CLDRolePreviewStart, CLDRolePreviewEnd,
-    CLDRoleSheet, CLDRoleSlider, CLDRoleWave, CLDRoleTileSub, CLDRoleLinkChannel, CLDRoleLinkSource, CLDRoleFooterInk,
+    CLDRolePrimaryContainer, CLDRoleOnContainer, CLDRoleSelection, CLDRoleSelectionInk, CLDRoleSecondaryText, CLDRoleControlFill,
+    CLDRoleControlHigh, CLDRoleOutline, CLDRolePreviewStart, CLDRolePreviewEnd, CLDRoleSheet, CLDRoleSlider, CLDRoleWave,
+    CLDRoleFooterInk,
+    CLDRoleSheetRow,   // a row on a panel: the sheet with 6 % of the words' colour
     CLDRoleCount
 };
 
@@ -71,6 +70,8 @@ typedef NS_ENUM(NSInteger, CLDGlassPaint) {
 // other designs these answer exactly as the two above.
 - (UIFont *)menuFontOfSize:(CGFloat)size weight:(UIFontWeight)weight;
 - (UIFont *)menuTitleOfSize:(CGFloat)size weight:(UIFontWeight)weight;
+// The same face `k` times its size. The app-wide font marks a size it has scaled (….003); without the mark a label scales it again.
++ (UIFont *)font:(UIFont *)f times:(CGFloat)k;
 - (UIFont *)m3FontOfSize:(CGFloat)size wght:(CGFloat)wght;      // the package's exact weight, 300…900
 
 // true when Liquid Blur is active (use UIVisualEffectView surfaces)
@@ -141,6 +142,9 @@ typedef NS_ENUM(NSInteger, CLDGlassPaint) {
 + (void)setMaterialColours:(BOOL)on;            // the «Цвета Material» switch
 // md3Harmonic of the home tiles: the seed's hue turned, its chroma (×0.85 on light), the dark tone lifted on light
 + (UIColor *)harmonicTurn:(CGFloat)turn chroma:(CGFloat)chroma darkTone:(CGFloat)tone;
++ (UIColor *)heroGround;    // 24.12: Material 3's home banner, the dark pills on it and their words
++ (UIColor *)heroPill;
++ (UIColor *)heroPillInk;
 
 @end
 

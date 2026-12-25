@@ -58,43 +58,6 @@ static CGPathRef CLDGlyphCopyPath(uint32_t at, CGFloat side) {
     [cache setObject:img forKey:key cost:(NSUInteger)(side * side * img.scale * img.scale * 4)];
     return img;
 }
-+ (UIImage *)cld_block:(NSString *)name corner:(NSString *)corner {
-    uint32_t at = 0, sign = 0;
-    if (!CLDGlyphOffset(name, &at)) return nil;
-    BOOL marked = corner.length && CLDGlyphOffset(corner, &sign), way = [corner isEqualToString:@"cld.logout"], lens = [corner isEqualToString:@"at"], over = [corner isEqualToString:@"magnifyingglass"];
-    static NSCache *cache;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 32; });
-    NSString *key = [NSString stringWithFormat:@"%u|%u", at, sign];
-    UIImage *hit = [cache objectForKey:key];
-    if (hit) return hit;
-    UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
-    f.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
-    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(40, 40) format:f] imageWithActions:^(UIGraphicsImageRendererContext *c) {
-        CGContextRef g = c.CGContext;
-        void (^put)(uint32_t, CGRect) = ^(uint32_t which, CGRect r) {
-            CGPathRef p = CLDGlyphCopyPath(which, r.size.width);
-            CGContextSaveGState(g);
-            CGContextTranslateCTM(g, r.origin.x, r.origin.y);
-            CGContextAddPath(g, p);
-            CGContextSetFillColorWithColor(g, UIColor.blackColor.CGColor);
-            CGContextFillPath(g);
-            CGContextRestoreGState(g);
-            CGPathRelease(p);
-        };
-        put(at, CGRectMake(5, 5, 30, 30));
-        if (!marked) return;
-        if (lens) { put(sign, CGRectMake(12, 11.5, 11, 11)); return; }   // inside the magnifier's ring
-        CGRect hole = way ? CGRectMake(20, 22, 12, 10) : over ? CGRectMake(20, 5, 14, 14) : CGRectMake(22, 22, 14, 14);   // frame 31: the magnifier stands at the top
-        CGContextSetBlendMode(g, kCGBlendModeClear);
-        [[UIBezierPath bezierPathWithRoundedRect:hole cornerRadius:way ? 3 : 7] fill];
-        CGContextSetBlendMode(g, kCGBlendModeNormal);
-        put(sign, way ? CGRectMake(21, 21, 11, 11) : over ? CGRectMake(21, 5, 14, 14) : CGRectMake(23, 23, 12, 12));
-    }];
-    img = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-    [cache setObject:img forKey:key];
-    return img;
-}
 + (UIImage *)cld_glyph:(NSString *)name box:(CGFloat)side top:(UIColor *)top bottom:(UIColor *)bottom {
     uint32_t at = 0;
     if (side <= 0 || !CLDGlyphOffset(name, &at)) return nil;

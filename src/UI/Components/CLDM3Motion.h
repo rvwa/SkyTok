@@ -45,8 +45,17 @@ typedef NS_ENUM(NSInteger, CLDSpringKind) {
 UISpringTimingParameters *CLDSpringTiming(CLDSpringKind spring, CGVector speed);
 // Runs `set` on the spring; with Reduce Motion the end stands at once.
 UIViewPropertyAnimator *CLDSpringRun(CLDSpringKind spring, void (^set)(void), void (^done)(void));
+// For what all three designs share: Material on the spring, the others in `seconds` as they were (damping 1 — an even curve).
+void CLDMove(CLDSpringKind spring, CFTimeInterval seconds, CGFloat damping, void (^set)(void), void (^done)(void));
 
 // Runs `step` with 0…1 once a frame for `seconds`, then `done`. A run started for the same owner and key replaces the one
 // before it; it ends with its owner.
 void CLDMotionRun(NSObject *owner, NSString *key, CFTimeInterval seconds, void (^step)(CGFloat x), void (^done)(void));
 void CLDMotionStop(NSObject *owner, NSString *key);
+
+// A drawn number on one of the springs above: corners, a thumb's place, how far a colour has gone. Aimed anew in the middle of
+// its way it goes on from where it is with the speed it has; `now` is where it starts when it stands still. `speed` is the
+// finger's, in units a second (CLDSpringOwnSpeed: keep its own). With Reduce Motion the end stands at once.
+extern const CGFloat CLDSpringOwnSpeed;
+void CLDSpringTo(NSObject *owner, NSString *key, CLDSpringKind spring, CGFloat now, CGFloat to, void (^step)(CGFloat v), void (^done)(void));
+void CLDSpringToAt(NSObject *owner, NSString *key, CLDSpringKind spring, CGFloat now, CGFloat to, CGFloat speed, void (^step)(CGFloat v), void (^done)(void));

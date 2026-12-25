@@ -11,9 +11,6 @@
 // the accent; a switched-off function's square goes grey (dimmed).
 @property (nonatomic, assign) BOOL squircle;
 @property (nonatomic, assign) BOOL bare;   // 21.12 (the reference rows): no fill, the glyph alone (24 pt) in the accent
-@property (nonatomic) BOOL block;   // 23.12: Material 3 — the picture on a rounded block (other designs ignore it)
-// 23.12 (frame 31): with a block, the picture 30 and this small sign in its corner (@"" — the larger picture alone)
-@property (nonatomic, copy) NSString *corner;
 @property (nonatomic, assign) BOOL dimmed;
 - (void)setDimmed:(BOOL)dimmed animated:(BOOL)animated;
 - (instancetype)initWithSymbol:(NSString *)symbol soft:(BOOL)soft;

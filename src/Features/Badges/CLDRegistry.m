@@ -937,6 +937,13 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
     CLDAnnounceNames();
 }
 
+- (BOOL)knowsDisplayName:(NSString *)text {
+    return [self uidForDisplayName:text] != nil || [self nameIsAmbiguous:CLDNameKey(text)];
+}
+- (NSString *)uidForNickname:(NSString *)text {
+    NSString *k = CLDNameKey(text);
+    return k && ![self nameIsAmbiguous:k] ? _names[k] : nil;
+}
 - (NSString *)uidForDisplayName:(NSString *)text {
     NSString *k = CLDNameKey(text);
     if (!k || [self nameIsAmbiguous:k]) return nil;

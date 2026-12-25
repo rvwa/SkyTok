@@ -48,7 +48,13 @@ void CLDDustBurst(UIView *host, UIView *ghost, double speed) {
     box.frame = frame;
     box.masksToBounds = NO;
     [host.layer addSublayer:box];
-    const size_t maxSpecks = 320;
+    // 25.12 (Saved 338252: «текст как будто тяжело печатается»): one letter threw up to a hundred specks, and backspace held
+    // down does that ten times a second. A letter gets 40, and 18 while they come one after another.
+    static CFTimeInterval last;
+    CFTimeInterval at = CACurrentMediaTime();
+    BOOL letter = sz.width < 40, held = letter && at - last < 0.16;
+    last = at;
+    const size_t maxSpecks = held ? 18 : letter ? 40 : 240;
     double keep = n > maxSpecks ? (double)maxSpecks / n : 1.0;
     double dur = 0.72 / MAX(0.25, speed), sweep = MIN(0.32, 0.05 + sz.width / 900.0) / MAX(0.25, speed);
     CFTimeInterval t0 = [box convertTime:CACurrentMediaTime() fromLayer:nil];
@@ -63,7 +69,7 @@ void CLDDustBurst(UIView *host, UIView *ghost, double speed) {
         uint32_t roll = arc4random_uniform(100);
         if (roll < 26) { const CGFloat *t = tints[roll % 3]; r = t[0]; g = t[1]; b = t[2]; }
         CALayer *d = [CALayer layer];
-        CGFloat side = cell * (0.7 + arc4random_uniform(50) / 100.0);
+        CGFloat side = (keep < 0.5 ? 1.25 : 1) * cell * (0.7 + arc4random_uniform(50) / 100.0);
         d.bounds = CGRectMake(0, 0, side, side);
         d.cornerRadius = side / 2;
         d.position = CGPointMake(s.x, s.y);

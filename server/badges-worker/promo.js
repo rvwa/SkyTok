@@ -4,6 +4,7 @@
 //                               until:epoch|null, note} → {code}
 //   GET  /promo.json            admins: {code: {badges, promoBadge, uses, used, until, created, by, note, revoked, redeemers:[{uid,name,at,gave}]}}
 //   POST /promo/<code>/revoke   admins: {takeBack:bool} → the code stops working; takeBack also removes what it granted
+//   POST /promo/<code>/enable   admins: a code switched off works again (25.12, the mod's «Промокоды»: the switch on its card)
 //   POST /promo/redeem          the mod: x-skytok-verify + {uid, code} → {ok, badges} (a fake code: {ok, fake})
 //   2.1.59 (owner 04.12): a fake code, {fake: {kind: "screamer"} | {kind: "text", text ≤300, img?: https}} with no badges,
 //   grants nothing; it counts as used and the mod shows the screamer / the text.
@@ -221,6 +222,17 @@ async function revoke(request, env, code, owner) {
   }
   await env.BADGES.put("promo", JSON.stringify(promo));
   return json({ ok: true, taken });
+}
+
+async function enable(env, code, owner) {
+  const promo = await readDoc(env, "promo");
+  const p = promo[code];
+  if (!p) return json({ error: "not_found" }, 404);
+  if (!owner && privilegedPromo(p)) return json({ error: "owner_only" }, 403);
+  p.revoked = false;
+  delete p.revokedAt;
+  await env.BADGES.put("promo", JSON.stringify(promo));
+  return json({ ok: true });
 }
 
 // What one activation gave, taken back (what was given again since by someone else stays).
@@ -476,7 +488,7 @@ async function serveImg(env, name, head) {
 
 export const isPromoPath = (p) => PIMG_RE.test(p) || p === "/promo/img" ||
   p === "/promo" || p === "/promo.json" || p === "/promo/redeem" || p === "/grantlog.json" ||
-  /^\/promo\/[A-Za-z0-9-]{12,14}\/(revoke|takeback)$/.test(p) || /^\/grantlog\/\d{1,30}$/.test(p);
+  /^\/promo\/[A-Za-z0-9-]{12,14}\/(revoke|enable|takeback)$/.test(p) || /^\/grantlog\/\d{1,30}$/.test(p);
 
 // serialized: the worker's write queue (badges.json, promo and grantlog change under one lock).
 export async function handlePromo(request, env, p, isAdmin, serialized, ownerOK = () => false) {
@@ -500,6 +512,8 @@ export async function handlePromo(request, env, p, isAdmin, serialized, ownerOK 
   }
   const rv = p.match(/^\/promo\/([A-Za-z0-9-]{12,14})\/revoke$/);
   if (rv && m === "POST") return serialized(() => revoke(request, env, normCode(rv[1]), ownerOK(request)));
+  const en = p.match(/^\/promo\/([A-Za-z0-9-]{12,14})\/enable$/);
+  if (en && m === "POST") return serialized(() => enable(env, normCode(en[1]), ownerOK(request)));
   const tb = p.match(/^\/promo\/([A-Za-z0-9-]{12,14})\/takeback$/);
   if (tb && m === "POST") return serialized(() => takeBack(request, env, normCode(tb[1]), ownerOK(request)));
   const gl = p.match(/^\/grantlog\/(\d{1,30})$/);

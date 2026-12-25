@@ -5,12 +5,10 @@
 #import <UIKit/UIKit.h>
 #import "CLDBento.h"
 
-static const CGFloat kCLDHeroSlim = 153;   // 23.12: from the top row down to the hero's end (the links follow 4 under it)
 @interface CLDHeroHeader : UIView
 - (instancetype)initWithNick:(NSString *)nick status:(NSString *)status version:(NSString *)version;
 @property (nonatomic, strong) UIImage *avatar;
 @property (nonatomic, copy) void (^onClose)(void), (^onSearch)(void), (^onLogo)(void), (^onAccount)(void);
-- (void)barShown:(CGFloat)k;   // 23.12: how much of the top row shows while the search field comes over it (Material 3)
 @property (nonatomic) BOOL searchOpen;   // 19.12: the magnifier turns into × while the search is open
 @property (nonatomic, strong) UIView *badges;   // 19.12 (owner, Saved 332171): the account's badges drawn under the nick, instead of the count
 // 21.12 (the reference 2.5.2 heroCard): the sky ends in a 34 pt rounding instead of the wave, with the slow Expressive shapes

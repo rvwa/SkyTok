@@ -33,10 +33,15 @@ static int CLDCoverURL(UIImageView *iv) {
     if (![iv respondsToSelector:sel_registerName("bd_imageURL")]) return 0;
     NSURL *url = CLDImageURLOf(iv);   // 2.1.38
     if (!url) return -1;
+    static const void *kIsCoverKey = &kIsCoverKey;   // read once an address
+    NSNumber *known = objc_getAssociatedObject(url, kIsCoverKey);
+    if (known) return known.intValue;
     NSString *p = ((NSURL *)url).path.lowercaseString;
-    if ([p containsString:@"-avt-"] || [p containsString:@"/avatar"]) return 0;
-    return [p containsString:@"-p-"] || [p containsString:@"photomode"] || [p containsString:@"cropcenter"] ||
-           [p containsString:@"tplv-tiktokx"] || [p containsString:@"tplv-dmt"] ? 1 : 0;
+    BOOL is = ![p containsString:@"-avt-"] && ![p containsString:@"/avatar"] &&
+              ([p containsString:@"-p-"] || [p containsString:@"photomode"] || [p containsString:@"cropcenter"] ||
+               [p containsString:@"tplv-tiktokx"] || [p containsString:@"tplv-dmt"]);
+    objc_setAssociatedObject(url, kIsCoverKey, @(is), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return is;
 }
 
 static UICollectionViewCell *CLDCellOf(UIView *v) {
@@ -68,9 +73,9 @@ static void CLDRound(UIView *v, BOOL on) {
 static BOOL CLDInChatOrComments(UIView *v) {
     int n = 0;
     for (UIView *x = v.superview; x && n < 14; x = x.superview, n++) {
-        NSString *c = NSStringFromClass(x.class);
-        if ([c containsString:@"IMMessage"] || [c containsString:@"AWEIM"] || [c containsString:@"TikTokIM"] ||
-            [c containsString:@"Comment"] || [c containsString:@"Sticker"] || [c containsString:@"Emoji"]) return YES;
+        Class c = x.class;
+        if (CLDClassHas(c, @"IMMessage") || CLDClassHas(c, @"AWEIM") || CLDClassHas(c, @"TikTokIM") ||
+            CLDClassHas(c, @"Comment") || CLDClassHas(c, @"Sticker") || CLDClassHas(c, @"Emoji")) return YES;
     }
     return NO;
 }

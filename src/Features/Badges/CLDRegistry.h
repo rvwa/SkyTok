@@ -121,6 +121,8 @@ extern NSString * const CLDBadgesFeedURL;       // default badges server URL; em
 // Display-name → uid for styled users, so any label showing a styled user's name
 // (likes list, followers, reposts…) can be decorated. Learned as users are seen.
 - (NSString *)uidForDisplayName:(NSString *)text;
+- (BOOL)knowsDisplayName:(NSString *)text;               // 24.12: some styled account has this name (others may share it)
+- (NSString *)uidForNickname:(NSString *)text;           // 24.12: by the nickname alone, never by a handle that reads the same
 - (void)learnUser:(id)user;
 - (void)snapshotNames;                                   // 2.1.48: display-name keys for CLDRegistryKnowsName
 - (void)noteNickname:(NSString *)nick ofUser:(id)user;  // 2.1.48: the same display name on another account → ambiguous

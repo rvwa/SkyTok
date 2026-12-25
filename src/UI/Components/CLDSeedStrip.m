@@ -16,28 +16,20 @@ static CGFloat gSeedScroll = -1;   // the row's horizontal position, kept across
 - (void)drawRect:(CGRect)rect {
     CGFloat d = self.circle, x = (self.bounds.size.width - d) / 2, y = (self.bounds.size.height - d) / 2;
     CGRect c = CGRectMake(x, y, d, d);
-    BOOL md = CLDTheme.shared.design == CLDDesignMaterial && d < 40;   // 23.12 (the package): the home card's dots, two halves, the ring outside
-    if (self.chosen && !md) c = CGRectInset(c, 4, 4);
+    if (self.chosen) c = CGRectInset(c, 4, 4);
     CGContextRef cx = UIGraphicsGetCurrentContext();
     CGContextSaveGState(cx);
     [[UIBezierPath bezierPathWithOvalInRect:c] addClip];
     UIColor *p = self.parts.count > 0 ? self.parts[0] : UIColor.grayColor;
     UIColor *s = self.parts.count > 1 ? self.parts[1] : p, *t = self.parts.count > 2 ? self.parts[2] : p;
     [p setFill]; UIRectFill(CGRectMake(c.origin.x, c.origin.y, c.size.width, c.size.height / 2));
-    [md ? t : s setFill]; UIRectFill(CGRectMake(c.origin.x, CGRectGetMidY(c), c.size.width / 2, c.size.height / 2));
+    [s setFill]; UIRectFill(CGRectMake(c.origin.x, CGRectGetMidY(c), c.size.width / 2, c.size.height / 2));
     [t setFill]; UIRectFill(CGRectMake(CGRectGetMidX(c), CGRectGetMidY(c), c.size.width / 2, c.size.height / 2));
     CGContextRestoreGState(cx);
-    if (self.systemDot && !md) {   // the system one: a small dot in the middle, in the ink of its upper half
+    if (self.systemDot) {   // the system one: a small dot in the middle, in the ink of its upper half
         CGFloat r = MAX(3, d * 0.08);
         [[CLDTheme.shared inkOn:p] setFill];
         [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(CGRectGetMidX(c) - r, CGRectGetMidY(c) - r, r * 2, r * 2)] fill];
-    }
-    if (self.chosen && md) {
-        UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(c, -2, -2)];
-        ring.lineWidth = 1.6;
-        [[CLDTheme.shared packageLight:0x19457A dark:0xFFFFFF] setStroke];
-        [ring stroke];
-        return;
     }
     if (self.chosen) {
         UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(x + 1.25, y + 1.25, d - 2.5, d - 2.5)];
@@ -56,7 +48,7 @@ static CGFloat gSeedScroll = -1;   // the row's horizontal position, kept across
 }
 - (instancetype)initWithCircle:(CGFloat)circle step:(CGFloat)step {
     if (!(self = [super init])) return nil;
-    _circle = circle; _step = CLDTheme.shared.design == CLDDesignMaterial ? step : MAX(step, 40);   // every sample 44 pt high, 40 wide at the least (38 in Material 3)
+    _circle = circle; _step = MAX(step, 40);   // every sample 44 pt high, 40 wide at the least
     _scroll = [CLDTouchScroll new];
     _scroll.showsHorizontalScrollIndicator = NO;
     _scroll.alwaysBounceHorizontal = YES;

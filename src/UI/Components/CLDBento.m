@@ -33,9 +33,27 @@ void CLDBentoTones(UIColor *fill, UIColor **top, UIColor **bottom) {
 
 @implementation CLDPressControl {
     CALayer *_wave;
+    CGFloat _give, _rest;   // how far the corners have gone, 0 … 1; the layer's own radius
+}
+- (CGFloat)cornerNow:(CGFloat)rest { return self.heldRadius > 0 ? MAX(0, rest + (self.heldRadius - rest) * _give) : rest; }
+- (void)restAt:(CGFloat)radius {
+    _rest = radius;
+    if (_give == 0) self.layer.cornerRadius = radius;
+}
+- (void)reshape {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.layer.cornerRadius = _wave.cornerRadius = [self cornerNow:_rest];
+    [CATransaction commit];
 }
 - (void)press:(BOOL)held {
     if (CLDMenuCalm()) return;   // the wave alone answers the finger
+    if (self.heldRadius > 0 && CLDTheme.shared.design == CLDDesignMaterial) {
+        if (held && _give == 0) _rest = self.layer.cornerRadius;
+        __weak CLDPressControl *ws = self;
+        CLDSpringTo(self, @"shape", CLDSpringFast, _give, held ? 1 : 0, ^(CGFloat p) { CLDPressControl *me = ws; if (me) { me->_give = p; [me reshape]; } },
+                    ^{ CLDPressControl *me = ws; if (me) { me->_give = held ? 1 : 0; [me reshape]; } });
+    }
     BOOL glass = CLDTheme.shared.design == CLDDesignGlass;
     void (^to)(void) = ^{ self.transform = held ? CGAffineTransformMakeScale(0.985, 0.985) : CGAffineTransformIdentity; };
     if (glass && !held) {
@@ -43,6 +61,7 @@ void CLDBentoTones(UIColor *fill, UIColor **top, UIColor **bottom) {
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:to completion:nil];
         return;
     }
+    if (CLDTheme.shared.design == CLDDesignMaterial) { CLDSpringRun(CLDSpringFast, to, nil); return; }
     UIViewPropertyAnimator *a = [[UIViewPropertyAnimator alloc] initWithDuration:held ? 0.11 : 0.14 controlPoint1:CGPointMake(0.2, 0) controlPoint2:CGPointMake(0, 1) animations:to];
     a.userInteractionEnabled = YES;
     [a startAnimation];
@@ -134,6 +153,7 @@ UIBezierPath *CLDFourCorners(CGRect b, const CGFloat c[4]) {
     self.backgroundColor = fill;
     _mask = [CAShapeLayer layer];
     self.layer.mask = _mask;
+    self.heldRadius = 12;
     _name = [UILabel new];
     _name.text = title;
     _name.textColor = _ink;
@@ -197,14 +217,18 @@ UIBezierPath *CLDFourCorners(CGRect b, const CGFloat c[4]) {
     }
     return CGSizeMake(MIN(w, ceil(got.width)), MIN(h, ceil(got.height)));
 }
+- (void)reshape {
+    const CGFloat c[4] = { [self cornerNow:_c[0]], [self cornerNow:_c[1]], [self cornerNow:_c[2]], [self cornerNow:_c[3]] };
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    _mask.frame = self.bounds;
+    _mask.path = CLDFourCorners(self.bounds, c).CGPath;
+    [CATransaction commit];
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
     if (W < 2 || H < 2) return;
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
-    _mask.frame = self.bounds;
-    _mask.path = CLDFourCorners(self.bounds, _c).CGPath;
-    [CATransaction commit];
+    [self reshape];
     if (_mark && _where) {
         CGRect f = _where(self.bounds.size);
         _mark.transform = CGAffineTransformIdentity;

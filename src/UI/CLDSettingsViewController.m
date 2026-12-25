@@ -1,4 +1,7 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+#import "CLDNeeds.h"
+#import "CLDPageFlow.h"
+#import "Components/CLDMenuTurn.h"
 #import "Components/CLDTouch.h"
 #import "Components/CLDGlyph.h"
 #import "CLDFiles.h"
@@ -17,6 +20,7 @@
 #import "CLDHomeParts.h"
 #import "CLDM3Home.h"
 #import "CLDM3Foot.h"
+#import "CLDM3Clock.h"
 #import "CLDM3Table.h"
 #import "CLDMenuFont.h"
 #import "CLDBento.h"
@@ -42,6 +46,7 @@
 #import "CLDKonata.h"
 #import "CLDPickerHost.h"
 #import "CLDBadgeView.h"
+#import "CLDNameTail.h"
 #import "CLDSparkChip.h"
 #import "CLDSectionArt.h"
 #import "CLDGlassPlate.h"
@@ -59,10 +64,14 @@ NSString *CLDLockBioName(void);
 // 21.12 («Небо 02», References/Glass Frames 1–13): Liquid Glass lays the menu out as the designer's Material 3 menu does
 // (the big centred heading, the live preview, the grouped rows, the footer) — only the material differs (CLDSurfaceView,
 // CLDGlassPlate). Nothing UI keeps its own layout.
+static inline BOOL CLDLg(void) { return CLDTheme.shared.design == CLDDesignGlass; }
+// 23.12 (the owner's design package): the look of the design package belongs to Material 3 alone; Liquid Glass and Nothing keep theirs
+static inline BOOL CLDMd(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 static inline BOOL CLDDesignerLook(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDDesignMaterial || d == CLDDesignGlass; }
 #import "CLDPreviewAvatar.h"
 #import <AVFoundation/AVFoundation.h>
 #import <PhotosUI/PhotosUI.h>
+#import "../Features/Loader/CLDMorphLoader.h"
 #import <objc/runtime.h>
 UIImage *CLDAvatarFramePreview(NSInteger kind);
 NSString *CLDCrashReportText(NSUInteger maxFiles);
@@ -274,10 +283,8 @@ void CLDTelegramSetHidden(BOOL hidden, void (^done)(BOOL ok, NSString *msg));   
 @implementation CLDMenuTile
 - (void)setHighlighted:(BOOL)h {
     [super setHighlighted:h];
-    [UIView animateWithDuration:h ? 0.12 : 0.35 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0
-                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{ self.transform = h ? CGAffineTransformMakeScale(0.96, 0.96) : CGAffineTransformIdentity; }
-                     completion:nil];
+    CGFloat k = CLDTheme.shared.design == CLDDesignMaterial ? 0.985 : 0.96;
+    CLDMove(CLDSpringFast, h ? 0.12 : 0.35, 0.7, ^{ self.transform = h ? CGAffineTransformMakeScale(k, k) : CGAffineTransformIdentity; }, nil);
 }
 @end
 
@@ -348,45 +355,52 @@ static UIView *CLDPlank(CGFloat angle) {
 @implementation CLDTimeWheel
 // 23.12 (the owner's design package, frame 20): the usual hours as tiles, one tap each. The wheel stays for any other time,
 // behind the last tile; when such a time is set, that tile is the lit one and says it.
-+ (void)tilesFrom:(UIViewController *)from done:(void (^)(void))done {
++ (void)tiles:(void (^)(void))done {
     CLDStreak *st = CLDStreak.shared;
     CLDPanel *p = [[CLDPanel withTitle:CLDL(@"Время продления")] subtitle:CLDL(@"По местному времени устройства")];
     __weak CLDPanel *wp = p;
-    __weak UIViewController *wf = from;
     UIStackView *all = [UIStackView new];
     all.axis = UILayoutConstraintAxisVertical;
-    all.spacing = 7;
-    CLDM3Choice *any = [[CLDM3Choice alloc] initWithTitle:CLDL(@"В любое время") detail:nil lead:nil];
+    all.spacing = 8;
+    CLDM3Choice *any = [[CLDM3Choice alloc] initInMiddle:CLDL(@"В любое время")];
     any.chosen = st.anyTime;
     any.onTap = ^{ CLDHapticSelect(); st.anyTime = YES; [wp closeThen:done]; };
     [all addArrangedSubview:any];
     BOOL listed = st.anyTime;
     UIStackView *line = nil;
     for (NSInteger h = 6; h <= 21; h += 3) {
-        CLDM3Choice *c = [[CLDM3Choice alloc] initWithTitle:[NSString stringWithFormat:@"%02ld:00", (long)h] detail:nil lead:nil];
+        CLDM3Choice *c = [[CLDM3Choice alloc] initInMiddle:[NSString stringWithFormat:@"%02ld:00", (long)h]];
         c.size = 18;
         c.chosen = !st.anyTime && st.scheduledHour == h && st.scheduledMinute == 0;
         listed = listed || c.chosen;
         c.onTap = ^{ CLDHapticSelect(); [st setScheduledHour:h minute:0]; st.anyTime = NO; [wp closeThen:done]; };
         if (!line || line.arrangedSubviews.count == 2) {
             line = [UIStackView new];
-            line.spacing = 6;
+            line.spacing = 8;
             line.distribution = UIStackViewDistributionFillEqually;
             [all addArrangedSubview:line];
         }
         [line addArrangedSubview:c];
     }
     NSString *own = listed ? CLDL(@"Другое время") : [NSString stringWithFormat:@"%@: %02ld:%02ld", CLDL(@"Другое время"), (long)st.scheduledHour, (long)st.scheduledMinute];
-    CLDM3Choice *other = [[CLDM3Choice alloc] initWithTitle:own detail:nil lead:nil];
+    CLDM3Choice *other = [[CLDM3Choice alloc] initInMiddle:own];
     other.chosen = !listed;
-    other.onTap = ^{ [wp closeThen:^{ if (wf) [CLDTimeWheel wheelFrom:wf done:done]; }]; };
+    other.onTap = ^{ [wp closeThen:^{ [CLDTimeWheel clock:done]; }]; };
     [all addArrangedSubview:other];
     [p view:all height:0];
     [p quiet:CLDL(@"Отмена") tap:nil];
     [p show];
 }
++ (void)clock:(void (^)(void))done {
+    CLDStreak *st = CLDStreak.shared;
+    [CLDM3Clock showHour:st.scheduledHour minute:st.scheduledMinute done:^(NSInteger hour, NSInteger minute) {
+        [st setScheduledHour:hour minute:minute];
+        st.anyTime = NO;
+        if (done) done();
+    }];
+}
 + (void)showFrom:(UIViewController *)from done:(void (^)(void))done {
-    if (CLDTheme.shared.design == CLDDesignMaterial) [self tilesFrom:from done:done];
+    if (CLDTheme.shared.design == CLDDesignMaterial) [self tiles:done];
     else [self wheelFrom:from done:done];
 }
 + (void)wheelFrom:(UIViewController *)from done:(void (^)(void))done {
@@ -435,14 +449,6 @@ static UIView *CLDPlank(CGFloat angle) {
     ok.layer.cornerRadius = 24;
     ok.layer.cornerCurve = kCACornerCurveContinuous;
     [ok addTarget:self action:@selector(okTapped) forControlEvents:UIControlEventTouchUpInside];
-    if (t.design == CLDDesignMaterial) {
-        CLDM3HeadWords(title, nil);
-        CLDWear(self.view, CLDRoleSheet, -1);
-        anyL.font = [t m3FontOfSize:15 wght:500];
-        CLDWear(anyL, -1, CLDRoleOnSurface);
-        CLDM3DressButton(ok, YES);
-        CLDHostThemeKeep(self.view);
-    }
     for (UIView *v in @[title, anyL, self.any, self.picker, ok]) { v.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:v]; }
     UILayoutGuide *g = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -464,7 +470,7 @@ static UIView *CLDPlank(CGFloat angle) {
     [self anyChanged];
 }
 - (void)anyChanged {
-    [UIView animateWithDuration:0.25 animations:^{ self.picker.alpha = self.any.on ? 0.3 : 1; }];
+    CLDMove(CLDSpringSlowEffect, 0.25, 1, ^{ self.picker.alpha = self.any.on ? 0.3 : 1; }, nil);
     self.picker.userInteractionEnabled = !self.any.on;
     CLDHapticSelect();
 }
@@ -479,16 +485,6 @@ static UIView *CLDPlank(CGFloat angle) {
 @end
 
 // The screen's own corner radius: 0 on a Home-button iPhone (SE, 8), ~39–55 pt on Face ID ones.
-static CGFloat CLDScreenCornerRadius(void) {
-    CGFloat r = -1;
-    @try { id v = [UIScreen.mainScreen valueForKey:@"_displayCornerRadius"]; if ([v respondsToSelector:@selector(doubleValue)]) r = [v doubleValue]; }
-    @catch (__unused NSException *e) {}
-    if (r >= 0) return r;
-    UIWindow *w = UIApplication.sharedApplication.windows.firstObject;
-    return w.safeAreaInsets.bottom > 0 ? 39 : 0;
-}
-
-
 // 2.1.48 (owner: «сделай, как на 10 фото, изменения порядка / включения-выключения бейджей»): one centred dialog — each badge
 // with its picture, name, ▲ ▼ to move it and a switch to show or hide it. Changes apply as they are made; the order goes
 // to the server when the dialog closes.
@@ -584,8 +580,7 @@ static CGFloat CLDScreenCornerRadius(void) {
     a.transform = CGAffineTransformMakeTranslation(0, way);
     c.transform = CGAffineTransformMakeTranslation(0, -way);
     [self bringSubviewToFront:c];
-    [UIView animateWithDuration:0.24 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{ a.transform = c.transform = CGAffineTransformIdentity; } completion:nil];
+    CLDMove(CLDSpringDefault, 0.24, 1, ^{ a.transform = c.transform = CGAffineTransformIdentity; }, nil);
 }
 - (void)toggled:(CLDSwitch *)sw {
     if ((NSUInteger)sw.tag >= _defs.count) return;
@@ -662,16 +657,15 @@ static CGFloat CLDScreenCornerRadius(void) {
 - (void)present {
     _dim.alpha = 0; _card.alpha = 0;
     _card.transform = CGAffineTransformMakeScale(0.9, 0.9);
-    [UIView animateWithDuration:0.22 animations:^{ self->_dim.alpha = 1; self->_card.alpha = 1; }];
-    [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.3 options:0
-                     animations:^{ self->_card.transform = CGAffineTransformIdentity; } completion:nil];
+    CLDMove(CLDSpringSlowEffect, 0.22, 1, ^{ self->_dim.alpha = 1; self->_card.alpha = 1; }, nil);
+    CLDMove(CLDSpringDefault, 0.38, 0.82, ^{ self->_card.transform = CGAffineTransformIdentity; }, nil);
 }
 - (void)close {
     NSArray *order = _rows.order;
     void (^cb)(NSArray *) = self.onClose;
     self.onClose = nil;
-    [UIView animateWithDuration:0.18 animations:^{ self->_dim.alpha = 0; self->_card.alpha = 0; self->_card.transform = CGAffineTransformMakeScale(0.94, 0.94); }
-                     completion:^(__unused BOOL f) { [self removeFromSuperview]; if (cb) cb(order); }];
+    CLDMove(CLDSpringEffect, 0.18, 1, ^{ self->_dim.alpha = 0; self->_card.alpha = 0; self->_card.transform = CGAffineTransformMakeScale(0.94, 0.94); },
+            ^{ [self removeFromSuperview]; if (cb) cb(order); });
 }
 - (BOOL)accessibilityPerformEscape { [self close]; return YES; }
 @end
@@ -816,9 +810,7 @@ static const CGFloat kOrderLineH = 52;
     [_lines exchangeObjectAtIndex:i withObjectAtIndex:j];
     [_defs exchangeObjectAtIndex:i withObjectAtIndex:j];
     CLDHapticSelect();
-    [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
-        [self layoutSubviews];
-    } completion:nil];
+    CLDMove(CLDSpringDefault, 0.3, 0.86, ^{ [self layoutSubviews]; }, nil);
     [self refreshArrows];
     if (self.onChange) self.onChange([self order]);
 }
@@ -852,12 +844,12 @@ static const CGFloat kOrderLineH = 52;
     BOOL m3 = CLDDesignerLook();
     for (NSArray *sp in sliders) {
         UILabel *l = [UILabel new];
-        l.font = [t menuFontOfSize:m3 ? 16 : 14 weight:m3 ? UIFontWeightBold : UIFontWeightMedium];
+        l.font = [t menuFontOfSize:m3 ? 16 : 14 weight:CLDMd() ? UIFontWeightRegular : m3 ? UIFontWeightBold : UIFontWeightMedium];   // Material: as any row's name
         l.textColor = m3 ? t.textPrimary : t.textMuted;
         [self addSubview:l];
         [_titles addObject:l];
         UILabel *vl = [UILabel new];   // 15.12 (the designer's menu): the value on the right, in the accent
-        vl.font = [t menuFontOfSize:16 weight:UIFontWeightBold];
+        vl.font = CLDMd() ? [t menuFontOfSize:14 weight:UIFontWeightMedium] : [t menuFontOfSize:16 weight:UIFontWeightBold];
         vl.textColor = t.menuAccent;
         vl.textAlignment = NSTextAlignmentRight;
         vl.hidden = !m3;
@@ -921,6 +913,9 @@ UIImage *CLDKonataPicture(void);                         // CLDKonata.x
 // 23.12 (MOTION.md, «Смена раздела», the reference's Motion.navigate): the page leaves 28 pt back and out in 110 ms, the next
 // one comes from 36 pt ahead in 340 ms, no row by itself. The next page is the open one as soon as the first is gone, so it
 // takes touches while it still moves. The finger's own swipe back stays the system's.
+@interface CLDSettingsViewController (Turn)
+- (void)trailBehind:(CGFloat)side;
+@end
 @interface CLDPageTurn : NSObject <UINavigationControllerDelegate, UIViewControllerAnimatedTransitioning>
 @property (nonatomic) BOOL back;
 @end
@@ -961,14 +956,15 @@ static BOOL CLDSwiping(UINavigationController *nav) {
         BOOL gone = !c.transitionWasCancelled;
         [c completeTransition:gone];
         if (!gone || CLDMenuCalm()) return;
-        CABasicAnimation *x = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"], *a = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        x.fromValue = @(36 * d); x.toValue = @0;
-        a.fromValue = @0; a.toValue = @1;
-        CAAnimationGroup *g = [CAAnimationGroup animation];
-        g.animations = @[x, a];
-        g.duration = 0.34;
-        g.timingFunction = CLDCurveFunction(CLDCurveEM);
-        [to.layer addAnimation:g forKey:@"cld.turn"];
+        // on the layer, over a page that already stands in its place: the finger may take it back at once
+        CASpringAnimation *x = [CASpringAnimation animationWithKeyPath:@"transform.translation.x"], *a = [CASpringAnimation animationWithKeyPath:@"opacity"];
+        x.stiffness = 380; x.damping = 2 * 0.8 * sqrt(380);   // CLDSpringDefault
+        a.stiffness = 800; a.damping = 2 * sqrt(800);         // CLDSpringSlowEffect
+        x.fromValue = @(36 * d); x.toValue = @0; x.duration = x.settlingDuration;
+        a.fromValue = @0; a.toValue = @1; a.duration = a.settlingDuration;
+        [to.layer addAnimation:x forKey:@"cld.turn"];
+        [to.layer addAnimation:a forKey:@"cld.turnInk"];
+        if ([next isKindOfClass:CLDSettingsViewController.class]) [(CLDSettingsViewController *)next trailBehind:d];
     };
     if (CLDMenuCalm()) { swap(); return; }
     UIViewPropertyAnimator *out = [[UIViewPropertyAnimator alloc] initWithDuration:0.11 timingParameters:CLDCurveTiming(CLDCurveIn)];
@@ -1077,9 +1073,6 @@ static BOOL CLDCommentBGIsSet(void) {
     return [v isKindOfClass:NSString.class] && [(NSString *)v length] > 0;
 }
 
-static const NSInteger kFoundTag = 7711;   // the heading over the search's results
-// 23.12 (the owner's design package): the look of the design package belongs to Material 3 alone; Liquid Glass and Nothing keep theirs
-static BOOL CLDMd(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 // A height that grows with the menu's text (Dynamic Type), never shrinks.
 static CGFloat CLDHigh(CGFloat h) { return round(h * MAX(1, CLDMenuTextScale())); }
 
@@ -1096,7 +1089,6 @@ static CGFloat CLDHigh(CGFloat h) { return round(h * MAX(1, CLDMenuTextScale()))
     NSMutableDictionary<NSString *, CLDRowView *> *_pinRows;      // 2.1.4: every row of this build by title
     NSMutableDictionary<NSString *, NSString *> *_pinSections;    // … and the section it is in
     BOOL _wasSearching;
-    NSLayoutConstraint *_searchLeft, *_searchTop;   // 23.12: Material 3's field in the header
     CGPoint _searchFrom;        // where the list was before the search
     UIView *_searchBar;         // 19.12: the Material home's search, a pill in the list (kept across rebuilds)
     UIButton *_searchGo;        // 21.12: «Поиск» / «Очистить» in it (the reference heroSearch)
@@ -1104,7 +1096,6 @@ static CGFloat CLDHigh(CGFloat h) { return round(h * MAX(1, CLDMenuTextScale()))
     __weak CLDHeroHeader *_heroHeader;   // 22.12: the sky that grows with a pull
     UIControl *_dock;           // 21.12 (the reference buildDock): the SkyTok capsule once the hero has scrolled away
     UILabel *_barTitle;         // 23.12: Material 3 — the page's name between the round buttons
-    __weak UILabel *_bigTitle;  // the large one under them; nil — the page has only the small name
     UIView *_topScrim;          // 22.12: the page's colour under the status bar (and the floating buttons) once the list moves
     BOOL _dockShown;
     NSString *_searchAsked;     // 21.12: the query that was searched — what is typed is not searched until «Поиск»
@@ -1154,6 +1145,7 @@ static CGFloat CLDHigh(CGFloat h) { return round(h * MAX(1, CLDMenuTextScale()))
     }
 
     self.glow = [CAGradientLayer layer];
+    self.glow.name = @"cld.glow";   // the mod's own: the accent hooks leave its colours alone
     self.glow.startPoint = CGPointMake(0.5, 0);
     self.glow.endPoint = CGPointMake(0.5, 0.55);
     [self.view.layer addSublayer:self.glow];
@@ -1230,9 +1222,17 @@ static BOOL CLDFieldIn(UIView *v, UIView *except) {   // a field with the caret 
     for (UIView *s in v.subviews) if (CLDFieldIn(s, except)) return YES;
     return NO;
 }
+// 24.12: how far the list is scrolled from its top, and the same place after a rebuild. The bare offset put back over a room at
+// the top that had grown meanwhile (Nothing's header, a first layout that came later) left the header under the status bar.
+- (CGFloat)scrolledIn { return self.scroll.contentOffset.y + self.scroll.adjustedContentInset.top; }
+- (void)scrollBackTo:(CGFloat)into {
+    CGFloat top = -self.scroll.adjustedContentInset.top,
+            foot = MAX(top, self.scroll.contentSize.height + self.scroll.adjustedContentInset.bottom - self.scroll.bounds.size.height);
+    [self.scroll setContentOffset:CGPointMake(self.scroll.contentOffset.x, MIN(foot, MAX(top, top + into))) animated:NO];
+}
 - (void)hostThemeChanged:(NSNotification *)n {
     BOOL wasLight = [n.userInfo[@"wasLight"] boolValue];
-    CGPoint at = self.scroll.contentOffset;
+    CGFloat into = [self scrolledIn];
     self.navigationController.view.backgroundColor = CLDTheme.shared.bg;
     [self applyChrome];
     if (CLDFieldIn(self.stack, _searchBar)) CLDRepaintRoles(self.stack, wasLight);
@@ -1244,22 +1244,26 @@ static BOOL CLDFieldIn(UIView *v, UIView *except) {   // a field with the caret 
         _animateRebuilds = fades;
     }
     [self.view layoutIfNeeded];
-    [self.scroll setContentOffset:at animated:NO];
+    [self scrollBackTo:into];
 }
 
 - (void)placeSides {
-    CGFloat side = CLDPageSide(self.view.bounds.size.width, CLDMd() ? 15 : 16);
+    CGFloat side = CLDPageSide(self.view.bounds.size.width, 16);
     if (_sideLeft.constant == side) return;
     _sideLeft.constant = side;
     _sideRight.constant = -side;
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    if (_dockShown) [self updateDock:NO];
     self.glow.frame = self.view.bounds;
     [self placeSides];
     if (!self.page) {
         // 19.12: the list's search scrolls with the list; over the results (no header) the list starts under the status bar
-        BOOL inList = self.search.superview != self.view;
+        // 24.12 (Saved 338142, 338143: «сверху … перекрывают кнопки и ник именно в теме nothing»): the home with its own header has
+        // its search in the list from the start, also before it was opened once (the field still lay, hidden, on the page, and
+        // Nothing's header went under the clock and the Dynamic Island)
+        BOOL inList = self.search.superview != self.view || [self searchInList];
         CGFloat top = inList ? ([self mdHero] || ([self designerHome] && CLDDesignerLook()) ? 0 : self.view.safeAreaInsets.top + 8)
                              : self.search.hidden ? 0 : CGRectGetMaxY(self.search.frame) + 4,
                 bottom = self.view.safeAreaInsets.bottom + [objc_getAssociatedObject(self, &kRestartExtraKey) doubleValue];
@@ -1310,6 +1314,11 @@ static BOOL CLDFieldIn(UIView *v, UIView *except) {   // a field with the caret 
         _entranceAt = CACurrentMediaTime();
         return;
     }
+    if (likeRef && [CLDMenuTurn growsOutOfRow:self.navigationController]) {   // 25.12: the menu grows out of TikTok's row, whole
+        _didAnimateEntrance = _animateRebuilds = YES;
+        _entranceAt = CACurrentMediaTime();
+        return;
+    }
     for (UIView *v in self.stack.arrangedSubviews) {
         if (likeRef) {   // 22.12 (the reference's rise): the hero stands, the rest comes up 14 pt
             if (v == self.stack.arrangedSubviews.firstObject) continue;
@@ -1321,33 +1330,9 @@ static BOOL CLDFieldIn(UIView *v, UIView *except) {   // a field with the caret 
         v.transform = pushedPage ? CGAffineTransformScale(CGAffineTransformMakeTranslation(0, 14), 0.97, 0.97)
                                  : CGAffineTransformScale(CGAffineTransformMakeTranslation(0, 26), 0.94, 0.94);
     }
-    if (pushedPage) {   // with the push, not after it
+    {   // with the push or the opening, not after it
         __weak typeof(self) ws = self;
         dispatch_async(dispatch_get_main_queue(), ^{ [ws runEntrance]; });
-    }
-    // Opening the menu (0.42, owner: «красивее»): the whole sheet grows out of the screen's
-    // middle with rounded corners and settles with a spring (the hook presents without UIKit's slide).
-    UIView *nv = self.navigationController.view;
-    if (self.navigationController.viewControllers.firstObject == self && self.navigationController.isBeingPresented) {
-        nv.alpha = 0;
-        nv.transform = CGAffineTransformMakeScale(0.86, 0.86);
-        // 2.1.4 (owner: «на SE 2020 края какое-то время скруглены»): the corners went from 44 pt to 0 only when the
-        // spring finished — on a square-cornered screen they stayed visibly round for a moment at full size. They
-        // now shrink with the growth to the SCREEN's own corner radius (0 on a Home-button iPhone).
-        CGFloat screenR = CLDScreenCornerRadius();
-        nv.layer.cornerRadius = screenR;
-        nv.layer.cornerCurve = kCACornerCurveContinuous;
-        nv.layer.masksToBounds = YES;
-        CABasicAnimation *corner = [CABasicAnimation animationWithKeyPath:@"cornerRadius"];
-        corner.fromValue = @(MAX(screenR, 34));
-        corner.toValue = @(screenR);
-        corner.duration = 0.32;
-        corner.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-        [nv.layer addAnimation:corner forKey:@"cld.corner"];
-        [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0.5 options:0 animations:^{
-            nv.alpha = 1;
-            nv.transform = CGAffineTransformIdentity;
-        } completion:^(__unused BOOL f) { nv.layer.cornerRadius = 0; nv.layer.masksToBounds = NO; }];
     }
 }
 
@@ -1416,13 +1401,17 @@ static BOOL CLDFieldIn(UIView *v, UIView *except) {   // a field with the caret 
     _entranceAt = CACurrentMediaTime();
     BOOL pushed = self.navigationController.viewControllers.firstObject != self;
     if (CLDTheme.shared.design == CLDDesignMaterial && !pushed) {
+        BOOL calm = CLDMenuCalm();
         [self.stack.arrangedSubviews enumerateObjectsUsingBlock:^(UIView *v, NSUInteger i, __unused BOOL *stop) {
             if (!i) return;
-            UIViewPropertyAnimator *a = [[UIViewPropertyAnimator alloc] initWithDuration:0.32 controlPoint1:CGPointMake(0.05, 0.7) controlPoint2:CGPointMake(0.1, 1) animations:^{
-                v.alpha = 1;
-                v.transform = CGAffineTransformIdentity;
-            }];
-            [a startAnimationAfterDelay:0.025 * MIN(i, 8)];
+            if (calm) { v.alpha = 1; v.transform = CGAffineTransformIdentity; return; }
+            NSTimeInterval wait = 0.025 * MIN(i, 8);
+            UIViewPropertyAnimator *a = [[UIViewPropertyAnimator alloc] initWithDuration:0 timingParameters:CLDSpringTiming(CLDSpringDefault, CGVectorMake(0, 0))],
+                                   *b = [[UIViewPropertyAnimator alloc] initWithDuration:0 timingParameters:CLDSpringTiming(CLDSpringSlowEffect, CGVectorMake(0, 0))];
+            [a addAnimations:^{ v.transform = CGAffineTransformIdentity; }];
+            [b addAnimations:^{ v.alpha = 1; }];
+            [a startAnimationAfterDelay:wait];
+            [b startAnimationAfterDelay:wait];
         }];
         _animateRebuilds = YES;
         return;
@@ -1678,7 +1667,7 @@ static NSString *CLDHexOfColor(UIColor *c) {
     l.font = [t menuFontOfSize:13.5 weight:UIFontWeightSemibold];
     l.textColor = t.textMuted;
     if (CLDDesignerLook()) {   // 21.12 (the reference 2.5.2 sectionLabel: titleSmall — 14 medium in the accent, 32 from the edge)
-        l.font = CLDMd() ? [t m3FontOfSize:17 wght:700] : [t menuFontOfSize:14 weight:UIFontWeightMedium];
+        l.font = [t menuFontOfSize:14 weight:UIFontWeightMedium];
         l.textColor = t.menuAccent;
         l.numberOfLines = CLDMd() ? 0 : 1;
         l.accessibilityTraits = UIAccessibilityTraitHeader;
@@ -1700,7 +1689,7 @@ static NSString *CLDHexOfColor(UIColor *c) {
     l.translatesAutoresizingMaskIntoConstraints = NO;
     [wrap addSubview:l];
     [NSLayoutConstraint activateConstraints:@[
-        [l.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:CLDMd() ? 12 : CLDDesignerLook() ? 16 : 6],
+        [l.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:CLDDesignerLook() ? 16 : 6],
         [l.trailingAnchor constraintLessThanOrEqualToAnchor:wrap.trailingAnchor],
         [l.topAnchor constraintEqualToAnchor:wrap.topAnchor],
         [l.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor],
@@ -1708,7 +1697,7 @@ static NSString *CLDHexOfColor(UIColor *c) {
     return wrap;
 }
 // 21.12 (the reference: a section's title 8 above its list): called with the title once it is in the stack
-- (void)tightenAfterSection:(UIView *)label { if (CLDDesignerLook()) [self.stack setCustomSpacing:CLDMd() ? 11 : 8 afterView:label]; }
+- (void)tightenAfterSection:(UIView *)label { if (CLDDesignerLook()) [self.stack setCustomSpacing:8 afterView:label]; }
 
 // «Вышла версия»: SkyStore 1.0.4+ answers skytokpatcher://; without it (or an older one)
 // the patcher's post in the mod's Telegram channel is offered.
@@ -1769,6 +1758,7 @@ static UIImage *CLDAccentLogo(UIImage *logo) {
 }
 // a short line at the bottom of the card's screen, as the reference's toast
 - (void)devNote:(NSString *)text {
+    if (CLDMd() && !self.presentedViewController) { [self say:text text:nil]; return; }
     UIView *host = self.presentedViewController.view ?: self.view;
     if (!host) return;
     UILabel *l = [UILabel new];
@@ -2123,7 +2113,7 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
     __weak UIView *wcard = card;
     [close addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
         [CLDSettings.shared setBool:YES forKey:@"home.supportCard.off"];
-        [UIView animateWithDuration:0.25 animations:^{ wcard.hidden = YES; wcard.alpha = 0; } completion:^(__unused BOOL f) { [wcard removeFromSuperview]; }];
+        CLDMove(CLDSpringDefault, 0.25, 1, ^{ wcard.hidden = YES; wcard.alpha = 0; [wcard.superview layoutIfNeeded]; }, ^{ [wcard removeFromSuperview]; });
     }] forControlEvents:UIControlEventTouchUpInside];
     UIButton *go = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration *c = [UIButtonConfiguration filledButtonConfiguration];
@@ -2231,12 +2221,12 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
         [[UIImpactFeedbackGenerator new] impactOccurred];
         BOOL now = [CLDSettings.shared storedBoolForKey:key] == inverted;
         [CLDSettings.shared setBoolFromTouch:now != inverted forKey:key];
-        [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseInOut animations:^{
+        CLDMove(CLDSpringSlowEffect, 0.25, 1, ^{
             wt.backgroundColor = now ? t.accentPillBg : t.surface;
             wic.tintColor = now ? onInk : acc;
             wl.textColor = now ? onInk : t.textPrimary;
             wi.tintColor = now ? [onInk colorWithAlphaComponent:0.7] : t.textMuted;
-        } completion:nil];
+        }, nil);
         wt.accessibilityValue = now ? CLDL(@"включено") : CLDL(@"выключено");
     }] forControlEvents:UIControlEventTouchUpInside];
     return tile;
@@ -2343,7 +2333,7 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
     h.searchOpen = _searchOpen;
     h.onSearch = ^{ [ws openSearch]; };
     h.onLogo = ^{ [ws catTap]; };
-    h.onAccount = ^{ [ws openSection:CLDL(@"Мои бейджи") from:nil]; };
+    h.onAccount = ^{ [ws openSection:CLDMd() ? CLDL(@"Профиль") : CLDL(@"Мои бейджи") from:nil]; };
     return h;
 }
 - (void)searchEnded {
@@ -2366,26 +2356,27 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
 - (UIControl *)dockView {
     if (_dock) return _dock;
     CLDTheme *t = CLDTheme.shared;
-    BOOL md = CLDMd();   // 23.12 (frame 3): 120 × 44; 24.12 (owner: «оно должно быть как в эталоне, посередине»): in the middle
+    BOOL md = CLDMd();
     UIControl *pill = md ? [CLDPressControl new] : [UIControl new];
-    pill.backgroundColor = md ? [t role:CLDRoleSelection] : t.menuAccent;
-    pill.layer.cornerRadius = md ? 22 : 26;
+    pill.backgroundColor = t.menuAccent;
+    pill.layer.cornerRadius = 26;
     pill.layer.cornerCurve = kCACornerCurveContinuous;
     pill.layer.shadowColor = UIColor.blackColor.CGColor;
-    pill.layer.shadowOpacity = md ? 0 : 0.18;
+    pill.layer.shadowOpacity = 0.18;
     pill.layer.shadowRadius = 10;
     pill.layer.shadowOffset = CGSizeMake(0, 3);
-    UIColor *ink = md ? [t role:CLDRoleSelectionInk] : [t inkOn:t.menuAccent];
+    UIColor *ink = [t inkOn:t.menuAccent];
+    if (md) ((CLDPressControl *)pill).waveInk = ink;
     if (t.design == CLDDesignGlass) { CLDGlassUnderView(pill, 26, YES, nil, 0); ink = UIColor.whiteColor; pill.backgroundColor = UIColor.clearColor; }
     UIImageView *cloud = [[UIImageView alloc] initWithImage:md ? [UIImage cld_glyph:@"cloud.fill" box:24]
                                                                : [UIImage cld_symbol:@"cloud.fill" size:20 weight:UIImageSymbolWeightBold]];
     cloud.tintColor = ink;
     UILabel *word = [UILabel new];
     word.text = @"SkyTok";
-    word.font = md ? [t m3FontOfSize:16 wght:740] : [UIFont systemFontOfSize:18 weight:UIFontWeightBold];
+    word.font = [UIFont systemFontOfSize:18 weight:UIFontWeightBold];
     word.textColor = ink;
     UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[cloud, word]];
-    row.spacing = md ? 7 : 8;
+    row.spacing = 8;
     row.alignment = UIStackViewAlignmentCenter;
     row.userInteractionEnabled = NO;
     row.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2393,11 +2384,11 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
     pill.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:pill];
     [NSLayoutConstraint activateConstraints:@[
-        [pill.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:md ? 11 : 6],
+        [pill.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:6],
         [pill.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
-        [pill.heightAnchor constraintEqualToConstant:md ? CLDHigh(44) : 52],
-        [row.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor constant:md ? 12 : 16],
-        [row.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor constant:md ? -16 : -22],
+        [pill.heightAnchor constraintEqualToConstant:52],
+        [row.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor constant:16],
+        [row.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor constant:-22],
         [row.centerYAnchor constraintEqualToAnchor:pill.centerYAnchor],
     ]];
     pill.isAccessibilityElement = YES;
@@ -2439,7 +2430,6 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
         UIView *lane = _heroView;
         CGAffineTransform t = p > 0 ? CGAffineTransformMakeTranslation(0, -hh.pull) : CGAffineTransformIdentity;
         if (lane && !CGAffineTransformEqualToTransform(lane.transform, t)) lane.transform = t;
-        if (_searchBar.superview == sv && !CGAffineTransformEqualToTransform(_searchBar.transform, t)) _searchBar.transform = t;
     }
 }
 // 22.12 (owner, photos 335700/335706/335707: the account capsule ran under the clock, a row «Насыщенность 90%» showed between
@@ -2448,7 +2438,6 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
 // page's own colour covers the status bar — on a page also the floating buttons' row — and fades out under it.
 - (void)updateTopScrim {
     if (!self.isViewLoaded) return;
-    if ([self mdHero] && _searchTop) _searchTop.constant = MAX(0, self.view.safeAreaInsets.top + 6 - 18) - 2;
     if (![self designerLayout]) { _topScrim.hidden = YES; _barTitle.hidden = YES; return; }
     if (!_topScrim) {
         _topScrim = [UIView new];
@@ -2478,7 +2467,10 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
 }
 - (void)updateDock:(BOOL)animated {
     UIView *hero = _heroView;
-    BOOL want = hero.window && !self.page && CLDDesignerLook()
+    // 24.12 (bug report: «текст мешает зайти в поиск в настройках»): asked before the list had its first layout, a hero of no height
+    // counted as scrolled away, and nothing asked again: the capsule lay over the header until the next scroll
+    CGFloat scrolled = self.scroll.contentOffset.y + self.scroll.adjustedContentInset.top;
+    BOOL want = hero.window && !self.page && CLDDesignerLook() && hero.bounds.size.height > 64 && scrolled > 24
         && [hero convertRect:hero.bounds toView:self.scroll].origin.y + hero.bounds.size.height - 64 < self.scroll.contentOffset.y + self.scroll.adjustedContentInset.top;
     if (want == _dockShown) return;
     _dockShown = want;
@@ -2515,16 +2507,8 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
 // 21.12 (the reference 2.5.2 heroCard): the hero's lane — Канал / Чат / Исходники, 86 pt high, widths 1.55 : 1 : 1, 8 apart,
 // each with its own corners ([28,16,16,24], [18,18,18,18], [16,28,24,16] from the top left clockwise); MD3 colours are the
 // reference's harmonics of the seed, Liquid Glass the calibrated photo's.
+static const CGFloat kLaneHigh = 86, kLaneGap = 4;   // under the brand; the sky ends 44 over its foot
 - (UIView *)heroLane {
-    if (CLDMd()) {   // 23.12 (frame 30): three equal tiles 88 high, 6 apart, over the sky's foot
-        CLDM3Tile *(^link)(NSInteger, NSString *, NSString *) = ^CLDM3Tile *(NSInteger i, NSString *name, NSString *url) {
-            return CLDM3Link(i, name, ^{ [UIApplication.sharedApplication openURL:[NSURL URLWithString:url] options:@{} completionHandler:nil]; });
-        };
-        UIStackView *lane = (UIStackView *)[self tileRow:@[link(0, CLDL(@"Канал"), @"https://t.me/SkyTok_Mod"), link(1, CLDL(@"Чат"), @"https://t.me/SkyTok_Chat"),
-                                                           link(2, CLDL(@"Исходники"), @"https://git.skytok.site/skytok/SkyTok")] height:CLDHigh(88)];
-        lane.spacing = 6;
-        return lane;
-    }
     BOOL glass = CLDTheme.shared.design == CLDDesignGlass;
     UIColor *ch = glass ? [CLDTheme glassPaint:CLDPaintLinkDeep light:CLDTheme.shared.glassLight] : [CLDTheme harmonicTurn:18 chroma:38 darkTone:30];
     UIColor *fo = glass ? [CLDTheme glassPaint:CLDPaintLinkMid light:CLDTheme.shared.glassLight] : [CLDTheme harmonicTurn:-24 chroma:34 darkTone:48];
@@ -2536,7 +2520,7 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
     UIView *lane = [UIView new];
     for (UIView *v in @[a, b, c]) { v.translatesAutoresizingMaskIntoConstraints = NO; [lane addSubview:v]; }
     [NSLayoutConstraint activateConstraints:@[
-        [lane.heightAnchor constraintEqualToConstant:86],
+        [lane.heightAnchor constraintEqualToConstant:kLaneHigh],
         [a.leadingAnchor constraintEqualToAnchor:lane.leadingAnchor],
         [b.leadingAnchor constraintEqualToAnchor:a.trailingAnchor constant:8],
         [c.leadingAnchor constraintEqualToAnchor:b.trailingAnchor constant:8],
@@ -2565,33 +2549,8 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
 }
 - (UIView *)homeSwitches {
     __weak typeof(self) ws = self;
-    if (CLDMd()) {   // 23.12 (frame 30): the ghost, the streak, the deleted messages, the Konatas; a tap switches, holding opens the section
-        CLDM3Quick *(^quick)(NSString *, NSString *, NSString *, NSString *, CGFloat, NSString *) =
-            ^CLDM3Quick *(NSString *name, NSString *sub, NSString *key, NSString *glyph, CGFloat turn, NSString *section) {
-            CLDM3Quick *q = [[CLDM3Quick alloc] initWithTitle:name sub:sub key:key glyph:glyph turn:turn];
-            q.onHold = ^{ [ws openSection:section from:nil]; };
-            return q;
-        };
-        CLDM3Quick *ghost = quick(CLDL(@"Призрак"), CLDL(@"Не видно в онлайн"), @"feature.ghost", @"eye.slash", -25, CLDL(@"Приватность"));
-        CLDM3Quick *streak = quick(CLDL(@"Авто огонёк"), CLDL(@"Продлевает за тебя"), @"feature.streak", @"flame", -17, CLDL(@"Огонёк"));
-        __weak CLDM3Quick *wstreak = streak;
-        streak.may = ^BOOL { if (!CLDStreakClosed()) return YES; [ws streakClosedTapped:wstreak]; return NO; };
-        streak.subNow = ^NSString *(BOOL on) {
-            CLDSettingsViewController *me = ws;
-            if (!on || !me) return CLDL(@"Продлевает за тебя");
-            CLDStreak *k = CLDStreak.shared;
-            return [NSString stringWithFormat:@"%@ • %@", [NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)k.consentCount, (unsigned long)k.liveUIDs.count],
-                    [me streakContentName].lowercaseString];
-        };
-        CLDM3Quick *gone = quick(CLDL(@"Удалённые сообщения"), CLDL(@"Видны сообщения, которые удалили"), @"feature.keepDeleted", @"envelope", -17, CLDL(@"Приватность"));
-        CLDM3Quick *kon = quick(CLDL(@"Конаты"), CLDL(@"Бегают по экрану"), @"feature.konata", nil, 0, CLDL(@"Смифняфки"));
-        UIStackView *grid = [[UIStackView alloc] initWithArrangedSubviews:@[[self tileRow:@[ghost, streak] height:CLDHigh(114)], [self tileRow:@[gone, kon] height:CLDHigh(114)]]];
-        for (UIStackView *line in grid.arrangedSubviews) line.spacing = 10;
-        grid.axis = UILayoutConstraintAxisVertical;
-        grid.spacing = 8;
-        return grid;
-    }
     if (CLDDesignerLook()) {   // 21.12 (the reference quick chips; the Liquid Glass photo): 2×2, 96 high, 8 apart
+        // held, a chip tells what it does
         CLDQuickChip *ghost = [[CLDQuickChip alloc] initWithTitle:CLDL(@"Призрак") symbol:@"eye.slash.fill" key:@"feature.ghost" gear:nil];
         CLDQuickChip *fast = [[CLDQuickChip alloc] initWithTitle:CLDL(@"Быстрый режим") symbol:@"speedometer" key:@"perf.mode" gear:nil];
         CLDQuickChip *sb = [[CLDQuickChip alloc] initWithTitle:CLDL(@"Спонсор-блок") symbol:@"forward.fill" key:@"sponsor.skip"
@@ -2602,7 +2561,10 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
                                                               gear:^{ [ws openSection:CLDL(@"Огонёк") from:nil]; }];
         CLDQuickChip *gone = [[CLDQuickChip alloc] initWithTitle:CLDL(@"Удалённые сообщения") symbol:@"envelope.open.fill" key:@"feature.keepDeleted"
                                                             gear:^{ [ws openSection:CLDL(@"Приватность") from:nil]; }];
-        UIStackView *grid = [[UIStackView alloc] initWithArrangedSubviews:@[[self tileRow:@[ghost, streak] height:96], [self tileRow:@[gone, fast] height:96], [self tileRow:@[sb, sick] height:96]]];
+        // Material 3 has the reference's four: the streak and the deleted messages have tiles and rows of their own a tap away
+        NSArray *lines = CLDMd() ? @[@[ghost, fast], @[sb, sick]] : @[@[ghost, streak], @[gone, fast], @[sb, sick]];
+        UIStackView *grid = [UIStackView new];
+        for (NSArray<UIView *> *line in lines) [grid addArrangedSubview:[self tileRow:line height:CLDMd() ? CLDHigh(96) : 96]];
         grid.axis = UILayoutConstraintAxisVertical;
         grid.spacing = 8;
         return grid;
@@ -2638,80 +2600,67 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
     pg.contextAweme = self.contextAweme;
     [self.navigationController pushViewController:pg animated:YES];
 }
-// 23.12 (frame 30): the cookie with «Aa», the name, the base colours in a rimmed capsule (all of them, it scrolls), the way
-// to all of «Оформление», the three designs.
+// The reference's appearanceTile: a 66 pt cookie with «Aa», the name with the base colours under it, two 34 pt buttons one
+// over the other (the theme, all of «Оформление»), the three designs as buttons of their own.
 - (UIView *)materialLookCard {
     CLDTheme *t = CLDTheme.shared;
     __weak typeof(self) ws = self;
-    const CGFloat round[4] = { 30, 30, 30, 30 };
-    CLDCornerBox *card = [[CLDCornerBox alloc] initWithCorners:round fill:[t role:CLDRoleContainer]];
+    const CGFloat round[4] = { 28, 28, 28, 28 };
+    CLDCornerBox *card = [[CLDCornerBox alloc] initWithCorners:round fill:t.surface];
     void (^open)(void) = ^{ [ws openSection:CLDL(@"Оформление") from:nil]; };
-    BOOL onPage = self.page != nil;   // «Оформление» shows the same card, without the way to itself
-    if (!onPage) card.onTap = open;
-    UIColor *primary = [t role:CLDRolePrimary];
-    UIView *cookie = CLDCookieLine(60, 12, primary);
-    UILabel *aa = [[UILabel alloc] initWithFrame:cookie.bounds];
-    aa.text = @"Aa";
-    aa.textAlignment = NSTextAlignmentCenter;
-    aa.font = [t m3FontOfSize:22 wght:600];
-    aa.adjustsFontSizeToFitWidth = YES;
-    aa.textColor = primary;
-    aa.isAccessibilityElement = NO;
-    [cookie addSubview:aa];
+    card.onTap = open;
+    UIView *cookie = CLDBentoCookie([CLDTheme harmonicTurn:0 chroma:t.menuLight ? 46 : 40 darkTone:t.menuLight ? 38 : 82]);
+    cookie.userInteractionEnabled = NO;
     UILabel *title = [UILabel new];
     title.text = CLDL(@"Оформление");
-    title.font = [t m3FontOfSize:20 wght:650];
-    title.textColor = [t role:CLDRoleOnSurface];
+    title.font = [t menuFontOfSize:19 weight:UIFontWeightBold];
+    title.textColor = t.textPrimary;
     title.adjustsFontSizeToFitWidth = YES;
-    title.minimumScaleFactor = 0.6;
-    title.accessibilityTraits = UIAccessibilityTraitHeader;
-    UIView *rim = [UIView new];
-    rim.layer.cornerRadius = 20;
-    rim.layer.borderWidth = 2;
-    rim.layer.borderColor = primary.CGColor;
-    rim.userInteractionEnabled = NO;
-    CLDSeedStrip *strip = [[CLDSeedStrip alloc] initWithCircle:30 step:38];
-    strip.layer.cornerRadius = 20;
-    strip.clipsToBounds = YES;
+    title.minimumScaleFactor = 0.7;
+    CLDSeedStrip *strip = [[CLDSeedStrip alloc] initWithCircle:34 step:40];
     strip.onPick = ^(NSInteger i) { [ws chooseMaterialSeed:i]; };
-    CLDReachButton *gear = [CLDReachButton buttonWithType:UIButtonTypeSystem];
-    gear.reach = UIEdgeInsetsMake(8, 8, 8, 8);
-    [gear setImage:[UIImage cld_glyph:@"gearshape" box:28] forState:UIControlStateNormal];
-    gear.tintColor = primary;
-    gear.backgroundColor = [t role:CLDRoleControlHigh];
-    gear.layer.cornerRadius = 14;
-    gear.layer.cornerCurve = kCACornerCurveContinuous;
-    gear.accessibilityLabel = CLDL(@"Оформление");
-    gear.hidden = onPage;
-    [gear addAction:[UIAction actionWithHandler:^(__unused UIAction *a) { open(); }] forControlEvents:UIControlEventTouchUpInside];
-    CLDSegments *seg = [[CLDSegments alloc] initWithLabels:@[@"Material 3", @"Liquid Glass", @"NOTHING"] chosen:t.design];
+    UIButton *(^side)(NSString *, NSString *, void (^)(void)) = ^UIButton *(NSString *sym, NSString *said, void (^go)(void)) {
+        CLDReachButton *b = [CLDReachButton buttonWithType:UIButtonTypeSystem];
+        b.reach = UIEdgeInsetsMake(3, 5, 3, 16);   // 34 pt to look at, the card's edge and half the gap to touch
+        [b setImage:[UIImage cld_glyph:sym box:18] forState:UIControlStateNormal];
+        b.tintColor = t.textPrimary;
+        b.backgroundColor = CLDBentoMix(t.surface, t.textPrimary, 0.09);
+        b.layer.cornerRadius = 12;
+        b.layer.cornerCurve = kCACornerCurveContinuous;
+        b.accessibilityLabel = said;
+        [b addAction:[UIAction actionWithHandler:^(__unused UIAction *a) { go(); }] forControlEvents:UIControlEventTouchUpInside];
+        return b;
+    };
+    UIButton *theme = side(@"flare", CLDL(@"Тема"), ^{ [ws openSection:CLDL(@"Оформление") sub:CLDL(@"Тема")]; });
+    UIButton *gear = side(@"gearshape", CLDL(@"Оформление"), open);
+    CLDSegments *seg = [[CLDSegments alloc] initWithLabels:@[@"MD3", @"Glass", @"Nothing"] chosen:t.design];
+    seg.apart = YES;
     seg.onPick = ^(NSInteger i) { dispatch_async(dispatch_get_main_queue(), ^{ [ws applyDesign:i]; }); };
-    for (UIView *v in @[cookie, title, rim, strip, gear, seg]) { v.translatesAutoresizingMaskIntoConstraints = NO; [card addSubview:v]; }
-    NSLayoutConstraint *wide = [rim.widthAnchor constraintEqualToConstant:194];
-    wide.priority = UILayoutPriorityRequired - 1;
+    for (UIView *v in @[cookie, title, strip, theme, gear, seg]) { v.translatesAutoresizingMaskIntoConstraints = NO; [card addSubview:v]; }
+    UILayoutGuide *mid = [UILayoutGuide new];
+    [card addLayoutGuide:mid];
     [NSLayoutConstraint activateConstraints:@[
-        [cookie.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
-        [cookie.topAnchor constraintEqualToAnchor:card.topAnchor constant:15],
-        [cookie.widthAnchor constraintEqualToConstant:60], [cookie.heightAnchor constraintEqualToConstant:60],
-        [title.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:83],
-        [title.trailingAnchor constraintLessThanOrEqualToAnchor:gear.leadingAnchor constant:-8],
-        [title.topAnchor constraintEqualToAnchor:card.topAnchor constant:12],
-        [title.heightAnchor constraintEqualToConstant:28],
-        [gear.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-15],
-        [gear.topAnchor constraintEqualToAnchor:card.topAnchor constant:11],
-        [gear.widthAnchor constraintEqualToConstant:40], [gear.heightAnchor constraintEqualToConstant:40],
-        [rim.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:82],
-        [rim.topAnchor constraintEqualToAnchor:card.topAnchor constant:45],
-        [rim.heightAnchor constraintEqualToConstant:40], wide,
-        [rim.trailingAnchor constraintLessThanOrEqualToAnchor:card.trailingAnchor constant:-14],
-        [strip.leadingAnchor constraintEqualToAnchor:rim.leadingAnchor constant:3],
-        [strip.trailingAnchor constraintEqualToAnchor:rim.trailingAnchor constant:-3],
-        [strip.centerYAnchor constraintEqualToAnchor:rim.centerYAnchor],
-        [seg.topAnchor constraintEqualToAnchor:card.topAnchor constant:94],
-        [seg.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14],
-        [seg.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
-        [seg.heightAnchor constraintEqualToConstant:44],
-        [seg.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-14],
+        [theme.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
+        [theme.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+        [theme.widthAnchor constraintEqualToConstant:34], [theme.heightAnchor constraintEqualToConstant:34],
+        [gear.topAnchor constraintEqualToAnchor:theme.bottomAnchor constant:6],
+        [gear.trailingAnchor constraintEqualToAnchor:theme.trailingAnchor],
+        [gear.widthAnchor constraintEqualToConstant:34], [gear.heightAnchor constraintEqualToConstant:34],
+        [cookie.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [cookie.centerYAnchor constraintEqualToAnchor:mid.centerYAnchor],
+        [cookie.widthAnchor constraintEqualToConstant:66], [cookie.heightAnchor constraintEqualToConstant:66],
+        [mid.topAnchor constraintEqualToAnchor:theme.topAnchor], [mid.bottomAnchor constraintEqualToAnchor:gear.bottomAnchor],
+        [title.leadingAnchor constraintEqualToAnchor:cookie.trailingAnchor constant:12],
+        [title.trailingAnchor constraintLessThanOrEqualToAnchor:theme.leadingAnchor constant:-8],
+        [title.topAnchor constraintEqualToAnchor:mid.topAnchor constant:2],
+        [strip.leadingAnchor constraintEqualToAnchor:title.leadingAnchor constant:-3],   // the 34 pt circle stands in a 40 pt cell
+        [strip.trailingAnchor constraintEqualToAnchor:theme.leadingAnchor constant:-8],
+        [strip.bottomAnchor constraintEqualToAnchor:mid.bottomAnchor constant:3],
+        [seg.topAnchor constraintEqualToAnchor:mid.bottomAnchor constant:14],
+        [seg.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [seg.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+        [seg.heightAnchor constraintEqualToConstant:46],
+        [seg.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
     ]];
     return card;
 }
@@ -2765,9 +2714,9 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
     __weak UIView *wcard = card;
     [close addAction:[UIAction actionWithHandler:^(__unused UIAction *x) {
         [CLDSettings.shared setBool:YES forKey:@"home.supportCard.off"];
-        [UIView animateWithDuration:0.16 animations:^{ wcard.alpha = 0; } completion:^(__unused BOOL f) {
-            [UIView animateWithDuration:0.25 animations:^{ wcard.hidden = YES; [ws.stack layoutIfNeeded]; } completion:^(__unused BOOL g) { [wcard removeFromSuperview]; }];
-        }];
+        CLDSpringRun(CLDSpringEffect, ^{ wcard.alpha = 0; }, ^{
+            CLDSpringRun(CLDSpringDefault, ^{ wcard.hidden = YES; [ws.stack layoutIfNeeded]; }, ^{ [wcard removeFromSuperview]; });
+        });
     }] forControlEvents:UIControlEventTouchUpInside];
     const CGFloat k[4] = { 22, 22, 22, 22 };
     CLDCornerBox *go = [[CLDCornerBox alloc] initWithCorners:k fill:t.menuAccent];
@@ -2818,46 +2767,85 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
     ]];
     return card;
 }
-// 23.12 (the design package, frame 30): «Разделы» — the profile two tiles high beside the feed and the chats, the fun one
-// across, the privacy with the badges, then the mod's own tiles in the same look; «Другое» under them.
-- (UIView *)mdHeading:(NSString *)text {
-    UILabel *l = [UILabel new];
-    l.text = text;
-    l.font = [CLDTheme.shared m3FontOfSize:24 wght:780];
-    l.textColor = [CLDTheme.shared role:CLDRoleOnSurface];
-    l.numberOfLines = 0;
-    l.accessibilityTraits = UIAccessibilityTraitHeader;
-    return l;
-}
+// The reference's bento, tile for tile, with the mod's own sections in it.
 - (void)addMaterialSections:(NSArray<NSString *> *)ordered {
     __weak typeof(self) ws = self;
+    CLDTheme *t = CLDTheme.shared;
+    CLDBentoTile *(^make)(NSString *, UIColor *, CGFloat, CGFloat, CGFloat, CGFloat, void (^)(void)) =
+        ^CLDBentoTile *(NSString *name, UIColor *fill, CGFloat tl, CGFloat tr, CGFloat br, CGFloat bl, void (^go)(void)) {
+        const CGFloat c[4] = { tl, tr, br, bl };
+        CLDBentoTile *b = [[CLDBentoTile alloc] initWithTitle:name fill:fill corners:c];
+        b.onTap = go;
+        return b;
+    };
     void (^(^door)(NSString *))(void) = ^(NSString *sec) { return ^{ [ws openSection:sec from:nil]; }; };
-    UIView *head = [self mdHeading:CLDL(@"Разделы")];
-    [self.stack setCustomSpacing:20 afterView:self.stack.arrangedSubviews.lastObject];
-    [self.stack addArrangedSubview:head];
-    [self.stack setCustomSpacing:8 afterView:head];
+    UIColor *(^tone)(CGFloat, CGFloat, CGFloat) = ^UIColor *(CGFloat turn, CGFloat chroma, CGFloat dark) { return [CLDTheme harmonicTurn:turn chroma:chroma darkTone:dark]; };
 
-    CLDM3Tile *profile = CLDM3Section(CLDM3DoorProfile, CLDL(@"Профиль"), CLDL(@"Вид, аватар, рамка"), nil, door(CLDL(@"Профиль")));
-    CLDM3Tile *feed = CLDM3Section(CLDM3DoorFeed, CLDL(@"Лента и видео"), CLDL(@"Загрузки, обложки"), nil, door(CLDL(@"Лента и видео")));
-    CLDM3Tile *chats = CLDM3Section(CLDM3DoorChats, CLDL(@"Чаты"), CLDL(@"Входящие, комменты"), nil, door(CLDL(@"Чаты")));
-    UIStackView *col = [[UIStackView alloc] initWithArrangedSubviews:@[feed, chats]];
+    UILabel *heading = [UILabel new];
+    heading.text = CLDL(@"Разделы");
+    heading.font = [t menuFontOfSize:18.5 weight:UIFontWeightBold];
+    heading.textColor = t.textPrimary;
+    heading.accessibilityTraits = UIAccessibilityTraitHeader;
+    UIView *head = [UIView new];
+    heading.translatesAutoresizingMaskIntoConstraints = NO;
+    [head addSubview:heading];
+    [NSLayoutConstraint activateConstraints:@[
+        [heading.leadingAnchor constraintEqualToAnchor:head.leadingAnchor constant:4], [heading.trailingAnchor constraintEqualToAnchor:head.trailingAnchor],
+        [heading.topAnchor constraintEqualToAnchor:head.topAnchor], [heading.bottomAnchor constraintEqualToAnchor:head.bottomAnchor],
+    ]];
+    [self.stack setCustomSpacing:18 afterView:self.stack.arrangedSubviews.lastObject];
+    [self.stack addArrangedSubview:head];
+    [self.stack setCustomSpacing:10 afterView:head];
+
+    CLDBentoTile *profile = make(CLDL(@"Профиль"), tone(-8, 36, 78), 30, 16, 16, 24, door(CLDL(@"Профиль")));
+    [profile setMark:@"music.note" turn:8 where:^CGRect(CGSize s) { return CGRectMake(s.width + 18 - 146, -12, 146, 146); }];
+    UIView *chip = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 30, 30)];
+    chip.backgroundColor = profile.ink;
+    chip.layer.cornerRadius = 9;
+    chip.layer.cornerCurve = kCACornerCurveContinuous;
+    UIImageView *id_ = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:@"person.text.rectangle" box:20]];
+    id_.tintColor = profile.fill;
+    id_.center = CGPointMake(15, 15);
+    [chip addSubview:id_];
+    profile.badge = chip;
+
+    CLDBentoTile *feed = make(CLDL(@"Лента и видео"), tone(26, 38, 84), 16, 30, 16, 16, door(CLDL(@"Лента и видео")));
+    [feed setMarkView:CLDBentoPhone(feed.fill) turn:-14 where:^CGRect(CGSize s) { return CGRectMake(s.width + 2 - 64, (s.height - 82) / 2 + 6, 64, 82); }];
+    CLDBentoTile *lock = make(CLDL(@"Приватность"), tone(-34, 36, 44), 16, 16, 16, 16, door(CLDL(@"Приватность")));
+    [lock setMark:@"lock" turn:14 where:^CGRect(CGSize s) { return CGRectMake(s.width + 12 - 86, (s.height - 86) / 2 + 4, 86, 86); }];
+    UIStackView *col = [[UIStackView alloc] initWithArrangedSubviews:@[feed, lock]];
     col.axis = UILayoutConstraintAxisVertical;
     col.distribution = UIStackViewDistributionFillEqually;
     col.spacing = 8;
-    CLDM3Tile *fun = CLDM3Section(CLDM3DoorFun, CLDL(@"Смифняфки"), CLDL(@"Конаты, частицы, скримеры, аварийка"), nil, door(CLDL(@"Смифняфки")));
-    CLDM3Tile *lock = CLDM3Section(CLDM3DoorPrivacy, CLDL(@"Приватность"), CLDL(@"Пароль, защита"), @"lock.fill", door(CLDL(@"Приватность")));
-    CLDM3Tile *badges = CLDM3Section(CLDM3DoorBadges, CLDL(@"Бейджи"), CLDL(@"Градиент ника"), nil, door(CLDL(@"Мои бейджи")));
 
-    CLDM3Tile *burn = CLDM3Section(CLDM3DoorPlain, CLDL(@"Антивыгорание"), CLDL(@"Защита экрана"), @"circle.lefthalf.filled", nil);
-    __weak CLDM3Tile *wburn = burn;
-    [burn addSwitchOn:[CLDSettings.shared boolForKey:kFlagOLED] changed:^(BOOL on) { [CLDSettings.shared setBoolFromTouch:on forKey:kFlagOLED]; }];
-    burn.onTap = ^{ [wburn flip]; };
-    CLDM3Tile *streak = CLDM3Section(CLDM3DoorPlain, CLDL(@"Огонёк"), CLDL(@"Продление огоньков"), @"flame", nil);
-    __weak CLDM3Tile *wstreak = streak;
-    streak.onTap = ^{ [ws openSection:CLDL(@"Огонёк") from:wstreak]; };
-    CLDM3Tile *region = CLDM3Section(CLDM3DoorPlain, CLDL(@"Регион"), [self regionName], @"public", ^{ [ws pickCountry]; });
-    [region addSwitchOn:[CLDSettings.shared boolForKey:@"feature.regionSpoof"] changed:^(BOOL on) { [CLDSettings.shared setBoolFromTouch:on forKey:@"feature.regionSpoof"]; }];
-    CLDM3Tile *icon = CLDM3Section(CLDM3DoorPlain, CLDL(@"Значок"), CLDL(@"Иконка приложения"), nil, ^{ [ws openSection:CLDL(@"Оформление") sub:CLDL(@"Иконка приложения")]; });
+    CLDBentoTile *burn = make(CLDL(@"Антивыгорание"), tone(14, 42, 86), 16, 16, 30, 16, ^{ [ws openFunctionPage:[@"fn:" stringByAppendingString:CLDL(@"Антивыгорание")]]; });
+    burn.nameAtEnd = YES;
+    [burn setMark:@"eye_open" turn:0 where:^CGRect(CGSize s) { return CGRectMake(8, (s.height - 150) / 2 + 24, 150, 150); }];
+
+    CLDBentoTile *streak = make(CLDL(@"Огонёк"), tone(-22, 34, 30), 16, 16, 16, 30, door(CLDL(@"Огонёк")));
+    [streak setMark:@"flare" turn:14 where:^CGRect(CGSize s) { return CGRectMake(s.width + 10 - 96, (s.height - 96) / 2, 96, 96); }];
+    CLDBentoTile *notes = make(CLDL(@"Уведомления"), tone(40, 38, 48), 16, 16, 16, 16, ^{ [ws openSection:CLDL(@"Чаты") sub:CLDL(@"Уведомления")]; });
+    [notes setMark:@"bell" turn:-12 where:^CGRect(CGSize s) { return CGRectMake(2, 2, 84, 84); }];
+
+    BOOL spoof = [CLDSettings.shared boolForKey:@"feature.regionSpoof"];
+    CLDBentoTile *region = make(CLDL(@"Регион"), tone(-42, 36, 46), 16, 30, 16, 16, ^{ CLDHapticSelect(); [ws pickCountry]; });
+    [region setMark:@"public" turn:-10 where:^CGRect(CGSize s) { return CGRectMake(s.width + 10 - 86, s.height + 18 - 86, 86, 86); }];
+    UILabel *flag = [UILabel new];
+    NSString *country = [self regionName];
+    flag.text = country.length ? [country substringWithRange:[country rangeOfComposedCharacterSequenceAtIndex:0]] : @"";
+    flag.font = [UIFont systemFontOfSize:21];
+    flag.alpha = spoof ? 1 : 0.45;
+    [flag sizeToFit];
+    region.badgeGap = 2;   // the emoji's own line is a little taller than its picture
+    region.badge = flag;
+    region.accessibilityHint = country;
+    __weak UILabel *wflag = flag;
+    [region addSwitchOn:spoof changed:^(BOOL on) {
+        [CLDSettings.shared setBoolFromTouch:on forKey:@"feature.regionSpoof"];
+        CLDSpringRun(CLDSpringSlowEffect, ^{ wflag.alpha = on ? 1 : 0.45; }, nil);
+    }];
+
+    CLDBentoTile *icon = make(CLDL(@"Значок"), tone(20, 38, 84), 30, 16, 16, 16, ^{ [ws openSection:CLDL(@"Оформление") sub:CLDL(@"Иконка приложения")]; });
     UIImage *(^iconOf)(NSString *) = ^UIImage *(NSString *ident) { return ident.length ? CLDResImage([@"cld_icon_" stringByAppendingString:ident]) : CLDResImage(@"cld_logo"); };
     NSString *cur = [self currentIconID];
     NSMutableArray<UIImage *> *others = [NSMutableArray array];
@@ -2865,48 +2853,46 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
         UIImage *img = others.count < 2 && ![ident isEqualToString:cur] ? iconOf(ident) : nil;
         if (img) [others addObject:img];
     }
-    [icon mark:CLDBentoFan(others.count > 1 ? others[1] : nil, others.firstObject, iconOf(cur)) turn:0
-         where:^CGRect(CGSize s) { return CGRectMake(s.width - 122, 4, 122, 56); }];
+    [icon setMarkView:CLDBentoFan(others.count > 1 ? others[1] : nil, others.firstObject, iconOf(cur)) turn:0
+                where:^CGRect(CGSize s) { return CGRectMake(0, (s.height - 64) / 2 - 4, s.width, 64); }];
+
+    // where the reference has its plugins: what is inside stands in the row of chips
+    CLDBentoTile *chats = make(CLDL(@"Чаты"), tone(-14, 28, 27), 24, 24, 24, 24, door(CLDL(@"Чаты")));
+    chats.nameAtStart = YES;
+    [chats setMark:@"bubble.left.and.bubble.right.fill" turn:-12 where:^CGRect(CGSize s) { return CGRectMake(s.width - 4 - 84, (s.height - 84) / 2, 84, 84); }];
+    chats.side = CLDBentoChips(@[[UIImage cld_glyph:@"text.bubble" box:20], [UIImage cld_glyph:@"face.smiling" box:20], [UIImage cld_glyph:@"tray.full" box:20]], chats.fill);
+
+    CLDBentoTile *fun = make(CLDL(@"Смифняфки"), tone(32, 38, 82), 24, 24, 30, 30, door(CLDL(@"Смифняфки")));
+    fun.nameAtStart = YES;
+    CLDKonataArt *one = [CLDKonataArt new];
+    one.single = YES;
+    [fun setMarkView:one turn:0 where:^CGRect(CGSize s) { return (CGRect){ CGPointZero, s }; }];
 
     UIStackView *bento = [[UIStackView alloc] initWithArrangedSubviews:@[
-        [self tileRow:@[profile, col] height:CLDHigh(242)],
-        [self tileRow:@[fun] height:CLDHigh(108)],
-        [self tileRow:@[lock, badges] height:CLDHigh(108)],
-        [self tileRow:@[burn, streak] height:CLDHigh(108)],
-        [self tileRow:@[region, icon] height:CLDHigh(108)],
+        [self tileRow:@[profile, col] height:CLDHigh(196)],
+        [self tileRow:@[burn] height:CLDHigh(84)],
+        [self tileRow:@[streak, notes] height:CLDHigh(94)],
+        [self tileRow:@[region, icon] height:CLDHigh(98)],
+        [self tileRow:@[chats] height:CLDHigh(78)],
+        [self tileRow:@[fun] height:CLDHigh(78)],
     ]];
     bento.axis = UILayoutConstraintAxisVertical;
     bento.spacing = 8;
-    [bento setCustomSpacing:14 afterView:bento.arrangedSubviews[1]];
     [self.stack addArrangedSubview:bento];
-    [self.stack setCustomSpacing:18 afterView:bento];
-
+    [self.stack setCustomSpacing:16 afterView:bento];
     _materialAdmin = nil;
     for (NSString *s in ordered) if ([s hasPrefix:CLDL(@"Админ-панель")]) _materialAdmin = s;
-    NSString *admin = _materialAdmin;
-    UIView *more = [self mdHeading:CLDL(@"Другое")];
-    [self.stack addArrangedSubview:more];
-    [self.stack setCustomSpacing:8 afterView:more];
-    const CGFloat a[4] = { 24, 12, 12, 12 }, b[4] = { 12, 24, 12, 12 }, c[4] = { 12, 12, 12, 12 };
-    CLDM3Tile *files = CLDM3Other(CLDL(@"Экспорт и импорт"), @"gearshape", -13, YES, a, door(CLDL(@"Настройки мода")));
-    CLDM3Tile *logs = CLDM3Other(CLDL(@"Диагностика"), @"doc.text", -13, NO, b, door(CLDL(@"Разделы")));
-    CLDM3Tile *give = CLDM3Other(CLDL(@"Поддержать SkyTok"), @"heart.fill", -13, NO, c, door(CLDL(@"Пожертвования")));
-    NSArray *foot = admin ? @[CLDM3Other(CLDL(@"Админ панель"), @"creditcard", 13, YES, c, door(admin)), give] : @[give];   // no rights — the last one takes the whole row
-    UIStackView *grid = [[UIStackView alloc] initWithArrangedSubviews:@[[self tileRow:@[files, logs] height:CLDHigh(94)], [self tileRow:foot height:CLDHigh(94)]]];
-    grid.axis = UILayoutConstraintAxisVertical;
-    grid.spacing = 8;
-    [self.stack addArrangedSubview:grid];
-    [self.stack setCustomSpacing:8 afterView:grid];
 }
-// 23.12 (frame 30): one group under «Другое» — a new version if there is one, «Благодарности», the version with «Проверить».
+// The reference's updateCard: «Благодарности», then the version with «Проверить», then the settings' copies, one group with
+// 28 pt outer and 6 pt inner corners, 3 apart. The mod's diagnostics and the owner's panel stand in the same group.
 - (UIView *)materialFooter {
     CLDTheme *t = CLDTheme.shared;
     __weak typeof(self) ws = self;
-    UILabel *(^label)(NSString *, CGFloat, CGFloat, UIColor *) = ^UILabel *(NSString *x, CGFloat size, CGFloat wght, UIColor *ink) {
+    UILabel *(^label)(NSString *, CGFloat, UIFontWeight, UIColor *) = ^UILabel *(NSString *x, CGFloat size, UIFontWeight w, UIColor *c) {
         UILabel *l = [UILabel new];
         l.text = x;
-        l.font = [t m3FontOfSize:size wght:wght];
-        l.textColor = ink;
+        l.font = [t menuFontOfSize:size weight:w];
+        l.textColor = c;
         l.numberOfLines = 2;
         l.adjustsFontSizeToFitWidth = YES;
         l.minimumScaleFactor = 0.75;
@@ -2914,76 +2900,79 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
         [l setContentCompressionResistancePriority:UILayoutPriorityRequired - 1 forAxis:UILayoutConstraintAxisHorizontal];
         return l;
     };
-    UIImageView *(^glyph)(NSString *, CGFloat, UIColor *) = ^UIImageView *(NSString *sym, CGFloat box, UIColor *ink) {
+    UIImageView *(^glyph)(NSString *, CGFloat, UIColor *) = ^UIImageView *(NSString *sym, CGFloat box, UIColor *c) {
         UIImageView *v = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:sym box:box]];
-        v.tintColor = ink;
+        v.tintColor = c;
         [v setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         [v setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         return v;
     };
-    void (^fill)(UIView *, UIView *, CGFloat, CGFloat, CGFloat) = ^(UIView *b, UIView *row, CGFloat left, CGFloat right, CGFloat high) {
+    UIStackView *all = [UIStackView new];
+    all.axis = UILayoutConstraintAxisVertical;
+    all.spacing = 3;
+    CLDCornerBox *(^box)(CGFloat, CGFloat, CGFloat, CGFloat, UIColor *) = ^CLDCornerBox *(CGFloat a, CGFloat b, CGFloat c, CGFloat d, UIColor *fill) {
+        const CGFloat k[4] = { a, b, c, d };
+        return [[CLDCornerBox alloc] initWithCorners:k fill:fill];
+    };
+    void (^fill)(UIView *, UIView *, CGFloat, CGFloat) = ^(UIView *b, UIView *row, CGFloat left, CGFloat right) {
         row.translatesAutoresizingMaskIntoConstraints = NO;
         [b addSubview:row];
         [NSLayoutConstraint activateConstraints:@[
             [row.leadingAnchor constraintEqualToAnchor:b.leadingAnchor constant:left],
             [row.trailingAnchor constraintEqualToAnchor:b.trailingAnchor constant:-right],
             [row.centerYAnchor constraintEqualToAnchor:b.centerYAnchor],
-            [b.heightAnchor constraintGreaterThanOrEqualToAnchor:row.heightAnchor constant:16],
-            [b.heightAnchor constraintGreaterThanOrEqualToConstant:high],
+            [b.heightAnchor constraintGreaterThanOrEqualToAnchor:row.heightAnchor constant:20],
         ]];
     };
-    UIStackView *all = [UIStackView new];
-    all.axis = UILayoutConstraintAxisVertical;
-    all.spacing = 2;
-    UIColor *ink = [t role:CLDRoleOnSurface], *soft = [t role:CLDRoleOnSurfaceVariant], *primary = [t role:CLDRolePrimary];
-    void (^line)(NSString *, NSString *, BOOL, void (^)(void)) = ^(NSString *sym, NSString *name, BOOL lit, void (^go)(void)) {
-        BOOL first = all.arrangedSubviews.count == 0;
-        const CGFloat k[4] = { first ? 24 : 4, first ? 24 : 4, 4, 4 };
-        CLDCornerBox *b = [[CLDCornerBox alloc] initWithCorners:k fill:[t role:lit ? CLDRoleSelection : CLDRoleContainer]];
-        b.waveInk = primary;
-        UIColor *words = lit ? [t role:CLDRoleSelectionInk] : ink;
-        UILabel *l = label(name, 16, 650, words);
-        [l setContentHuggingPriority:1 forAxis:UILayoutConstraintAxisHorizontal];
-        UIStackView *r = [[UIStackView alloc] initWithArrangedSubviews:@[glyph(sym, 24, lit ? words : primary), l, glyph(@"chevron.right", 24, lit ? words : soft)]];
-        r.spacing = 16;
+    void (^line)(NSString *, NSString *, BOOL, BOOL, void (^)(void)) = ^(NSString *sym, NSString *name, BOOL first, BOOL lit, void (^go)(void)) {
+        UIColor *ground = lit ? t.menuAccent : t.surface, *ink = lit ? [t inkOn:t.menuAccent] : t.textPrimary;
+        CLDCornerBox *b = first ? box(28, 28, 6, 6, ground) : box(6, 6, 6, 6, ground);
+        b.waveInk = ink;
+        UIStackView *r = [[UIStackView alloc] initWithArrangedSubviews:@[glyph(sym, 22, lit ? ink : t.menuAccent), label(name, 15.5, UIFontWeightBold, ink)]];
+        r.spacing = 14;
         r.alignment = UIStackViewAlignmentCenter;
         r.userInteractionEnabled = NO;
-        fill(b, r, 19, 15, 56);
+        fill(b, r, 18, 16);
+        [b.heightAnchor constraintGreaterThanOrEqualToConstant:58].active = YES;
         b.onTap = go;
         b.isAccessibilityElement = YES;
         b.accessibilityLabel = name;
         b.accessibilityTraits = UIAccessibilityTraitButton;
         [all addArrangedSubview:b];
     };
+    // 24.12 (Saved 338059: «если ты задонатил и у тебя есть саппорт, меню пожертвований пропадает»): the card above was the only
+    // door to the donations here, and it goes with the badge or with its ×. The line stays for everyone.
+    line(@"heart", CLDL(@"Поддержать SkyTok"), YES, NO, ^{ [ws openSection:CLDL(@"Пожертвования") from:nil]; });
+    line(@"person.2", CLDL(@"Благодарности"), NO, NO, ^{ [ws openThanks]; });
+    line(@"doc.text.magnifyingglass", CLDL(@"Диагностика"), NO, NO, ^{ [ws openSection:CLDL(@"Разделы") from:nil]; });
+    NSString *admin = _materialAdmin;
+    if (admin) line(@"shield.lefthalf.filled", CLDL(@"Админ панель"), NO, NO, ^{ [ws openSection:admin from:nil]; });
     NSString *newer = CLDUpdateAvailable();
-    if (newer) line(@"square.and.arrow.down", [NSString stringWithFormat:CLDL(@"Вышла версия %@"), newer], YES, ^{ [ws openPatcher]; });
-    line(@"heart.fill", CLDL(@"Благодарности"), NO, ^{ [ws openThanks]; });
+    if (newer) line(@"square.and.arrow.down", [NSString stringWithFormat:CLDL(@"Вышла версия %@"), newer], NO, YES, ^{ [ws openPatcher]; });
 
-    const CGFloat k[4] = { 4, 4, 24, 24 }, pillCorners[4] = { 24, 24, 24, 24 };
-    CLDCornerBox *ver = [[CLDCornerBox alloc] initWithCorners:k fill:[t role:CLDRoleContainer]];
+    CLDCornerBox *ver = box(6, 6, 6, 6, t.surface);
     NSString *name = CLDUpdateName();
-    UIStackView *words = [[UIStackView alloc] initWithArrangedSubviews:@[label([@"SkyTok " stringByAppendingString:CLDVersionString()], 17, 700, ink)]];
-    if (name.length) [words addArrangedSubview:label(name, 13, 400, soft)];
+    UIStackView *words = [[UIStackView alloc] initWithArrangedSubviews:@[label([@"SkyTok " stringByAppendingString:CLDVersionString()], 15.5, UIFontWeightBold, t.textPrimary)]];
+    if (name.length) [words addArrangedSubview:label(name, 12.5, UIFontWeightRegular, t.textMuted)];
     words.axis = UILayoutConstraintAxisVertical;
-    words.spacing = 1;
-    CLDReachButton *info = [CLDReachButton buttonWithType:UIButtonTypeSystem];
-    info.reach = UIEdgeInsetsMake(12, 12, 12, 12);
-    [info setImage:[UIImage cld_glyph:@"info.circle.fill" box:24] ?: [UIImage cld_glyph:@"info.circle" box:24] forState:UIControlStateNormal];
-    info.tintColor = soft;
+    UIButton *info = [UIButton buttonWithType:UIButtonTypeSystem];
+    [info setImage:[UIImage cld_glyph:@"info.circle" box:24] forState:UIControlStateNormal];
+    info.tintColor = t.textMuted;
     info.accessibilityLabel = CLDL(@"Подробнее");
-    [info.widthAnchor constraintEqualToConstant:24].active = YES;
-    [info.heightAnchor constraintEqualToConstant:24].active = YES;
+    [info.widthAnchor constraintEqualToConstant:44].active = YES;
+    [info.heightAnchor constraintEqualToConstant:44].active = YES;
     [info addAction:[UIAction actionWithHandler:^(__unused UIAction *a) { [ws showVersionInfo]; }] forControlEvents:UIControlEventTouchUpInside];
-    CLDCornerBox *check = [[CLDCornerBox alloc] initWithCorners:pillCorners fill:primary];
-    UIColor *on = [t role:CLDRoleOnPrimary];
-    check.waveInk = on;
-    UILabel *cl = label(CLDL(@"Проверить"), 14, 650, on);
+    CLDCornerBox *check = box(21, 21, 21, 21, t.menuAccent);
+    UIColor *onAccent = [t inkOn:t.menuAccent];
+    check.waveInk = onAccent;
+    UILabel *cl = label(CLDL(@"Проверить"), 14, UIFontWeightBold, onAccent);
     cl.numberOfLines = 1;
-    UIStackView *cr = [[UIStackView alloc] initWithArrangedSubviews:@[glyph(@"update", 20, on), cl]];
-    cr.spacing = 7;
+    UIStackView *cr = [[UIStackView alloc] initWithArrangedSubviews:@[glyph(@"update", 18, onAccent), cl]];
+    cr.spacing = 8;
     cr.alignment = UIStackViewAlignmentCenter;
     cr.userInteractionEnabled = NO;
-    fill(check, cr, 12, 18, 48);
+    fill(check, cr, 14, 16);
+    [check.heightAnchor constraintEqualToConstant:42].active = YES;
     check.onTap = ^{ [ws checkUpdateNow]; };
     check.isAccessibilityElement = YES;
     check.accessibilityLabel = CLDL(@"Проверить");
@@ -2994,9 +2983,37 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
     [cl setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     UIStackView *vr = [[UIStackView alloc] initWithArrangedSubviews:@[words, info, check]];
     vr.alignment = UIStackViewAlignmentCenter;
-    vr.spacing = 13;
-    fill(ver, vr, 20, 12, 78);
+    vr.spacing = 6;
+    fill(ver, vr, 18, 12);
+    [ver.heightAnchor constraintGreaterThanOrEqualToConstant:72].active = YES;
     [all addArrangedSubview:ver];
+
+    UIStackView *pair = [UIStackView new];
+    pair.distribution = UIStackViewDistributionFillEqually;
+    pair.spacing = 3;
+    void (^copy)(NSString *, NSString *, CLDCornerBox *, void (^)(void)) = ^(NSString *sym, NSString *what, CLDCornerBox *b, void (^go)(void)) {
+        UIStackView *r = [[UIStackView alloc] initWithArrangedSubviews:@[glyph(sym, 18, t.menuAccent), label(what, 13.5, UIFontWeightBold, t.textPrimary)]];
+        r.spacing = 8;
+        r.alignment = UIStackViewAlignmentCenter;
+        r.userInteractionEnabled = NO;
+        r.translatesAutoresizingMaskIntoConstraints = NO;
+        [b addSubview:r];
+        [NSLayoutConstraint activateConstraints:@[
+            [r.centerXAnchor constraintEqualToAnchor:b.centerXAnchor], [r.centerYAnchor constraintEqualToAnchor:b.centerYAnchor],
+            [r.leadingAnchor constraintGreaterThanOrEqualToAnchor:b.leadingAnchor constant:10],
+            [r.trailingAnchor constraintLessThanOrEqualToAnchor:b.trailingAnchor constant:-10],
+            [b.heightAnchor constraintGreaterThanOrEqualToAnchor:r.heightAnchor constant:14],
+        ]];
+        b.onTap = go;
+        b.isAccessibilityElement = YES;
+        b.accessibilityLabel = what;
+        b.accessibilityTraits = UIAccessibilityTraitButton;
+        [pair addArrangedSubview:b];
+    };
+    copy(@"square.and.arrow.up", CLDL(@"Экспорт настроек"), box(6, 6, 6, 28, t.surface), ^{ [ws exportSettings]; });
+    copy(@"square.and.arrow.down", CLDL(@"Импорт настроек"), box(6, 6, 28, 6, t.surface), ^{ [ws importSettings]; });
+    [pair.heightAnchor constraintGreaterThanOrEqualToConstant:52].active = YES;
+    [all addArrangedSubview:pair];
     return all;
 }
 // «Благодарности»: the people behind the mod, a part of the support page.
@@ -3077,6 +3094,23 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
     UIStackView *top = [[UIStackView alloc] initWithArrangedSubviews:@[aa, words, spacer, gear]];
     top.alignment = UIStackViewAlignmentCenter;
     top.spacing = 14;
+    if (glass) {   // 24.12: straight to the theme, as from the Material card
+        UIButton *theme = [UIButton buttonWithType:UIButtonTypeSystem];
+        [theme setImage:[UIImage cld_symbol:@"swatchpalette.fill" size:18 weight:UIImageSymbolWeightSemibold] forState:UIControlStateNormal];
+        theme.tintColor = gear.tintColor;
+        theme.backgroundColor = gear.backgroundColor;
+        theme.layer.cornerRadius = 14;
+        theme.layer.cornerCurve = kCACornerCurveContinuous;
+        theme.accessibilityLabel = CLDL(@"Тема");
+        [theme.widthAnchor constraintEqualToConstant:44].active = YES;
+        [theme.heightAnchor constraintEqualToConstant:44].active = YES;
+        [theme addAction:[UIAction actionWithHandler:^(__unused UIAction *a) { [ws openSection:CLDL(@"Оформление") sub:CLDL(@"Тема")]; }] forControlEvents:UIControlEventTouchUpInside];
+        [top insertArrangedSubview:theme atIndex:3];
+        [top setCustomSpacing:8 afterView:theme];
+        [top setCustomSpacing:0 afterView:words];
+        title.adjustsFontSizeToFitWidth = YES;
+        title.minimumScaleFactor = 0.7;
+    }
     CLDSegments *seg = [[CLDSegments alloc] initWithLabels:@[@"MD3", @"Liquid Glass", @"Nothing"] chosen:CLDTheme.shared.design];
     seg.ground = seen;
     seg.onPick = ^(NSInteger i) { dispatch_async(dispatch_get_main_queue(), ^{ [ws applyDesign:i]; }); };
@@ -3341,6 +3375,24 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
         if (pair.count == 2) { [bento addArrangedSubview:[self tileRow:pair height:100]]; pair = [NSMutableArray array]; }
     }
     if (pair.count) [bento addArrangedSubview:[self tileRow:@[pair[0], [UIView new]] height:100]];
+    // 24.12 (owner: «в ликвид глас некоторых функций, которые в мд3 есть, нету»): what the Material home opens at once
+    CLDArtTile *(^quick)(NSString *, NSString *, NSString *, CLDArtTone, void (^)(void)) = ^CLDArtTile *(NSString *name, NSString *sub, NSString *sym, CLDArtTone tone, void (^go)(void)) {
+        CLDArtTile *t = [[CLDArtTile alloc] initWithTitle:name subtitle:sub symbol:sym tone:tone];
+        t.titleSize = 20;
+        t.onTap = go;
+        return t;
+    };
+    NSString *kinds = CLDL(@"лайки, комментарии, подписчики, упоминания");
+    CLDArtTile *notes = quick(CLDL(@"Уведомления"), [[kinds substringToIndex:1].uppercaseString stringByAppendingString:[kinds substringFromIndex:1]], @"bell", CLDArtToneCard,
+                              ^{ [ws openSection:CLDL(@"Чаты") sub:CLDL(@"Уведомления")]; });
+    CLDArtTile *region = quick(CLDL(@"Регион"), [self regionName], @"globe", CLDArtToneLight, ^{ CLDHapticSelect(); [ws pickCountry]; });
+    [region addSwitchOn:[CLDSettings.shared boolForKey:@"feature.regionSpoof"] changed:^(BOOL on) { [CLDSettings.shared setBoolFromTouch:on forKey:@"feature.regionSpoof"]; }];
+    CLDArtTile *icon = quick(CLDL(@"Иконка"), [self appIconName], @"app.badge", CLDArtToneCard, ^{ [ws openSection:CLDL(@"Оформление") sub:CLDL(@"Иконка приложения")]; });
+    CLDArtTile *burn = quick(CLDL(@"Антивыгорание"), CLDL(@"Бережёт OLED-экран от следов кнопок"), @"circle.lefthalf.filled", CLDArtToneLight, nil);   // a tap turns it on and off
+    [burn addSwitchOn:[CLDSettings.shared boolForKey:kFlagOLED] changed:^(BOOL on) { [CLDSettings.shared setBoolFromTouch:on forKey:kFlagOLED]; }];
+    region.nameOnRight = burn.nameOnRight = YES;
+    [bento addArrangedSubview:[self tileRow:@[notes, region] height:124]];
+    [bento addArrangedSubview:[self tileRow:@[icon, burn] height:124]];
     [self.stack addArrangedSubview:bento];
 
     NSMutableArray<NSString *> *more = [NSMutableArray array];
@@ -3445,6 +3497,18 @@ static void CLDDonOrder(NSString *uid, void (^done)(NSString *payURL, NSString *
 }
 
 static const CGFloat kListRadius = 26;   // iOS 26's inset grouped list
+// The rows whose function's switch is another row of the same page (the ones on a function's own page are tied in fn:key:options:).
+- (NSDictionary<NSString *, NSString *> *)rowNeeds {
+    return @{
+        CLDL(@"Страна"): @"feature.regionSpoof",
+        CLDL(@"Таббар-капсула"): @"feature.m3TabBar", CLDL(@"Кнопка «+»"): @"feature.m3TabBar",
+        CLDL(@"Кому продлевать"): @"feature.streak", CLDL(@"Время продления"): @"feature.streak",
+        CLDL(@"Что отправлять"): @"feature.streak", CLDL(@"Автопрокачка огонька"): @"feature.streak",
+        CLDL(@"Настройки конат"): @"feature.konata",
+        CLDL(@"Скорость вращения"): @"avatar.spin",
+        CLDL(@"Семейство"): kFlagGlobalFont, CLDL(@"Размер"): kFlagGlobalFont,
+    };
+}
 - (CLDSurfaceView *)cardWithRows:(NSArray<CLDRowView *> *)rows {
     CLDTheme *t = CLDTheme.shared;
     // 2.1.24 (owner: «меню как у эталона 1:1»): Material 3 lists as the reference draws them — no card under them; every
@@ -3470,7 +3534,9 @@ static const CGFloat kListRadius = 26;   // iOS 26's inset grouped list
         [rowStack.leadingAnchor constraintEqualToAnchor:card.contentView.leadingAnchor],
         [rowStack.trailingAnchor constraintEqualToAnchor:card.contentView.trailingAnchor],
     ]];
+    NSDictionary<NSString *, NSString *> *needs = [self rowNeeds];
     [rows enumerateObjectsUsingBlock:^(CLDRowView *row, NSUInteger i, BOOL *stop) {
+        if ([row isKindOfClass:CLDRowView.class] && row.titleText.length) [row needs:needs[row.titleText]];
         CGFloat h = [row respondsToSelector:@selector(preferredHeight)] ? [row preferredHeight] : t.rowHeight;
         [row.heightAnchor constraintEqualToConstant:h].active = YES;
         row.showSeparator = (i > 0) && (lg || !m3);
@@ -3518,8 +3584,7 @@ static const CGFloat kListRadius = 26;   // iOS 26's inset grouped list
         UIView *pins = ws.stack.arrangedSubviews.firstObject;
         if (!pinned && pins) {
             pins.transform = CGAffineTransformMakeScale(0.9, 0.9); pins.alpha = 0;
-            [UIView animateWithDuration:0.45 delay:0.05 usingSpringWithDamping:0.7 initialSpringVelocity:0.5 options:0
-                             animations:^{ pins.transform = CGAffineTransformIdentity; pins.alpha = 1; } completion:nil];
+            CLDMove(CLDSpringDefault, 0.45, 0.7, ^{ pins.transform = CGAffineTransformIdentity; pins.alpha = 1; }, nil);
             [ws.scroll setContentOffset:CGPointMake(0, -ws.scroll.adjustedContentInset.top) animated:YES];
         }
     }];
@@ -3865,6 +3930,47 @@ static BOOL CLDThemeGroundOn(void) {
     if (![_tiles containsObject:section]) [_tiles addObject:section];
     return NO;
 }
+// The same, for a block whose rows Material 3 may show on another section's page (mdHome): `names` are those rows.
+- (BOOL)wants:(NSString *)section lent:(NSArray<NSString *> *)names {
+    if ([self wants:section]) return YES;
+    if (![self mdPlanned]) return NO;
+    for (NSArray<NSString *> *block in [self mdPlan]) for (NSString *item in block) if ([names containsObject:item]) return YES;
+    return NO;
+}
+// 24.12: the rows that stand in another section in Material 3 than in the other designs, by the reference's sections.
+- (NSDictionary<NSString *, NSString *> *)mdHome {
+    static NSDictionary *home;
+    static NSString *lang;
+    if (!home || ![lang isEqualToString:CLDLang()]) {
+        lang = CLDLang();
+        NSMutableDictionary *m = [NSMutableDictionary dictionary];
+        NSDictionary<NSString *, NSArray<NSString *> *> *by = @{
+            @"Оформление": @[@"Форма аватара", @"Обложки", @"Волна в перемотке", @"Входящие в Material 3"],
+            @"Лента и видео": @[@"Вкладка «Музыка»", @"Видео под таббаром", @"Вкладки сверху", @"Скрыть Tako", @"ProMotion · 120 Гц", @"Против укачивания"],
+            @"Профиль": @[@"Кнопка Telegram в профиле"],
+        };
+        for (NSString *section in by) for (NSString *name in by[section]) m[CLDL(name)] = CLDL(section);
+        home = m;
+    }
+    return home;
+}
+// Gives such rows of `title` to their own section; what stays. nil: nothing but group names is left.
+- (NSArray<CLDRowView *> *)mdRehome:(NSArray<CLDRowView *> *)rows from:(NSString *)title {
+    if ([title hasPrefix:@"fn:"]) return rows;
+    NSDictionary<NSString *, NSString *> *home = [self mdHome];
+    NSMutableArray<CLDRowView *> *stay = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSMutableArray<CLDRowView *> *> *go = [NSMutableDictionary dictionary];
+    BOOL any = NO;
+    for (CLDRowView *r in rows) {
+        NSString *to = [r isKindOfClass:CLDRowView.class] && r.tag != kGroupTag && r.titleText.length ? home[r.titleText] : nil;
+        if (!to || [to isEqualToString:title]) { [stay addObject:r]; if (r.tag != kGroupTag) any = YES; continue; }
+        if (!go[to]) go[to] = [NSMutableArray array];
+        [go[to] addObject:r];
+    }
+    if (!go.count) return rows;
+    for (NSString *to in go) [self addSection:to rows:go[to]];
+    return any ? stay : nil;
+}
 static const void *kFlatRowsKey = &kFlatRowsKey;
 // 23.12: a holder of Liquid Glass's switches (tilesRow:) gives its rows to the list it stands in
 static NSArray<CLDRowView *> *CLDFlatRows(NSArray<CLDRowView *> *rows) {
@@ -3879,6 +3985,7 @@ static NSArray<CLDRowView *> *CLDFlatRows(NSArray<CLDRowView *> *rows) {
 }
 - (void)addSection:(NSString *)title rows:(NSArray<CLDRowView *> *)rows {
     rows = CLDFlatRows(rows);
+    if (CLDMd() && !(rows = [self mdRehome:rows from:title])) return;
     if (!_pinRows) { _pinRows = [NSMutableDictionary dictionary]; _pinSections = [NSMutableDictionary dictionary]; }
     for (CLDRowView *r in rows) if ([r isKindOfClass:CLDRowView.class] && r.titleText.length && !_pinRows[r.titleText]) {
         _pinRows[r.titleText] = r; _pinSections[r.titleText] = title;
@@ -3915,6 +4022,7 @@ static NSArray<CLDRowView *> *CLDFlatRows(NSArray<CLDRowView *> *rows) {
     if ([section hasPrefix:@"fn:"]) return [section substringFromIndex:3];
     if ([section isEqualToString:CLDL(@"Разделы")]) return CLDL(@"Диагностика");   // 2.1.54 (owner)
     if ([section isEqualToString:CLDL(@"Настройки мода")]) return CLDL(@"Экспорт и импорт");
+    if (CLDMd() && [section isEqualToString:CLDL(@"Мои бейджи")]) return CLDL(@"Значки");   // 24.12: the reference's name for it
     if (CLDMd() && [section hasPrefix:CLDL(@"Админ-панель")]) return CLDL(@"Админ панель");   // frame 31
     return section;
 }
@@ -4287,7 +4395,13 @@ static void CLDRelayoutWindowNow(UIWindow *w) {
         if (mine != turn) return;
         [UIView transitionWithView:ws.view duration:NO /* 2.1.31: Reduce Motion does not change the mod (owner) */ ? 0 : 0.3
                            options:UIViewAnimationOptionTransitionCrossDissolve
-                        animations:^{ [ws applyChrome]; [ws rebuild]; } completion:nil];
+                        animations:^{
+            [ws applyChrome];
+            [ws rebuild];
+            // 24.12: each design's header has its own room at the top; the page itself does not lay out for a new list
+            [ws.view setNeedsLayout];
+            [ws.view layoutIfNeeded];
+        } completion:nil];
         // 0.102: TikTok's own glass tab bar and panels (CLDTikTokGlass.x) are decided at its launch.
         BOOL ios26 = [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){26, 0, 0}];
         (void)ios26;
@@ -4807,19 +4921,16 @@ static UIColor *CLDHexColor(NSString *h) {
     return r;
 }
 - (NSArray<CLDRowView *> *)sponsorOptions {
-    __weak typeof(self) ws = self;
     NSMutableArray *o = [NSMutableArray arrayWithObjects:[self sponsorDemoRow],
         [self defaultOnToggle:@"forward.fill" title:CLDL(@"Пропускать рекламу") subtitle:CLDL(@"Выключи, если хочешь только видеть рекламу на шкале.") key:@"sponsor.autoSkip"], nil];
     CLDRowView *sound = [self defaultOnToggle:@"speaker.wave.2.fill" title:CLDL(@"Искать рекламу по звуку")
                                      subtitle:CLDL(@"Одну и ту же рекламу вставляют во много роликов. Мод узнаёт её по звуку, даже если в этом ролике её никто не отмечал. Для этого он ещё раз скачивает лёгкую версию ролика.")
                                           key:@"sponsor.sound"];
-    void (^was)(BOOL) = sound.onToggle;
-    sound.onToggle = ^(BOOL on) { if (was) was(on); dispatch_async(dispatch_get_main_queue(), ^{ [ws rebuild]; }); };
     [o addObject:sound];
-    id v = [CLDSettings.shared objectForKey:@"sponsor.sound"];
-    if (!v || [v boolValue])
-        [o addObject:[self toggleRow:@"globe" title:CLDL(@"По звуку и на мобильном интернете")
-                            subtitle:CLDL(@"Без этого по звуку ищется только на Wi-Fi. Лёгкая версия ролика весит обычно от 1 до 3 МБ.") key:@"sponsor.mobile"]];
+    CLDRowView *mobile = [self toggleRow:@"globe" title:CLDL(@"По звуку и на мобильном интернете")
+                            subtitle:CLDL(@"Без этого по звуку ищется только на Wi-Fi. Лёгкая версия ролика весит обычно от 1 до 3 МБ.") key:@"sponsor.mobile"];
+    [mobile needs:@"sponsor.sound" when:^BOOL { id v = [CLDSettings.shared objectForKey:@"sponsor.sound"]; return !v || [v boolValue]; }];
+    [o addObject:mobile];
     [o addObject:[self defaultOnToggle:@"chart.line.uptrend.xyaxis" title:CLDL(@"Показывать рекламу красным на шкале") subtitle:nil key:@"sponsor.marks"]];
     return o;
 }
@@ -4857,9 +4968,7 @@ static const NSInteger kGroupTag = 7707;
             l.font = [t menuFontOfSize:15 weight:UIFontWeightSemibold];
             l.textColor = t.textMuted;
         }
-        if (CLDMd()) {   // 23.12: the package's group heading, 17 bold in the primary, 12 in from the list
-            BOOL admin = [self.page hasPrefix:CLDL(@"Админ-панель")];   // frame 31: 16 / 750
-            l.font = [t m3FontOfSize:admin ? 16 : 17 wght:admin ? 750 : 700];
+        if (CLDMd()) {   // 24.12: titleSmall in the primary itself (lightened it was under 4.5:1 on the light ground)
             l.textColor = [t role:CLDRolePrimary];
             l.numberOfLines = 0;
         }
@@ -4867,7 +4976,7 @@ static const NSInteger kGroupTag = 7707;
         l.translatesAutoresizingMaskIntoConstraints = NO;
         [wrap addSubview:l];
         [NSLayoutConstraint activateConstraints:@[
-            [l.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:CLDMd() ? 12 : 16],
+            [l.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:16],
             [l.trailingAnchor constraintLessThanOrEqualToAnchor:wrap.trailingAnchor],
             [l.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:4],
             [l.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor],
@@ -5003,7 +5112,8 @@ static const NSInteger kGroupTag = 7707;
         lang = [now description];
         spec = @{
             CLDL(@"Оформление"): @[CLDL(@"Насыщенность"), CLDL(@"Язык"), CLDL(@"Шрифт"), CLDL(@"Новый таббар"), CLDL(@"Кнопка «+»"),
-                                  CLDL(@"Вкладки сверху"), CLDL(@"Скрыть Tako"), CLDL(@"Режим производительности"), CLDL(@"Своё изображение")],
+                                  CLDL(@"Вкладки сверху"), CLDL(@"Скрыть Tako"), CLDL(@"Режим производительности"),
+                                  CLDL(@"Текущая иконка"), CLDL(@"Иконка"), CLDL(@"Своё изображение"), CLDL(@"Вернуть стандартную иконку")],
             CLDL(@"Лента и видео"): @[CLDL(@"Загрузки"), CLDL(@"Ambient-режим"), CLDL(@"Обложки"), CLDL(@"Регион"), CLDL(@"Страна")],
             CLDL(@"Профиль"): @[CLDL(@"Новый вид профиля"), CLDL(@"Форма аватара"), CLDL(@"Рамка"), CLDL(@"Удалить репосты"),
                                CLDL(@"Как удалять")],
@@ -5047,7 +5157,7 @@ static const NSInteger kGroupTag = 7707;
                                @[CLDL(@"Скрытие интерфейса")], @[CLDL(@"Движение")], @[CLDL(@"Иконка приложения")]],
         CLDL(@"Лента и видео"): @[@[CLDL(@"Видео")], @[CLDL(@"Лента")], @[CLDL(@"Обложки и регион"), CLDL(@"Обложки"), CLDL(@"Регион")]],
         CLDL(@"Профиль"): @[@[CLDL(@"Вид профиля")], @[CLDL(@"Аватар")], @[CLDL(@"Репосты")]],
-        CLDL(@"Чаты"): @[@[CLDL(@"Входящие")], @[CLDL(@"Комментарии")]],
+        CLDL(@"Чаты"): @[@[CLDL(@"Уведомления")], @[CLDL(@"Входящие")], @[CLDL(@"Комментарии")]],
         CLDL(@"Приватность"): @[@[CLDL(@"Защита")], @[CLDL(@"Сообщения"), CLDL(@"Сообщения"), CLDL(@"Telegram")]],
     };
     NSMutableArray<NSString *> *names = [NSMutableArray array];          // block names, in the code's order ("" — no name)
@@ -5117,90 +5227,88 @@ static const NSInteger kGroupTag = 7707;
     }
 }
 
-#pragma mark - Material 3 pages by their frames (23.12, the owner's design package)
+#pragma mark - Material 3 pages (24.12: the owner's NodeRaft drawing, by the reference)
 
-// A page in the order of its frame: blocks of a name (or none) and what stands under it. An item is a row by the name the mod
-// gives it, or
-//   "#x"      a picture or a card of its own (mdPiece:)
+// A page in its order: blocks of a name (or none) and what stands under it. An item is a row by the name the mod gives it, or
+//   "#x"      a card of its own (mdPiece:)
 //   "+x"      rows made for these pages (mdOwnRows:)
-//   ">Name"   a row that opens a part of the page: its own plan below, else the group of that name
-//   "=Name"   a row that opens another section
+//   "*>Name"  a tile that opens a part of the page: its own plan below, else the group of that name; tiles that follow one
+//             another make one joined grid. "*=Name" opens another section, "*:Name" a function's page, "*Name" does what
+//             mdTile: says
+// Which section has what, the parts and the order are the reference's (24.12, the owner: «меню прям 1в1 как там по разделам»);
+// what the reference has no such thing for stands in the section nearest by meaning.
 //   "~Name"   every row of the mod's group of that name ("~" alone: the ones before the first group)
-//   "^62"     the height of the rows after it on this block's cards; "_17" the gap over the next card, both as in the frame
 // What a page has beyond its plan follows under the mod's own group names, so nothing gets lost.
 - (NSDictionary<NSString *, NSArray<NSArray<NSString *> *> *> *)mdPlans {
     static NSDictionary *plans;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ plans = @{
         @"Профиль": @[
-            @[@"", @"#who"], @[@"", @"_14", @"^62", @"+skyid", @"+gift"], @[@"Как меня видят", @"_23", @"#doors"],
-            @[@"", @"_16", @"^62", @">Вид профиля", @"Форма аватара"], @[@"Капсулы", @"Порядок капсул"], @[@"SkyStore", @"Войти по коду"],
+            @[@"", @"+skyid"], @[@"", @"+gift"], @[@"", @"*=Мои бейджи", @"*>Рамка аватара", @"*Градиент ника", @"*Шрифт ника"],
+            @[@"Аккаунт", @"+ids", @"Войти по коду"],
+            @[@"Вид профиля", @"+look", @"Новый вид профиля", @"Порядок капсул", @"Кнопка Telegram в профиле"],
+            @[@"Мои репосты", @"+reposts", @"Удалить репосты", @"Как удалять"],
         ],
-        @"Профиль/Вид профиля": @[
-            @[@"", @"#look"], @[@"", @"_17", @"^66", @"Новый вид профиля", @"Форма аватара", @"+frame"],
-            @[@"Мои репосты", @"_28", @"^72", @"Удалить репосты", @"Как удалять"],
-        ],
-        @"Профиль/Рамка аватара": @[ @[@"", @"#frame"], @[@"Ваши рамки", @"_22", @"^62", @"+frames"], @[@"", @"_26", @"^72", @"+framecode"] ],
+        @"Профиль/Рамка аватара": @[ @[@"", @"+pic:frame", @"+frames"], @[@"", @"+gift"] ],
         @"Мои бейджи": @[
-            @[@"", @"#badgetabs"], @[@"", @"_18", @"#badges"],
-            @[@"", @"_18", @"^68", @"Значки", @"+order", @">Градиент ника", @"Шрифт ника", @"Мой кастомный бейдж", @"Значки и градиенты"],
-            @[@"", @"^68", @"Аккаунт подтверждён", @"Подтвердить аккаунт"], @[@"", @"_24", @"#code"],
+            @[@"", @"#badgetabs"], @[@"", @"+pic:badges", @"Значки", @"+order", @"Мой кастомный бейдж", @"Значки и градиенты"],
+            @[@"Ник", @"+gradient", @"Шрифт ника"], @[@"Проверка", @"Аккаунт подтверждён", @"Подтвердить аккаунт"], @[@"", @"+gift"],
         ],
-        @"Мои бейджи/Градиент ника": @[ @[@"", @"#nick"], @[@"", @"_18", @"^68", @"Градиент ника", @"Градиент", @"Свой градиент", @"Цвет ника"] ],
-        @"Мои бейджи/1": @[
-            @[@"", @"#badgetabs", @"#nobadges"], @[@"", @"_19", @"^77", @"~"], @[@"", @"_17", @"^66", @"+badgecode"], @[@"", @"_34", @"#support"],
-        ],
+        @"Мои бейджи/Градиент ника": @[ @[@"", @"+pic:nick", @"Градиент ника", @"Градиент", @"Свой градиент", @"Цвет ника"] ],
+        @"Мои бейджи/1": @[ @[@"", @"#badgetabs", @"#nobadges"], @[@"", @"~", @"+gift"], @[@"", @"#support"] ],
         @"Лента и видео": @[
-            @[@"Контент", @"#kinds", @"^60", @"Без LIVE", @"Без ИИ-видео", @"Без подборок", @"Фильтр хэштегов", @"Скрытые авторы"],
-            @[@"Видео", @"_21", @"^62", @"Загрузки", @"+quality", @"Полные числа", @"Описание по ⓘ"],
-            @[@"Воспроизведение", @"_21", @"^61", @"Видео на весь экран", @"Анти-HDR", @"Спонсор-блок", @"Волна в перемотке"],
-            @[@"Дата и регион", @"_24", @"^61", @"Дата и регион", @"Формат даты", @"Точные даты", @"Регион", @"Страна"],
-            @[@"Фильтр по дате", @"_24", @"#ages"], @[@"", @"_36", @"^76", @"Статистика для всех"],
-            @[@"", @"_22", @"#phone"], @[@"", @"_15", @"^75", @"Ambient-режим", @"Вибрация в такт"],
-            @[@"Интерфейс", @"_25", @"^62", @"Обложки", @"Скругление", @"Антивыгорание"],
+            @[@"", @"*>Лента", @"*>Видео", @"*:Спонсор-блок", @"*>Регион", @"*:Антивыгорание", @"*:Загрузки"],
+            @[@"Укачивание", @"Против укачивания"], @[@"Камера", @"~Камера"],
         ],
+        @"Лента и видео/Лента": @[
+            @[@"", @"+pic:feed", @"Без LIVE", @"Без ИИ-видео", @"Без подборок", @"Скрытые авторы", @"Фильтр хэштегов", @"Полные числа", @"Дата и регион", @"Формат даты", @"Точные даты"],
+            @[@"Навигация", @"Вкладки сверху", @"Скрыть Tako", @"Видео под таббаром", @"Вкладка «Музыка»"],
+            @[@"Ambient-режим", @"Ambient-режим"], @[@"Вибрация в такт", @"Вибрация в такт", @"Что слушать", @"Сила"],
+            @[@"Упрощённая лента", @"Описание по ⓘ"], @[@"Фильтр по дате", @"#ages"],
+        ],
+        @"Лента и видео/Видео": @[ @[@"", @"Видео на весь экран", @"Анти-HDR", @"Статистика для всех"], @[@"Частота кадров", @"ProMotion · 120 Гц"] ],
+        @"Лента и видео/Регион": @[ @[@"", @"Регион", @"Страна"] ],
         @"Приватность": @[
-            @[@"", @"_26", @"^67", @"Призрак", @"Что скрыть", @"Отменённые сообщения", @"Кнопка Telegram в профиле"],
-            @[@"Безопасность", @"_27", @"^70", @"Пароль на TikTok", @"Защита данных", @"+bio"],
+            @[@"", @"*:Призрак", @"*>Защита входа"], @[@"Защита данных", @"Защита данных"], @[@"Отменённые сообщения", @"Отменённые сообщения"],
         ],
+        @"Приватность/Защита входа": @[ @[@"", @"Пароль на TikTok", @"+bio"] ],
         @"Огонёк": @[
-            @[@"", @"#streak"], @[@"", @"_13", @"^62", @"Автоогонёк", @"Кому продлевать", @"Время продления", @"Что отправлять"],
-            @[@"", @"#stickers"], @[@"", @"_16", @"^68", @"Автопрокачка огонька", @"Тест отправки", @"Журнал и логи"],
+            @[@"", @"+pic:streak", @"Автоогонёк", @"Кому продлевать", @"Время продления", @"Что отправлять"],
+            @[@"", @"#stickers"], @[@"Проверка", @"Автопрокачка огонька", @"Тест отправки", @"Журнал и логи"],
         ],
         @"Чаты": @[
-            @[@"", @"_20", @"#chats"], @[@"", @"_16", @"^64", @"Входящие в Material 3", @"Фон комментариев", @"Круглые стикеры", @"Анимация печати"],
-            @[@"", @"_18", @"^68", @">Уведомления", @"=Огонёк"], @[@"Входящие", @"^64", @"Без групп", @"Точное время сообщений", @"Новая папка чатов"],
+            @[@"Комментарии", @"Фон комментариев", @"Круглые стикеры"],
+            @[@"Входящие", @"Без групп", @"Кнопка «Новый чат»", @"Скрывать «мысли»", @"Точное время сообщений", @"Новая папка чатов"],
         ],
-        @"Чаты/Уведомления": @[
-            @[@"", @"#notices"], @[@"Какие уведомления приходят", @"_20", @"^63", @"+notices"], @[@"", @"_17", @"^74", @"+pushes", @"Уведомления в iOS"],
-        ],
+        @"Чаты/Уведомления": @[ @[@"Какие уведомления приходят", @"+notices"], @[@"", @"+pushes", @"Уведомления в iOS"] ],
         @"Смифняфки": @[
-            @[@"", @"#konata"], @[@"", @"_15", @"^66", @"Невесомость", @"Лаги", @"Конаты", @"Настройки конат"],
-            @[@"", @"_15", @"^67", @">Частицы", @"Скримеры", @"Аварийка"],
+            @[@"", @"*:Конаты", @"*:Скримеры", @"*>Частицы"], @[@"Невесомость", @"Невесомость"],
+            @[@"Аварийка", @"+pic:alarm", @"Аварийка", @"+alarm"], @[@"Лаги", @"Лаги"],
         ],
-        @"Смифняфки/Частицы": @[
-            @[@"Частицы", @"#fall", @"#falltabs"], @[@"", @"_17", @"^65", @"+fall"], @[@"Другие эффекты", @"_25", @"^77", @"Лаги", @"Аварийка"],
-        ],
+        @"Смифняфки/Частицы": @[ @[@"", @"#falltabs"], @[@"", @"+pic:fall", @"+fall"] ],
         @"Разделы": @[
-            @[@"", @"#wave"], @[@"", @"_17", @"^76", @"+log", @"Отчёты о сбоях", @"Сообщить о баге", @"Записывать подвисания", @"Скопировать диагностику"],
-            @[@"", @"_22", @"^66", @"Об обновлениях"], @[@"Для разработчика", @"^76", @"~Для разработчика"],
+            @[@"", @"+log", @"Отчёты о сбоях", @"Сообщить о баге", @"Записывать подвисания", @"Скопировать диагностику"],
+            @[@"", @"Об обновлениях"], @[@"Для разработчика", @"~Для разработчика"],
         ],
-        @"Настройки мода": @[ @[@"", @"#file"], @[@"", @"_21", @"^83", @"+files", @"_36", @"#filenote"] ],
+        @"Настройки мода": @[ @[@"", @"+files"], @[@"", @"#filenote"] ],
         @"Пожертвования": @[
-            @[@"", @"#thanks"], @[@"Способ поддержки", @"_24", @"#ways"],
-            @[@"", @"_19", @"^74", @"Пожертвовать любую сумму", @"Мои донаты", @"Отправить чек боту", @"Скопировать сообщение для бота"],
-            @[@"Мой SkyID", @"~Мой SkyID"], @[@"Мой SkyTok ID", @"~Мой SkyTok ID"], @[@"Поддержать команду", @"^74", @"~Поддержать команду"],
+            @[@"Способ поддержки", @"Поддержать по SkyID", @"ЮMoney", @"Звёзды Telegram", @"Пожертвовать любую сумму", @"Мои донаты"], @[@"", @"#giving"],
+            @[@"Проверка", @"Отправить чек боту", @"Скопировать сообщение для бота"],
+            @[@"Мой SkyID", @"~Мой SkyID"], @[@"Мой SkyTok ID", @"~Мой SkyTok ID"], @[@"Поддержать команду", @"~Поддержать команду"],
         ],
         @"Оформление": @[
-            @[@"", @"#lookcard"], @[@"", @"_16", @"^60", @"Язык", @">Шрифт", @"Насыщенность", @">Иконка приложения"],
-            @[@"Навигация", @"_19", @"^57", @"Новый таббар", @"Таббар-капсула", @"Вкладка «Музыка»", @"Видео под таббаром", @"Кнопка «+»", @"Новые вкладки сверху", @"Вкладки сверху",
-              @"Скрыть Tako"],
-            @[@"Тема", @"~Тема"], @[@"Акцент", @"Лайк в цвет акцента", @"Цвет акцента на все фоны"], @[@"Движение", @"~Движение"],
+            @[@"", @"*>TikTok в стиле Material 3", @"*>Тема", @"*>Шрифт", @"*>Анимации интерфейса"],
+            @[@"Анимация печати", @"Стиль", @"Скорость", @"Удаление", @"Толстая каретка"], @[@"Моушен блюр", @"Моушен блюр"], @[@"", @"Язык"],
         ],
+        @"Оформление/TikTok в стиле Material 3": @[
+            @[@"Анимация загрузки", @"+loader", @"Анимация загрузки"], @[@"Форма аватара", @"Форма аватара", @"Форма", @"Вращение формы", @"Скорость вращения"],
+            @[@"", @"Новый таббар", @"Таббар-капсула", @"Кнопка «+»", @"Новые вкладки сверху", @"Волна в перемотке", @"Входящие в Material 3"],
+            @[@"Обложки", @"Обложки", @"Скругление"],
+        ],
+        @"Оформление/Тема": @[ @[@"", @"~Тема"], @[@"Акцент", @"Насыщенность", @"Лайк в цвет акцента", @"Цвет акцента на все фоны"] ],
         @"Оформление/Шрифт": @[ @[@"", @"~Шрифт"] ],
-        @"Оформление/Иконка приложения": @[
-            @[@"", @"^65", @"+iconnow"], @[@"Иконки SkyTok", @"_20", @"#icons"], @[@"", @"_23", @"^60", @"Своё изображение", @"+iconback"],
-        ],
+        @"Оформление/Анимации интерфейса": @[ @[@"", @"Желейные кнопки", @"Анимация лайка", @"Режим производительности"] ],
+        @"Оформление/Иконка приложения": @[ @[@"", @"+iconnow"], @[@"Иконки SkyTok", @"#icons"], @[@"", @"Своё изображение", @"+iconback"] ],
     }; });
     return plans;
 }
@@ -5209,35 +5317,11 @@ static const NSInteger kGroupTag = 7707;
     static NSSet *names;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        names = [NSSet setWithArray:@[@"Фильтр по дате", @"Какие уведомления приходят", @"Что мод видел", @"Мои значки", @"Рамка", @"Частицы", @"Где",
-                                      @"Поддержать по SkyID", @"ЮMoney", @"Звёзды Telegram", @"Подарочный код", @"Иконка", @"Порядок и показ", @"Экспорт", @"Импорт",
-                                      @"Дизайн-система"]];   // 24.12 (bug report 23.12): the look card at the top has the three designs
+        names = [NSSet setWithArray:@[@"Фильтр по дате", @"Какие уведомления приходят", @"Что мод видел", @"Мои значки", @"Рамка", @"Частицы", @"Где", @"Подарочный код", @"Иконка", @"Порядок и показ", @"Экспорт", @"Импорт",
+                                      @"Дизайн-система",      // the home's look card has the three designs
+                                      @"Анимация печати", @"Призрак", @"Скримеры", @"Конаты", @"Настройки конат", @"Спонсор-блок", @"Антивыгорание", @"Загрузки"]];
     });
     return names;
-}
-// The line a frame has under a row's name, in the frame's own words; the full ones stay in «Что это» and in the other designs.
-- (NSDictionary<NSString *, NSString *> *)mdWords {
-    return @{
-        CLDL(@"Удалить репосты"): CLDL(@"Можно остановить в любой момент"),
-        CLDL(@"Статистика для всех"): CLDL(@"Анонимная динамика просмотров"),
-        CLDL(@"Ambient-режим"): CLDL(@"Подсветка в цветах видео"),
-        CLDL(@"Вибрация в такт"): CLDL(@"В ритме звука видео"),
-        CLDL(@"Призрак"): CLDL(@"Скрывает статус в сети"),
-        CLDL(@"Анимация печати"): CLDL(@"Стиль и скорость"),
-        CLDL(@"Уведомления в iOS"): CLDL(@"Звук, баннеры, значок на иконке"),
-        CLDL(@"Невесомость"): CLDL(@"Встряхни телефон"),
-        CLDL(@"Настройки конат"): CLDL(@"Количество, размер и звук"),
-        CLDL(@"Своё изображение"): CLDL(@"Ярлык на экран «Домой»"),
-    };
-}
-// The rows a frame shows by the name alone.
-- (NSSet<NSString *> *)mdQuiet {
-    NSMutableSet *out = [NSMutableSet set];
-    for (NSString *n in @[@"Сообщить о баге", @"Отчёты о сбоях", @"Об обновлениях", @"Тест отправки", @"Журнал и логи", @"Скрытые авторы", @"Обложки",
-                          @"Скругление", @"Антивыгорание", @"Фон комментариев", @"Загрузки", @"Дата и регион", @"Аварийка", @"Скримеры", @"Мои донаты",
-                          @"Отправить чек боту", @"Флаги TikTok", @"Форма аватара", @"Как удалять", @"Шрифт ника", @"Пароль на TikTok", @"Вкладки сверху"])
-        [out addObject:CLDL(n)];
-    return out;
 }
 - (NSArray<NSArray<NSString *> *> *)mdPlan {
     for (NSString *key in [self mdPlans]) {
@@ -5259,26 +5343,37 @@ static const NSInteger kGroupTag = 7707;
     if (last) [self.stack setCustomSpacing:gap afterView:last];
     [self.stack addArrangedSubview:v];
 }
-// 23.12 (frames 17, 25, 26, 27): the pages of functions the package draws whole: the picture, the function's own rows with
-// its switch among them, the button at the foot. YES: nothing of the usual page of a function goes under them.
+// The pages of functions laid out whole: a picture where the setting has something to show, the function's own rows with its
+// switch among them. YES: nothing of the usual page of a function goes under them.
 - (BOOL)mdLayWhole {
     if (!CLDMd() || ![self.page hasPrefix:@"fn:"] || CLDFold(self.search.text ?: @"").length) return NO;
     NSString *fn = [self.page substringFromIndex:3];
     __weak typeof(self) ws = self;
+    if ([fn isEqualToString:CLDL(@"Призрак")]) {   // 24.12 (the reference): the picture and the switch, then each kind with a switch of its own
+        CLDRowView *on = [self toggleRow:@"eye.slash" title:CLDL(@"Режим призрака") subtitle:nil key:@"feature.ghost"];
+        [self mdPut:[self cardWithRows:@[[self livePreviewRow:CLDLivePreviewPrivacy], on]] gap:8];
+        [self mdPut:[self mdNote:CLDL(@"Отмеченное ниже другие не увидят, пока режим включён.")] gap:12];
+        [self mdPut:[self groupLabel:CLDL(@"Что скрыть")] gap:16];
+        [self mdPut:[self cardWithRows:[self ghostSwitches]] gap:8];
+        return YES;
+    }
     if ([fn isEqualToString:CLDL(@"Конаты")]) {
-        [self mdPut:[self mdPicture:CLDM3PicKonata] gap:22];
-        [self mdPut:CLDKonataSizesCard() gap:17];
+        CLDRowView *on = [self toggleRow:@"hare" title:CLDL(@"Конаты") subtitle:nil key:@"feature.konata"];
+        [self mdPut:[self cardWithRows:@[[self mdPictureRow:CLDM3PicKonata], on]] gap:8];
+        UIView *sizes = CLDKonataSizesCard();
+        CLDStandBack(sizes, @"feature.konata");
+        [self mdPut:sizes gap:12];
         for (NSArray *group in CLDKonataRowGroups(self)) {
             NSString *name = group[0];
-            if (name.length) [self mdPut:[self groupLabel:name] gap:18];
-            for (CLDRowView *r in group[1]) if ([r isKindOfClass:CLDRowView.class]) r.m3Tall = 66;
-            [self mdPut:[self cardWithRows:group[1]] gap:name.length ? 10 : 18];
+            if (name.length) [self mdPut:[self groupLabel:name] gap:16];
+            for (CLDRowView *r in group[1]) [r needs:@"feature.konata"];
+            [self mdPut:[self cardWithRows:group[1]] gap:name.length ? 8 : 12];
         }
         return YES;
     }
     if ([fn isEqualToString:CLDL(@"Цвета интерфейса")]) {   // 23.12 (Saved 336676): the reference's fourteen, by what they paint
         [self mdPut:[self mdNote:CLDThemeDarkNow(self) ? CLDL(@"Цвета для тёмной темы. Для светлой они свои: включи её в TikTok и выбери.")
-                                                       : CLDL(@"Цвета для светлой темы. Для тёмной они свои: включи её в TikTok и выбери.")] gap:14];
+                                                       : CLDL(@"Цвета для светлой темы. Для тёмной они свои: включи её в TikTok и выбери.")] gap:8];
         NSArray *groups = @[ @[CLDL(@"Акцент"), @"accent", @"control", @"switch", @"progress"],
                              @[CLDL(@"Фон"), @"background", @"secondary_background", @"surface", @"divider"],
                              @[CLDL(@"Текст"), @"text", @"secondary_text"],
@@ -5287,22 +5382,18 @@ static const NSInteger kGroupTag = 7707;
         for (NSArray<NSString *> *g in groups) {
             NSMutableArray *rows = [NSMutableArray array];
             for (NSUInteger i = 1; i < g.count; i++) [rows addObject:[self themeRoleRow:g[i]]];
-            [self mdPut:[self groupLabel:g[0]] gap:18];
-            [self mdPut:[self cardWithRows:rows] gap:10];
+            [self mdPut:[self groupLabel:g[0]] gap:16];
+            [self mdPut:[self cardWithRows:rows] gap:8];
         }
         return YES;
     }
     if ([fn isEqualToString:CLDL(@"Где ходят")]) {
-        [self mdPut:CLDKonataWalk() gap:14];
-        [self mdPut:[self mdNote:CLDL(@"Потяни картинку вверх или вниз. Двойное касание вернёт как было.")] gap:14];
+        [self mdPut:CLDKonataWalk() gap:8];
+        [self mdPut:[self mdNote:CLDL(@"Потяни картинку вверх или вниз. Двойное касание вернёт как было.")] gap:12];
         return YES;
     }
     if ([fn isEqualToString:CLDL(@"Коната")]) {
-        [self mdPut:[self mdPicture:CLDM3PicKonataOne] gap:14];
-        NSArray<CLDRowView *> *mine = CLDKonataPictureRows(self);
-        for (CLDRowView *r in mine) r.m3Tall = 68;
-        [self mdPut:[self cardWithRows:mine] gap:22];
-        [self mdPut:CLDM3Button(CLDL(@"Закрыть"), NO, ^{ [ws donePage]; }) gap:32];
+        [self mdPut:[self cardWithRows:[@[[self mdPictureRow:CLDM3PicKonataOne]] arrayByAddingObjectsFromArray:CLDKonataPictureRows(self)]] gap:8];
         return YES;
     }
     if ([fn isEqualToString:CLDL(@"Скримеры")]) {
@@ -5312,40 +5403,35 @@ static const NSInteger kGroupTag = 7707;
         CLDRowView *snd = [self valueRow:@"speaker.wave.3" title:CLDL(@"Свой звук") value:CLDScreamerHasSound() ? CLDL(@"свой") : nil
                                      tap:^{ if (ws) CLDScreamerPickSound(ws, ^(__unused NSString *st) { [ws rebuild]; }); }];
         CLDRowView *back = [self linkRow:@"arrow.uturn.backward" title:CLDL(@"Вернуть конату") subtitle:nil tap:^{ CLDScreamerReset(); [ws rebuild]; }];
-        [self mdPut:[self mdPicture:CLDM3PicScream] gap:22];
-        for (CLDRowView *r in @[on, pic, snd, back]) r.m3Tall = 67;
-        [self mdPut:[self cardWithRows:@[on, pic, snd, back]] gap:16];
-        [self mdPut:CLDM3Button(CLDL(@"Показать сейчас"), YES, ^{ CLDScreamerShowNow(); }) gap:28];
+        for (CLDRowView *r in @[pic, snd, back]) [r needs:@"fun.screamer"];
+        [self mdPut:[self cardWithRows:@[[self mdPictureRow:CLDM3PicScream], on, pic, snd, back]] gap:8];
+        [self mdPut:CLDM3Button(CLDL(@"Показать сейчас"), YES, ^{ CLDScreamerShowNow(); }) gap:16];
         return YES;
     }
     if ([fn isEqualToString:CLDL(@"Аварийка")]) {
-        [self mdPut:[self mdPicture:CLDM3PicAlarm] gap:22];
         CLDRowView *alarm = [self toggleRow:@"light.beacon.max.fill" title:CLDL(@"Аварийка") subtitle:nil key:@"fun.avariyka"];
-        alarm.m3Tall = 67;
-        [self mdPut:[self cardWithRows:@[alarm]] gap:16];
+        [self mdPut:[self cardWithRows:@[[self mdPictureRow:CLDM3PicAlarm], alarm]] gap:8];
         [self mdPut:[self mdNote:CLDL(@"Появляется раз в пару минут. Закрыть можно крестиком через 5 секунд.")] gap:12];
-        [self mdPut:CLDM3Button(CLDL(@"Показать сейчас"), YES, ^{ [ws dismissViewControllerAnimated:YES completion:^{ CLDAvariykaShowNow(); }]; }) gap:28];
+        [self mdPut:CLDM3Button(CLDL(@"Показать сейчас"), YES, ^{ [ws dismissViewControllerAnimated:YES completion:^{ CLDAvariykaShowNow(); }]; }) gap:16];
         return YES;
     }
     if ([fn isEqualToString:CLDL(@"Антивыгорание")]) {
-        [self mdPut:[self mdPicture:CLDM3PicPhone] gap:22];
-        CLDRowView *burn = [self toggleRow:@"moon" title:CLDL(@"Антивыгорание") subtitle:nil key:kFlagOLED];
-        burn.m3Tall = 70;
-        [self mdPut:[self cardWithRows:@[burn]] gap:18];
-        [self mdPut:[self mdNote:CLDL(@"Раз в 20 секунд кнопки и нижняя панель сдвигаются на пару точек, чтобы не оставить след на экране. Яркость не меняется.")] gap:16];
+        CLDRowView *burn = [self toggleRow:@"circle.lefthalf.filled" title:CLDL(@"Антивыгорание") subtitle:nil key:kFlagOLED];
+        [self mdPut:[self cardWithRows:@[burn]] gap:8];
+        [self mdPut:[self mdNote:CLDL(@"Раз в 20 секунд кнопки и нижняя панель сдвигаются на пару точек, чтобы не оставить след на экране. Яркость не меняется.")] gap:12];
         return YES;
     }
     return NO;
 }
-// Frame 31: a name 21 under the heading (10 under the group before), its rows 6 under it.
+// The admin's page: the same groups as everywhere, a name 20 under the card before and 8 over its own.
 - (void)mdLayAdmin:(NSArray<NSArray<CLDRowView *> *> *)chunks {
     BOOL first = YES;
     for (NSArray<CLDRowView *> *chunk in chunks) {
         NSArray<CLDRowView *> *rows = [self withoutGroups:chunk];
         if (!rows.count) continue;
         CLDRowView *name = chunk.firstObject.tag == kGroupTag ? chunk.firstObject : nil;
-        if (name) [self mdPut:[self groupLabel:name.titleText] gap:first ? 17 : 6];   // the label has 4 of its own above
-        [self mdPut:[self cardWithRows:rows] gap:name ? 6 : 17];
+        if (name) [self mdPut:[self groupLabel:name.titleText] gap:first ? 4 : 16];   // the label has 4 of its own above
+        [self mdPut:[self cardWithRows:rows] gap:name ? 8 : first ? 8 : 12];
         first = NO;
     }
 }
@@ -5364,37 +5450,27 @@ static const NSInteger kGroupTag = 7707;
     }
     NSHashTable<CLDRowView *> *used = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
     NSArray *plan = [self mdPlan];
-    NSDictionary<NSString *, NSString *> *words = [self mdWords];
-    NSSet<NSString *> *quiet = [self mdQuiet];
-    NSString *lags = [self.subpage isEqualToString:CLDL(@"Частицы")] ? CLDL(@"Лаги") : nil;   // frame 28 has a line under it, 24 has none
-    BOOL big = [self mdBigHead], first = YES;
+    BOOL first = YES;
     for (NSArray<NSString *> *block in plan) {
-        __block CGFloat over = -1;   // the frame's gap over the next card
-        CGFloat tall = 0;
         __block BOOL said = !block[0].length;
         __block UIView *before = nil;
-        CGFloat into = first ? (said ? (big ? 22 : 14) : big ? 24 : 20) : said ? 16 : 18;
+        CGFloat into = first ? (said ? 8 : 4) : said ? 12 : 16;   // the label has 4 of its own above
         void (^put)(UIView *) = ^(UIView *v) {
-            // the label has 4 of its own above
-            if (!said) { [self mdPut:[self groupLabel:CLDL(block[0])] gap:over >= 0 ? MAX(0, over - 4) : into]; said = YES; [self mdPut:v gap:10]; }
-            else [self mdPut:v gap:over >= 0 ? over : before ? 12 : into];
-            over = -1;
+            if (!said) { [self mdPut:[self groupLabel:CLDL(block[0])] gap:into]; said = YES; [self mdPut:v gap:8]; }
+            else [self mdPut:v gap:before ? 12 : into];
             before = v;
         };
         NSMutableArray<CLDRowView *> *rows = [NSMutableArray array];
+        NSMutableArray<NSString *> *tiles = [NSMutableArray array];
         for (NSUInteger i = 1; i <= block.count; i++) {
             NSString *item = i < block.count ? block[i] : nil;
-            if (rows.count && (!item || [item hasPrefix:@"#"] || [item hasPrefix:@"_"])) { put([self cardWithRows:[rows copy]]); [rows removeAllObjects]; }
+            if (tiles.count && ![item hasPrefix:@"*"]) { UIView *g = [self mdGrid:tiles]; if (g) put(g); [tiles removeAllObjects]; }
+            if (rows.count && (!item || [item hasPrefix:@"#"] || [item hasPrefix:@"*"])) { put([self cardWithRows:[rows copy]]); [rows removeAllObjects]; }
             if (!item) break;
-            if ([item hasPrefix:@"_"]) { over = [item substringFromIndex:1].doubleValue; continue; }
-            if ([item hasPrefix:@"^"]) { tall = [item substringFromIndex:1].doubleValue; continue; }
+            if ([item hasPrefix:@"*"]) { [tiles addObject:[item substringFromIndex:1]]; continue; }
             if ([item hasPrefix:@"#"]) { UIView *v = [self mdPiece:[item substringFromIndex:1]]; if (v) put(v); continue; }
             for (CLDRowView *r in [self mdRowsFor:item groups:groups]) {
                 if ([used containsObject:r]) continue;
-                NSString *name = r.titleText ?: @"", *line = [name isEqualToString:lags] ? CLDL(@"Только в рекомендациях") : words[name];
-                r.m3Tall = tall;
-                if (line.length && !r.subtitleOverride.length) r.subtitleOverride = line;
-                else if ([quiet containsObject:name]) r.m3Quiet = YES;
                 [used addObject:r];
                 [rows addObject:r];
             }
@@ -5405,10 +5481,13 @@ static const NSInteger kGroupTag = 7707;
     // what the plan does not name: under the mod's own group names; the rows of the page's parts are on those parts
     NSMutableSet<NSString *> *away = [NSMutableSet set], *partGroups = [NSMutableSet set];
     for (NSString *n in [self mdReplaced]) [away addObject:CLDL(n)];
-    for (NSArray<NSString *> *block in plan) for (NSString *item in block) if ([item hasPrefix:@">"]) [partGroups addObject:CLDL([item substringFromIndex:1])];
+    for (NSArray<NSString *> *block in plan) for (NSString *item in block) if ([item hasPrefix:@"*>"]) [partGroups addObject:CLDL([item substringFromIndex:2])];
     for (NSString *key in [self mdPlans]) {
         NSArray<NSString *> *at = [key componentsSeparatedByString:@"/"];
         if (at.count < 2 || ![CLDL(at[0]) isEqualToString:self.page]) continue;
+        BOOL whole = NO;   // a part that picks its rows by name leaves the rest of the mod's group of that name here
+        for (NSArray<NSString *> *block in [self mdPlans][key]) for (NSString *item in block) if ([item isEqualToString:[@"~" stringByAppendingString:at[1]]]) whole = YES;
+        if (!whole) [partGroups removeObject:CLDL(at[1])];
         for (NSArray<NSString *> *block in [self mdPlans][key]) for (NSUInteger i = 1; i < block.count; i++) {
             if ([block[i] hasPrefix:@"~"]) { if (block[i].length > 1) [partGroups addObject:CLDL([block[i] substringFromIndex:1])]; }
             else [away addObject:CLDL(block[i])];
@@ -5426,8 +5505,8 @@ static const NSInteger kGroupTag = 7707;
             [rest addObject:r];
         }
         if (!named) continue;   // only pictures are left: the plan has its own
-        if (n.length) { [self mdPut:[self groupLabel:n] gap:18]; [self mdPut:[self cardWithRows:rest] gap:10]; }
-        else [self mdPut:[self cardWithRows:rest] gap:16];
+        if (n.length) { [self mdPut:[self groupLabel:n] gap:16]; [self mdPut:[self cardWithRows:rest] gap:8]; }
+        else [self mdPut:[self cardWithRows:rest] gap:12];
     }
 }
 - (NSArray<CLDRowView *> *)mdRowsFor:(NSString *)item groups:(NSDictionary<NSString *, NSArray<CLDRowView *> *> *)groups {
@@ -5440,36 +5519,85 @@ static const NSInteger kGroupTag = 7707;
         for (CLDRowView *r in own) if (r.titleText.length) [_mdMade addObject:r.titleText];
         return own;
     }
-    if (how == '>' || how == '=') { CLDRowView *r = [self mdDoor:name section:how == '=' groups:groups]; return r ? @[r] : @[]; }
     CLDRowView *r = _mdRows[CLDL(item)];
     if (!r) return @[];
-    // the one setting of such a function stands right under it, so the row has no page to open
-    if (r.opensPage && [@[@"Призрак", @"Дата и регион", @"Обложки"] containsObject:item]) { r.opensPage = NO; r.onTap = nil; }
+    // the settings of such a function stand right under it, so the row has no page to open
+    if (r.opensPage && [@[@"Дата и регион", @"Обложки", @"Форма аватара", @"Вибрация в такт", @"Аварийка"] containsObject:item]) { r.opensPage = NO; r.onTap = nil; }
     return @[r];
 }
-// A row that opens a part of the page (or another section), with what is chosen there.
-- (CLDRowView *)mdDoor:(NSString *)name section:(BOOL)section groups:(NSDictionary<NSString *, NSArray<CLDRowView *> *> *)groups {
+// The reference's shelfGrid: the parts of a page two in a line, 2 apart, as one shape — 22 at its outer corners, 5 inside; a
+// last one alone takes the whole line. A tile is 64 high: a bare 24 glyph in the accent, the name in 15 medium.
+- (UIView *)mdGrid:(NSArray<NSString *> *)names {
+    CLDTheme *t = CLDTheme.shared;
+    NSMutableArray<CLDM3Tile *> *tiles = [NSMutableArray array];
+    for (NSString *item in names) {
+        NSString *symbol = nil, *title = nil;
+        void (^go)(void) = [self mdTile:item title:&title symbol:&symbol];
+        if (!go) continue;
+        CLDM3Tile *tile = [[CLDM3Tile alloc] initWithFill:t.surface corners:(const CGFloat[4]){ 5, 5, 5, 5 }];
+        [tile lead:[UIImage cld_glyph:symbol box:24] ink:t.menuAccent say:title font:[t menuFontOfSize:15 weight:UIFontWeightMedium] ink:t.textPrimary];
+        tile.onTap = go;
+        [tiles addObject:tile];
+    }
+    [CLDM3Tile level:tiles];
+    return tiles.count ? [self mdJoin:tiles inLine:2 height:64] : nil;
+}
+// Tiles as one shape: `n` in a line, 2 apart.
+- (UIView *)mdJoin:(NSArray<CLDM3Tile *> *)tiles inLine:(NSUInteger)n height:(CGFloat)h {
+    UIStackView *all = [UIStackView new];
+    all.axis = UILayoutConstraintAxisVertical;
+    all.spacing = 2;
+    NSUInteger lines = (tiles.count + n - 1) / n;
+    for (NSUInteger l = 0; l < lines; l++) {
+        NSArray<CLDM3Tile *> *line = [tiles subarrayWithRange:NSMakeRange(l * n, MIN(n, tiles.count - l * n))];
+        BOOL alone = line.count == 1;   // a last one alone spans the line; two of three keep their column
+        for (NSUInteger c = 0; c < line.count; c++) {
+            BOOL left = c == 0, right = alone || c == n - 1, last = l == lines - 1;
+            // the line over a shorter last one ends the shape at its free side
+            BOOL over = l + 2 == lines && !alone && tiles.count % n > 1 && c >= tiles.count % n;
+            const CGFloat r[4] = { l == 0 && left ? 22 : 5, l == 0 && right ? 22 : 5, (last && (right || c == line.count - 1)) || (over && c == n - 1) ? 22 : 5, last && left ? 22 : 5 };
+            [line[c] shape:r];
+            line[c].wide = alone;
+        }
+        NSMutableArray<UIView *> *views = [line mutableCopy];
+        while (!alone && views.count < n) [views addObject:[UIView new]];
+        UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:views];
+        row.distribution = UIStackViewDistributionFillEqually;
+        row.spacing = 2;
+        [row.heightAnchor constraintEqualToConstant:CLDHigh(h)].active = YES;
+        [all addArrangedSubview:row];
+    }
+    return all;
+}
+// A few pages carry another name here than the mod's own for them.
+- (NSString *)mdSaid:(NSString *)name {
+    if ([name isEqualToString:CLDL(@"Призрак")]) return CLDL(@"Режим призрака");
+    if ([name isEqualToString:CLDL(@"Мои бейджи")]) return CLDL(@"Значки");
+    return name;
+}
+// What a tile of the grid is: its glyph (the reference's own choice for that part) and where it leads; nil: not for this one.
+- (void (^)(void))mdTile:(NSString *)item title:(NSString **)title symbol:(NSString **)symbol {
     __weak typeof(self) ws = self;
-    NSString *title = CLDL(name);
-    NSDictionary<NSString *, NSArray<NSString *> *> *look = @{   // the symbol, the line under the name
-        @"Вид профиля": @[@"person.crop.square", CLDL(@"Аватар и репосты")],
-        @"Градиент ника": @[@"wand.and.stars", @""],
-        @"Уведомления": @[@"bell.badge", CLDL(@"Лайки, комментарии и отметки")],
-        @"Огонёк": @[@"flame", @""],
-        @"Частицы": @[@"snowflake", @""],
-        @"Шрифт": @[@"textformat", @""],
-        @"Иконка приложения": @[@"app.badge", @""],
+    unichar how = [item characterAtIndex:0];
+    NSString *name = how == '>' || how == '=' || how == ':' ? [item substringFromIndex:1] : item, *said = CLDL(name);
+    NSDictionary<NSString *, NSString *> *look = @{
+        @"Мои бейджи": @"checkmark.seal.fill", @"Рамка аватара": @"person.crop.circle", @"Градиент ника": @"paintpalette", @"Шрифт ника": @"textformat",
+        @"Лента": @"dock.rectangle", @"Видео": @"play.circle", @"Спонсор-блок": @"forward.fill", @"Регион": @"public", @"Антивыгорание": @"eye_open",
+        @"Загрузки": @"arrow.down.circle", @"TikTok в стиле Material 3": @"dock.rectangle", @"Тема": @"circle.lefthalf.filled", @"Шрифт": @"textformat",
+        @"Анимации интерфейса": @"animation", @"Призрак": @"eye.slash", @"Защита входа": @"lock",
+        @"Конаты": @"hare", @"Скримеры": @"exclamationmark.triangle.fill", @"Частицы": @"snowflake",
     };
-    if ([name isEqualToString:@"Градиент ника"] && !_mdRows[CLDL(@"Градиент ника")] && !_mdRows[CLDL(@"Свой градиент")] && !_mdRows[CLDL(@"Цвет ника")]) return nil;
-    NSArray<NSString *> *l = look[name] ?: @[@"circle", @""];
-    void (^go)(void) = section ? ^{ [ws openSection:title from:nil]; } : ^{ [ws openSub:title]; };
-    NSString *value = nil;
-    if ([name isEqualToString:@"Градиент ника"]) value = _mdRows[CLDL(@"Градиент ника")] ? [self myGradientName] : [self myColorName];
-    else if ([name isEqualToString:@"Частицы"]) value = [self mdFallNames][(NSUInteger)[self mdFallKind]];
-    else if ([name isEqualToString:@"Иконка приложения"]) value = [self appIconName];
-    else if ([name isEqualToString:@"Шрифт"]) value = [CLDSettings.shared boolForKey:kFlagGlobalFont] ? [self fontName] : CLDL(@"Обычный");
-    if (value.length) return [self valueRow:l[0] title:title value:value tap:go];
-    return [self linkRow:l[0] title:title subtitle:l[1].length ? l[1] : nil tap:go];
+    *title = [self mdSaid:said];
+    *symbol = look[name] ?: @"circle";
+    if (how == '>') return ^{ [ws openSub:said]; };
+    if (how == '=') return ^{ [ws openSection:said from:nil]; };
+    if (how == ':') return ^{ [ws openFunctionPage:[@"fn:" stringByAppendingString:said]]; };
+    if ([name isEqualToString:@"Шрифт ника"]) return ^{ [ws pickNickFont]; };
+    if ([name isEqualToString:@"Градиент ника"]) return ^{
+        BOOL mine = CLDVerifyIsVerified() && [CLDRegistry.shared badgeDefsForUID:[CLDRegistry.shared currentUID]].count;
+        [ws openSection:CLDL(@"Мои бейджи") sub:mine ? CLDL(@"Градиент ника") : nil];
+    };
+    return nil;
 }
 
 #pragma mark rows made for these pages
@@ -5480,12 +5608,58 @@ static const NSInteger kGroupTag = 7707;
     __weak typeof(self) ws = self;
     NSString *me = [CLDRegistry.shared currentUID];
     if ([name isEqualToString:@"skyid"]) return CLDSkyIDSupported() ? @[[self skyIDRow]] : @[];
-    if ([name isEqualToString:@"gift"] || [name isEqualToString:@"framecode"])
-        return @[[self linkRow:@"ticket" title:CLDL(@"Подарочный код") subtitle:[name isEqualToString:@"gift"] ? nil : CLDL(@"Получить рамку по коду")
-                           tap:^{ CLDPromoPresent(ws, ^{ [ws rebuild]; }); }]];
+    if ([name isEqualToString:@"gift"])
+        return @[[self linkRow:@"ticket" title:CLDL(@"Подарочный код") subtitle:nil tap:^{ CLDPromoPresent(ws, ^{ [ws rebuild]; }); }]];
+    if ([name isEqualToString:@"ids"]) {   // the account's two ids, each copied by a tap
+        id model = [CLDRegistry.shared currentUserModel];
+        SEL sec = NSSelectorFromString(@"secUserID");
+        id sid = [model respondsToSelector:sec] ? ((id (*)(id, SEL))objc_msgSend)(model, sec) : nil;
+        CLDRowView *(^one)(NSString *, NSString *, NSString *) = ^CLDRowView *(NSString *symbol, NSString *title, NSString *text) {
+            NSString *brief = text.length > 26 ? [NSString stringWithFormat:@"%@…%@", [text substringToIndex:14], [text substringFromIndex:text.length - 8]] : text;
+            return [ws linkRow:symbol title:title subtitle:brief tap:^{
+                UIPasteboard.generalPasteboard.string = text;
+                [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+                [ws devNote:CLDL(@"Скопировано")];
+            }];
+        };
+        NSMutableArray *out = [NSMutableArray array];
+        if (me.length) [out addObject:one(@"touchid", CLDL(@"ID аккаунта"), me)];
+        if ([sid isKindOfClass:NSString.class] && [sid length]) [out addObject:one(@"link", CLDL(@"ID для ссылок"), sid)];
+        return out;
+    }
+    if ([name isEqualToString:@"reposts"]) return @[[self livePreviewRow:CLDLivePreviewReposts]];
+    if ([name isEqualToString:@"loader"]) {   // TikTok's loading as it turns now
+        CLDMorphLoader *turn = [[CLDMorphLoader alloc] initWithFrame:CGRectMake(0, 0, 64, 64)];
+        UIView *stage = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 300, 104)];
+        stage.backgroundColor = CLDTheme.shared.surface;   // the loader takes its colour from what is under it
+        turn.center = CGPointMake(150, 52);
+        turn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+        [stage addSubview:turn];
+        [turn startAnimating];
+        return @[[self previewRow:stage height:104]];
+    }
+    if ([name isEqualToString:@"alarm"])
+        return @[[self linkRow:@"play.circle" title:CLDL(@"Показать сейчас") subtitle:nil tap:^{ [ws dismissViewControllerAnimated:YES completion:^{ CLDAvariykaShowNow(); }]; }]];
+    if ([name hasPrefix:@"pic:"]) {
+        NSNumber *kind = @{ @"frame": @(CLDM3PicWho), @"badges": @(CLDM3PicBadges), @"nick": @(CLDM3PicNick), @"streak": @(CLDM3PicStreak),
+                            @"konata": @(CLDM3PicKonata), @"fall": @(CLDM3PicFall), @"alarm": @(CLDM3PicAlarm), @"feed": @(CLDM3PicFeed) }[[name substringFromIndex:4]];
+        return @[[self mdPictureRow:kind.integerValue]];
+    }
+    if ([name isEqualToString:@"look"]) {   // the profile as it will look, over the switch that changes it
+        CLDLivePreview *p = [CLDLivePreview previewOf:CLDLivePreviewProfile];
+        __weak CLDLivePreview *wp = p;
+        NSString *user = [CLDRegistry.shared currentUsername];
+        p.nick = [self mdMyName];
+        p.handle = user.length ? [@"@" stringByAppendingString:user] : nil;
+        p.avatar = CLDMyAvatarNow(^(UIImage *img) { if (img) wp.avatar = img; }) ?: [self menuCat];
+        return @[[self previewRow:p height:[CLDLivePreview heightOf:CLDLivePreviewProfile]]];
+    }
+    if ([name isEqualToString:@"gradient"]) {
+        if (!_mdRows[CLDL(@"Градиент ника")] && !_mdRows[CLDL(@"Свой градиент")] && !_mdRows[CLDL(@"Цвет ника")]) return @[];
+        return @[[self valueRow:@"paintpalette" title:CLDL(@"Градиент ника") value:_mdRows[CLDL(@"Градиент ника")] ? [self myGradientName] : [self myColorName]
+                            tap:^{ [ws openSub:CLDL(@"Градиент ника")]; }]];
+    }
     if ([name isEqualToString:@"bio"]) return CLDLockIsSet() && CLDLockBioAvailable() ? @[[self bioRow]] : @[];
-    if ([name isEqualToString:@"frame"])
-        return @[[self valueRow:@"sparkles" title:CLDL(@"Рамка аватара") value:CLDFrameTitle([CLDRegistry.shared frameIDForUID:me]) tap:^{ [ws openSub:CLDL(@"Рамка аватара")]; }]];
     if ([name isEqualToString:@"frames"]) {
         NSArray<NSString *> *have = me.length ? [CLDRegistry.shared framesForUID:me] : @[];
         NSString *worn = [CLDRegistry.shared frameIDForUID:me];
@@ -5494,7 +5668,7 @@ static const NSInteger kGroupTag = 7707;
         for (NSUInteger i = 0; i <= have.count; i++) {
             NSString *fid = i ? have[i - 1] : nil;
             BOOL on = fid ? [fid isEqualToString:worn ?: @""] : !worn;
-            CLDRowView *r = [[CLDRowView alloc] initWithSymbol:fid ? @"sparkles" : @"nosign" title:fid ? CLDFrameTitle(fid) : CLDL(@"Без рамки")
+            CLDRowView *r = [[CLDRowView alloc] initWithSymbol:fid ? @"person.crop.circle" : @"nosign" title:fid ? CLDFrameTitle(fid) : CLDL(@"Без рамки")
                                                       subtitle:nil trailing:on ? CLDTrailingCheck : CLDTrailingNone];
             r.picture = fid ? CLDFramePictureFor(fid) : nil;
             r.onTap = ^{
@@ -5527,19 +5701,11 @@ static const NSInteger kGroupTag = 7707;
         }
         return out;
     }
-    if ([name isEqualToString:@"quality"]) {   // frame 12: what a download is saved in, on the page of «Загрузки»
-        NSInteger res = [CLDSettings.shared integerForKey:@"download.res"];
-        NSArray *names = @[CLDL(@"Макс."), @"1080p", @"720p", @"540p"];
-        return @[[self valueRow:@"4k.tv" title:CLDL(@"Качество видео") value:names[(NSUInteger)MAX(0, MIN(3, res))]
-                            tap:^{ [ws openFunctionPage:[@"fn:" stringByAppendingString:CLDL(@"Загрузки")]]; }]];
-    }
     if ([name isEqualToString:@"pushes"])
         return @[[self linkRow:@"bell" title:CLDL(@"Пуши TikTok") subtitle:CLDL(@"Что приходит, когда приложение закрыто") tap:^{ CLDOpenTikTokNotificationSettings(ws); }]];
     if ([name isEqualToString:@"log"])
         return @[[self linkRow:@"doc.text.magnifyingglass" title:CLDL(@"Журнал и отчёт") subtitle:CLDL(@"Посмотреть события мода")
                            tap:^{ [ws openSection:[@"fn:" stringByAppendingString:CLDL(@"Что мод видел")] from:nil]; }]];
-    if ([name isEqualToString:@"badgecode"])
-        return @[[self linkRow:@"ticket" title:CLDL(@"Подарочный код") subtitle:CLDL(@"Активировать значок по коду") tap:^{ CLDPromoPresent(ws, ^{ [ws rebuild]; }); }]];
     if ([name isEqualToString:@"files"])
         return @[[self linkRow:@"square.and.arrow.up" title:CLDL(@"Экспорт настроек") subtitle:CLDL(@"Сохранить настройки в файл") tap:^{ [ws exportSettings]; }],
                  [self linkRow:@"square.and.arrow.down" title:CLDL(@"Импорт настроек") subtitle:CLDL(@"Выбрать JSON в приложении «Файлы»") tap:^{ [ws importSettings]; }]];
@@ -5585,14 +5751,19 @@ static const NSInteger kGroupTag = 7707;
             return [ws sliderRow:sym title:title min:least max:3 step:0 value:now format:^NSString *(float x) { return [NSString stringWithFormat:@"×%.2f", x]; }
                         onChange:^(float x) { [CLDSettings.shared setObject:@(x) forKey:key]; }];
         };
-        return @[own, at, tune(@"asterisk", CLDL(@"Плотность"), @"particles.density", 0.25), tune(@"speedometer", CLDL(@"Скорость"), @"particles.speed", 0.3)];
+        CLDRowView *thick = tune(@"asterisk", CLDL(@"Плотность"), @"particles.density", 0.25), *fast = tune(@"speedometer", CLDL(@"Скорость"), @"particles.speed", 0.3);
+        for (CLDRowView *r in @[at, thick, fast]) [r needs:@"particles.kind>0"];
+        return @[own, at, thick, fast];
     }
     return @[];
 }
 
 #pragma mark pictures and cards of the pages
 
-// The nick as everyone sees it: its font, its colours (moving, when it has a gradient), the badges after it.
+// The nick as everyone sees it: its font at its size, its colours over its letters (still, as they are everywhere since
+// 2.1.69), the badges after its last letter.
+UIColor *CLDNickPaint(CGSize text, CGFloat from, CLDUserStyle *style);   // CLDBadgeHook.x
+CGFloat CLDNickFontScale(NSString *fid);
 - (UIView *)mdNick:(CGFloat)size wght:(CGFloat)wght badges:(BOOL)badges {
     return [self mdNick:size wght:wght badges:badges font:nil];
 }
@@ -5604,23 +5775,11 @@ static const NSInteger kGroupTag = 7707;
     id fid = font ? font : uid ? CLDSocialMe(uid)[@"font"] : nil;
     UILabel *l = [UILabel new];
     l.text = [self mdMyName];
-    l.font = ([fid isKindOfClass:NSString.class] ? CLDNickFont(fid, size) : nil) ?: [t m3FontOfSize:size wght:wght];
+    l.font = ([fid isKindOfClass:NSString.class] ? CLDNickFont(fid, size * CLDNickFontScale(fid)) : nil) ?: [t m3FontOfSize:size wght:wght];
     l.textColor = [t role:CLDRoleOnSurface];
-    NSArray<NSNumber *> *stops = st.nickStops.count >= 2 ? st.nickStops : st.nickGradient ? @[@(st.nickHex), @(st.nickHex2)] : nil;
-    if (stops && CLDRegistry.shared.nickGradientOn) {
-        l.textColor = [CLDTheme colorFromHex:(uint32_t)stops.firstObject.unsignedIntValue];
-        __weak UILabel *wl = l;
-        double flow = st.nickFlow;
-        void (^sheen)(void) = ^{
-            void CLDNickSheenSpeed(UIView *label, BOOL want, NSArray<NSNumber *> *s2, double secs);
-            if (wl) CLDNickSheenSpeed(wl, YES, stops, flow);
-        };
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (wl.window) sheen();
-            else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), sheen);
-        });
-    } else if (st.hasNickColor) l.textColor = [CLDTheme colorFromHex:st.nickHex];
     CGSize s = [l sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)];
+    UIColor *paint = CLDNickPaint(s, 0, st);
+    if (paint) l.textColor = paint;
     CGFloat h = MAX(26, ceil(s.height)), w = ceil(s.width) + 2;
     UIView *box = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
     [box addSubview:l];
@@ -5629,10 +5788,10 @@ static const NSInteger kGroupTag = 7707;
         CLDBadgeView *bv = [CLDBadgeView new];
         bv.ownerUID = uid;
         [bv applyBadges:st.badges];
-        CGFloat bw = [bv widthForHeight:24 maxWidth:200];
-        bv.frame = CGRectMake(w + 6, (h - 24) / 2, bw, 24);
+        CGFloat bh = CLDPx(size), x = CLDPx(s.width + CLDBadgeLead(bh)), bw = [bv widthForHeight:bh maxWidth:200];
+        bv.frame = CGRectMake(x, CLDBadgeTop(l, h / 2, bh), bw, bh);
         [box addSubview:bv];
-        box.frame = CGRectMake(0, 0, w + 6 + bw, h);
+        box.frame = CGRectMake(0, 0, x + bw, h);
     }
     return box;
 }
@@ -5642,6 +5801,7 @@ static const NSInteger kGroupTag = 7707;
     NSString *nick = [model respondsToSelector:NSSelectorFromString(@"nickname")] ? [[model valueForKey:@"nickname"] description] : nil;
     return nick.length ? nick : (me ? [self nickForUID:me] : nil) ?: [CLDRegistry.shared currentUsername] ?: @"SkyTok";
 }
+static const NSInteger kNoteTag = 7711;   // the words of mdNote:
 - (CLDM3Picture *)mdPicture:(CLDM3Pic)kind {
     CLDM3Picture *p = [CLDM3Picture of:kind];
     __weak CLDM3Picture *wp = p;
@@ -5650,81 +5810,35 @@ static const NSInteger kGroupTag = 7707;
     p.handle = user.length ? [@"@" stringByAppendingString:user] : @"";
     p.avatar = CLDMyAvatarNow(^(UIImage *img) { if (img) wp.avatar = img; }) ?: [self menuCat];
     if (kind == CLDM3PicWho || kind == CLDM3PicBadges) p.frameID = [CLDRegistry.shared frameIDForUID:[CLDRegistry.shared currentUID]];
-    if (kind == CLDM3PicWho) p.title = [self mdNick:22 wght:780 badges:NO];
-    if (kind == CLDM3PicBadges) p.title = [self mdNick:21 wght:760 badges:YES];
-    if (kind == CLDM3PicNick) p.title = [self mdNick:29 wght:800 badges:NO];
+    if (kind == CLDM3PicWho) p.title = [self mdNick:22 wght:700 badges:NO];
+    if (kind == CLDM3PicBadges) p.title = [self mdNick:21 wght:700 badges:YES];
+    if (kind == CLDM3PicNick) p.title = [self mdNick:28 wght:700 badges:NO];
     if (kind == CLDM3PicFont) p.title = [self mdNick:24 wght:700 badges:NO];
-    [p.heightAnchor constraintEqualToConstant:p.height].active = YES;
     return p;
 }
-- (UILabel *)mdNote:(NSString *)text {
+// A picture is the first tile of the list whose settings it shows, on the list's own ground.
+- (CLDRowView *)mdPictureRow:(CLDM3Pic)kind { CLDM3Picture *p = [self mdPicture:kind]; return [self previewRow:p height:p.height]; }
+- (UIView *)mdNote:(NSString *)text {   // the reference's caption under a card: 13, muted, on the rows' own line
+    CLDTheme *t = CLDTheme.shared;
+    UIView *wrap = [UIView new];
     UILabel *l = [UILabel new];
+    l.tag = kNoteTag;
     l.text = text;
-    l.font = [CLDTheme.shared m3FontOfSize:13.5 wght:420];
-    l.textColor = [CLDTheme.shared role:CLDRoleSecondaryText];
-    l.textAlignment = NSTextAlignmentCenter;
+    l.font = [t menuFontOfSize:13 weight:UIFontWeightRegular];
+    l.textColor = t.textMuted;
     l.numberOfLines = 0;
-    return l;
-}
-// Tiles in lines of `n`, `gap` apart, each `h` high.
-- (UIView *)mdTiles:(NSArray<UIView *> *)tiles inLine:(NSUInteger)n gap:(CGFloat)gap height:(CGFloat)h {
-    UIStackView *all = [UIStackView new];
-    all.axis = UILayoutConstraintAxisVertical;
-    all.spacing = gap;
-    for (NSUInteger i = 0; i < tiles.count; i += n) {
-        NSMutableArray *line = [NSMutableArray array];
-        for (NSUInteger k = i; k < i + n; k++) [line addObject:k < tiles.count ? tiles[k] : [UIView new]];
-        UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:line];
-        row.distribution = UIStackViewDistributionFillEqually;
-        row.spacing = gap;
-        [row.heightAnchor constraintEqualToConstant:CLDHigh(h)].active = YES;
-        [all addArrangedSubview:row];
-    }
-    return all;
+    l.translatesAutoresizingMaskIntoConstraints = NO;
+    [wrap addSubview:l];
+    [NSLayoutConstraint activateConstraints:@[
+        [l.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:16],
+        [l.trailingAnchor constraintEqualToAnchor:wrap.trailingAnchor constant:-16],
+        [l.topAnchor constraintEqualToAnchor:wrap.topAnchor],
+        [l.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-4],
+    ]];
+    return wrap;
 }
 - (UIView *)mdPiece:(NSString *)name {
-    CLDTheme *t = CLDTheme.shared;
     __weak typeof(self) ws = self;
-    NSDictionary<NSString *, NSNumber *> *pictures = @{ @"who": @(CLDM3PicWho), @"frame": @(CLDM3PicWho), @"badges": @(CLDM3PicBadges), @"nick": @(CLDM3PicNick),
-        @"phone": @(CLDM3PicPhone), @"streak": @(CLDM3PicStreak), @"notices": @(CLDM3PicNotices), @"chats": @(CLDM3PicChats), @"wave": @(CLDM3PicWave),
-        @"konata": @(CLDM3PicKonata), @"fall": @(CLDM3PicFall), @"thanks": @(CLDM3PicThanks), @"file": @(CLDM3PicFile) };
-    if (pictures[name]) return [self mdPicture:pictures[name].integerValue];
-    if ([name isEqualToString:@"look"]) {
-        CLDLivePreview *p = [CLDLivePreview previewOf:CLDLivePreviewProfile];
-        __weak CLDLivePreview *wp = p;
-        NSString *user = [CLDRegistry.shared currentUsername];
-        p.nick = [self mdMyName];
-        p.handle = user.length ? [@"@" stringByAppendingString:user] : nil;
-        p.avatar = CLDMyAvatarNow(^(UIImage *img) { if (img) wp.avatar = img; }) ?: [self menuCat];
-        p.userInteractionEnabled = NO;
-        [p.heightAnchor constraintEqualToConstant:[CLDLivePreview heightOf:CLDLivePreviewProfile]].active = YES;
-        return p;
-    }
-    if ([name isEqualToString:@"lookcard"]) return [self materialLookCard];
-    if ([name isEqualToString:@"doors"]) {
-        NSArray *all = @[@[CLDL(@"Мои бейджи"), @"checkmark.seal.fill"], @[CLDL(@"Рамка аватара"), @"sparkles"], @[CLDL(@"Градиент ника"), @"wand.and.stars"], @[CLDL(@"Шрифт ника"), @"textformat"]];
-        NSArray<void (^)(void)> *go = @[
-            ^{ [ws openSection:CLDL(@"Мои бейджи") from:nil]; },
-            ^{ [ws openSub:CLDL(@"Рамка аватара")]; },
-            ^{ [ws openSection:CLDL(@"Мои бейджи") sub:CLDVerifyIsVerified() && [CLDRegistry.shared badgeDefsForUID:[CLDRegistry.shared currentUID]].count ? CLDL(@"Градиент ника") : nil]; },
-            ^{ [ws pickNickFont]; },
-        ];
-        NSMutableArray *tiles = [NSMutableArray array];
-        for (NSUInteger i = 0; i < 4; i++) {
-            const CGFloat c[4] = { i == 0 ? 24 : 6, i == 1 ? 24 : 6, i == 3 ? 24 : 6, i == 2 ? 24 : 6 };
-            CLDM3Tile *tile = [[CLDM3Tile alloc] initWithFill:[t role:i ? CLDRoleContainerHigh : CLDRolePrimaryContainer] corners:c];
-            tile.side = 15;
-            tile.foot = 14;
-            [tile say:all[i][0] size:16 wght:680 ink:[t role:CLDRoleOnSurface] lines:1];
-            UIImageView *g = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:all[i][1] box:31]];
-            g.tintColor = [t role:CLDRolePrimary];
-            [tile mark:g turn:0 where:^CGRect(__unused CGSize s) { return CGRectMake(14, 11, 31, 31); }];
-            tile.onTap = go[i];
-            tile.accessibilityTraits = UIAccessibilityTraitButton;
-            [tiles addObject:tile];
-        }
-        return [self mdTiles:tiles inLine:2 gap:4 height:89];
-    }
     if ([name isEqualToString:@"badgetabs"]) {
         CLDSegments *s = [[CLDSegments alloc] initWithLabels:@[CLDL(@"Мои значки"), CLDL(@"Как получить")] chosen:MAX(0, _badgeTab)];
         s.tabs = YES;
@@ -5736,25 +5850,12 @@ static const NSInteger kGroupTag = 7707;
         NSString *me = [CLDRegistry.shared currentUID];
         return me && [CLDRegistry.shared badgeDefsForUID:me].count ? nil : [self mdNote:CLDL(@"У тебя пока нет значков. Как их получить")];
     }
-    if ([name isEqualToString:@"code"]) return CLDM3Button(CLDL(@"Ввести подарочный код"), NO, ^{ CLDPromoPresent(ws, ^{ [ws rebuild]; }); });
     if ([name isEqualToString:@"support"]) {
         UIStackView *two = [[UIStackView alloc] initWithArrangedSubviews:@[CLDM3Button(CLDL(@"Поддержать SkyTok"), YES, ^{ [ws openSection:CLDL(@"Пожертвования") from:nil]; })]];
         two.axis = UILayoutConstraintAxisVertical;
-        two.spacing = 9;
+        two.spacing = 8;
         if (CLDSkyIDSupported() && CLDSkyIDLinked()) [two addArrangedSubview:CLDM3Button(CLDL(@"Мои донаты"), NO, ^{ CLDSkyIDShowDonations(ws); })];
         return two;
-    }
-    if ([name isEqualToString:@"kinds"]) {
-        NSArray *keys = @[@"feature.hideLive", @"feature.hideAI", @"feed.hideMixes", @"feature.hashtagFilter"];
-        NSArray *rows = @[CLDL(@"Без LIVE"), CLDL(@"Без ИИ-видео"), CLDL(@"Без подборок"), CLDL(@"Фильтр хэштегов")];
-        CLDM3Kinds *k = [[CLDM3Kinds alloc] initWithKeys:keys names:@[@"LIVE", CLDL(@"ИИ"), CLDL(@"Подборки"), CLDL(@"Хэштеги")]
-                                                  glyphs:@[@"play.circle", @"sparkles", @"rectangle.3.group", @"number"]];
-        k.onChange = ^(NSString *key, BOOL on) {   // the rows under the tiles show the same switches
-            typeof(self) me = ws;
-            if (me) me->_mdRows[rows[[keys indexOfObject:key]]].on = on;
-        };
-        [k.heightAnchor constraintEqualToConstant:[k height]].active = YES;
-        return k;
     }
     if ([name isEqualToString:@"ages"]) return [self mdAges];
     if ([name isEqualToString:@"falltabs"]) {
@@ -5767,24 +5868,24 @@ static const NSInteger kGroupTag = 7707;
     }
     if ([name isEqualToString:@"stickers"]) {
         UIView *CLDStickerCardMake(void (^changed)(void));   // CLDStickerPicker.m
-        return CLDStickerCardMake(^{ [ws rebuild]; });
+        UIView *card = CLDStickerCardMake(^{ [ws rebuild]; });
+        if (card) CLDStandBack(card, @"feature.streak");
+        return card;
     }
     if ([name isEqualToString:@"filenote"]) return [self mdNote:CLDL(@"Сохрани файл, чтобы перенести настройки на другое устройство.")];
-    if ([name isEqualToString:@"ways"]) return [self mdWays];
+    if ([name isEqualToString:@"giving"]) return _mdGiving.length ? [self mdNote:_mdGiving] : nil;   // what a gift brings
     if ([name isEqualToString:@"icons"]) return [self mdIcons];
     return nil;
 }
-// 14: how old a video may be. The bars, the eight ages in two lines of tabs, what it means.
+// How old a video may be: the eight ages in two lines of connected buttons, what the choice means.
 - (UIView *)mdAges {
     NSArray<NSNumber *> *hours = @[@0, @6, @12, @24, @48, @72, @120, @168];
     NSArray<NSString *> *names = @[CLDL(@"Выкл"), CLDL(@"6 часов"), CLDL(@"12 часов"), CLDL(@"Сутки"), CLDL(@"2 дня"), CLDL(@"3 дня"), CLDL(@"5 дней"), CLDL(@"Неделя")];
     NSArray<NSString *> *said = @[@"", CLDL(@"6 часов"), CLDL(@"12 часов"), CLDL(@"сутки"), CLDL(@"2 дня"), CLDL(@"3 дня"), CLDL(@"5 дней"), CLDL(@"7 дней")];
     NSUInteger at = [hours indexOfObject:@([CLDSettings.shared integerForKey:@"feed.maxAgeHours"])];
     NSInteger now = at == NSNotFound ? 0 : (NSInteger)at;
-    CLDM3Ages *bars = [CLDM3Ages new];
-    [bars setHours:hours[(NSUInteger)now].integerValue animated:NO];
-    [bars.heightAnchor constraintEqualToConstant:169].active = YES;
-    UILabel *note = [self mdNote:nil];
+    UIView *said_ = [self mdNote:nil];
+    UILabel *note = [said_ viewWithTag:kNoteTag];
     void (^tell)(NSInteger) = ^(NSInteger i) {
         note.text = i ? [NSString stringWithFormat:CLDL(@"В ленте останутся видео за последние %@. Свои видео, эфиры и реклама не скрываются."), said[(NSUInteger)i]]
                       : CLDL(@"В ленте остаются видео любого возраста.");
@@ -5793,10 +5894,8 @@ static const NSInteger kGroupTag = 7707;
     CLDSegments *top = [[CLDSegments alloc] initWithLabels:[names subarrayWithRange:NSMakeRange(0, 4)] chosen:now < 4 ? now : -1];
     CLDSegments *foot = [[CLDSegments alloc] initWithLabels:[names subarrayWithRange:NSMakeRange(4, 4)] chosen:now < 4 ? -1 : now - 4];
     __weak CLDSegments *wtop = top, *wfoot = foot;
-    __weak CLDM3Ages *wbars = bars;
     void (^pick)(NSInteger) = ^(NSInteger i) {
         [CLDSettings.shared setInteger:hours[(NSUInteger)i].integerValue forKey:@"feed.maxAgeHours"];
-        [wbars setHours:hours[(NSUInteger)i].integerValue animated:YES];
         tell(i);
     };
     top.onPick = ^(NSInteger i) { wfoot.chosen = -1; pick(i); };
@@ -5804,44 +5903,13 @@ static const NSInteger kGroupTag = 7707;
     top.tabs = foot.tabs = YES;
     foot.foot = YES;
     for (CLDSegments *s in @[top, foot]) [s.heightAnchor constraintEqualToConstant:CLDHigh(48)].active = YES;
-    UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[bars, top, foot, note]];
+    UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[top, foot, said_]];
     all.axis = UILayoutConstraintAxisVertical;
-    all.spacing = 11;
+    all.spacing = 12;
     [all setCustomSpacing:2 afterView:top];
     return all;
 }
-// 32: the two ways to give, then what a gift brings (the text the page has always had).
-- (UIView *)mdWays {
-    CLDTheme *t = CLDTheme.shared;
-    CLDRowView *money = _mdRows[CLDL(@"Поддержать по SkyID")] ?: _mdRows[CLDL(@"ЮMoney")], *stars = _mdRows[CLDL(@"Звёзды Telegram")];
-    NSMutableArray *tiles = [NSMutableArray array];
-    for (NSUInteger i = 0; i < 2; i++) {
-        CLDRowView *r = i ? stars : money;
-        if (!r) continue;
-        const CGFloat c[4] = { 23, 23, 23, 23 };
-        CLDM3Tile *tile = [[CLDM3Tile alloc] initWithFill:[t role:i ? CLDRoleLilac : CLDRoleSelection] corners:c];
-        UIColor *ink = [t role:i ? CLDRoleLilacInk : CLDRoleSelectionInk];
-        tile.side = 14;
-        tile.foot = 17;
-        [tile say:i ? CLDL(@"Звёзды Telegram") : CLDL(@"ЮMoney") size:16.5 wght:720 ink:ink lines:1];
-        UIImageView *g = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:i ? @"star.fill" : @"creditcard" box:44]];
-        g.tintColor = ink;
-        [tile mark:g turn:0 where:^CGRect(__unused CGSize s) { return CGRectMake(14, 13, 44, 44); }];
-        tile.onTap = r.onTap;
-        tile.accessibilityHint = r.subtitleText;
-        tile.accessibilityTraits = UIAccessibilityTraitButton;
-        [tiles addObject:tile];
-    }
-    if (!tiles.count) return nil;
-    NSMutableArray *words = [NSMutableArray array];
-    if (_mdGiving.length) [words addObject:_mdGiving];
-    if (stars.subtitleText.length) [words addObject:[NSString stringWithFormat:@"%@: %@.", CLDL(@"Звёзды Telegram"), stars.subtitleText]];
-    UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[[self mdTiles:tiles inLine:2 gap:6 height:118], [self mdNote:[words componentsJoinedByString:@"\n"]]]];
-    all.axis = UILayoutConstraintAxisVertical;
-    all.spacing = 12;
-    return all;
-}
-// 22: the icons, three in a line.
+// The icons, three in a line, as one shape.
 - (UIView *)mdIcons {
     if (!CLDIconsHere()) return [self mdNote:CLDL(@"Здесь иконку приложения сменить нельзя.")];
     CLDTheme *t = CLDTheme.shared;
@@ -5851,12 +5919,11 @@ static const NSInteger kGroupTag = 7707;
     NSMutableArray *tiles = [NSMutableArray array];
     for (NSUInteger i = 0; i < ids.count; i++) {
         BOOL on = [ids[i] isEqualToString:now ?: @""];
-        const CGFloat c[4] = { 21, 21, 21, 21 };
-        CLDM3Tile *tile = [[CLDM3Tile alloc] initWithFill:[t role:on ? CLDRolePrimaryContainer : CLDRoleContainer] corners:c];
+        CLDM3Tile *tile = [[CLDM3Tile alloc] initWithFill:[t role:on ? CLDRolePrimaryContainer : CLDRoleContainer] corners:(const CGFloat[4]){ 5, 5, 5, 5 }];
         tile.side = 6;
         tile.foot = 11;
         tile.align = NSTextAlignmentCenter;
-        [tile say:names[i] size:12.8 wght:590 ink:[t role:on ? CLDRoleOnContainer : CLDRoleOnSurface] lines:1];
+        [tile say:names[i] size:13 wght:500 ink:[t role:on ? CLDRoleOnContainer : CLDRoleOnSurface] lines:1];
         UIImageView *pic = [[UIImageView alloc] initWithImage:ids[i].length ? CLDResImage([@"cld_icon_" stringByAppendingString:ids[i]]) : CLDResImage(@"cld_logo")];
         pic.contentMode = UIViewContentModeScaleAspectFill;
         pic.layer.cornerRadius = 14;
@@ -5877,7 +5944,7 @@ static const NSInteger kGroupTag = 7707;
         tile.onTap = ^{ [ws takeIcon:(NSInteger)i]; };
         [tiles addObject:tile];
     }
-    return [self mdTiles:tiles inLine:3 gap:6 height:105];
+    return [self mdJoin:tiles inLine:3 height:105];
 }
 - (void)takeIcon:(NSInteger)i {
     NSString *ident = [self appIconIDs][(NSUInteger)i];
@@ -5916,25 +5983,42 @@ static const NSInteger kGroupTag = 7707;
         if (mine) [_mdOwn addObject:t];
     }
 }
-// The line under a page's large name (nil: the name is small, in line with the buttons).
+// What a page is about, said once over its list (nil: its name says it all).
 - (NSString *)mdCaption {
     if ([self.page hasPrefix:@"fn:"]) {
         NSString *fn = [self.page substringFromIndex:3];
-        if ([fn isEqualToString:CLDL(@"Конаты")]) return CLDL(@"Бегают по экрану и прячутся при вводе");
-        if ([fn isEqualToString:CLDL(@"Скримеры")]) return CLDL(@"Картинка и звук поверх видео");
-        if ([fn isEqualToString:CLDL(@"Аварийка")]) return CLDL(@"«Экстренное обновление» поверх видео");
-        if ([fn isEqualToString:CLDL(@"Антивыгорание")]) return CLDL(@"Защита экрана при просмотре видео");
-        return nil;
+        NSDictionary<NSString *, NSString *> *of = @{
+            CLDL(@"Конаты"): CLDL(@"Бегают по экрану и прячутся при вводе"), CLDL(@"Скримеры"): CLDL(@"Картинка и звук поверх видео"),
+            CLDL(@"Призрак"): CLDL(@"Что о тебе не узнают другие"), CLDL(@"Загрузки"): CLDL(@"Без водяного знака, в выбранном качестве"),
+            CLDL(@"Антивыгорание"): CLDL(@"Бережёт OLED-экран от следов кнопок"),
+        };
+        return of[fn];
     }
-    if (self.subpage) {
-        if ([self.page isEqualToString:CLDL(@"Профиль")] && [self.subpage isEqualToString:CLDL(@"Рамка аватара")]) return CLDL(@"Как тебя видят в SkyTok");
-        if ([self.page isEqualToString:CLDL(@"Чаты")] && [self.subpage isEqualToString:CLDL(@"Уведомления")]) return CLDL(@"Активность в TikTok");
-        return nil;
+    static NSDictionary<NSString *, NSString *> *said;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ said = @{
+        @"Оформление/TikTok в стиле Material 3": @"Загрузка, аватарки, панели и обложки",
+        @"Оформление/Тема": @"AMOLED, готовые темы и цвета интерфейса",
+        @"Оформление/Шрифт": @"Один шрифт для всего TikTok",
+        @"Оформление/Анимации интерфейса": @"Как отзываются кнопки и лайк",
+        @"Профиль/Рамка аватара": @"Как тебя видят в SkyTok",
+        @"Мои бейджи": @"Какие значки носишь и в каком порядке",
+        @"Мои бейджи/Градиент ника": @"Цвета ника, которые видят все в SkyTok",
+        @"Лента и видео/Лента": @"Что попадает в ленту и что видно на экране",
+        @"Лента и видео/Видео": @"Размер, яркость и частота кадров",
+        @"Лента и видео/Регион": @"Страна, по которой подбирается лента",
+        @"Приватность/Защита входа": @"TikTok открывается по паролю",
+        @"Чаты/Уведомления": @"Что показывать в «Активности»",
+        @"Огонёк": @"Сообщение уходит само, серия не сгорает",
+        @"Смифняфки/Частицы": @"Падают в профиле и чатах",
+    }; });
+    for (NSString *key in said) {
+        NSArray<NSString *> *at = [key componentsSeparatedByString:@"/"];
+        if (![CLDL(at[0]) isEqualToString:self.page]) continue;
+        if (at.count > 1 ? [CLDL(at[1]) isEqualToString:self.subpage ?: @""] : !self.subpage) return CLDL(said[key]);
     }
-    NSArray *small = @[CLDL(@"Профиль"), CLDL(@"Лента и видео"), CLDL(@"Огонёк"), CLDL(@"Смифняфки"), CLDL(@"Пожертвования"), CLDL(@"Оформление")];
-    return [small containsObject:self.page] ? nil : [self tileStyleFor:self.page].lastObject;
+    return nil;
 }
-- (BOOL)mdBigHead { return [self mdCaption].length > 0; }
 
 - (NSArray<CLDRowView *> *)withoutGroups:(NSArray<CLDRowView *> *)rows {
     return [rows filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(CLDRowView *r, __unused id b) { return r.tag != kGroupTag; }]];
@@ -5943,7 +6027,7 @@ static const NSInteger kGroupTag = 7707;
 // The page's own header (owner's reference, photo 13): «3 / 7» in a pill, the big title.
 // 2.1.24: Material 3 pages open as the reference's do — a round back button, the page's name large on the left, what is
 // inside it under the name.
-// 23.12 (the package): 46 pt round buttons, 14 from the edges and from the status bar, on the higher container, no shadow
+// 24.12 (the reference): a bar 64 high, a round button of 40 on the card's colour, 8 from the edge and in the bar's middle
 - (UIButton *)mdRound:(NSString *)symbol label:(NSString *)label leading:(BOOL)leading action:(SEL)action {
     CLDM3Round *b = [CLDM3Round glyph:symbol label:label tap:nil];   // corners to 12 while it is held
     b.tag = (NSInteger)CLDDesignMaterial + 1;
@@ -5952,10 +6036,10 @@ static const NSInteger kGroupTag = 7707;
     [self.view addSubview:b];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [b.widthAnchor constraintEqualToConstant:46], [b.heightAnchor constraintEqualToConstant:46],
-        [b.topAnchor constraintEqualToAnchor:safe.topAnchor constant:14],
-        leading ? [b.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14]
-                : [b.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14],
+        [b.widthAnchor constraintEqualToConstant:40], [b.heightAnchor constraintEqualToConstant:40],
+        [b.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],
+        leading ? [b.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8]
+                : [b.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
     ]];
     return b;
 }
@@ -5966,36 +6050,32 @@ static const NSInteger kGroupTag = 7707;
     if (self.floatSearch && self.floatSearch.tag != mine) { [self.floatSearch removeFromSuperview]; self.floatSearch = nil; }
 }
 - (void)mdPinButtons {
-    CLDTheme *t = CLDTheme.shared;
     [self dropFloatsOfOtherDesign];
-    if (!self.floatBack) self.floatBack = [self mdRound:@"chevron.left" label:CLDL(@"Назад") leading:YES action:@selector(donePage)];
-    if (!self.floatSearch) self.floatSearch = [self mdRound:@"magnifyingglass" label:CLDL(@"Поиск") leading:NO action:@selector(searchFromPage)];
-    for (UIButton *b in @[self.floatBack, self.floatSearch]) {
-        b.backgroundColor = [t role:CLDRoleContainerHigh];
-        b.tintColor = [t role:CLDRoleOnSurfaceVariant];
-        b.hidden = NO;
-        [self.view bringSubviewToFront:b];
-    }
+    BOOL finds = [self.page hasPrefix:CLDL(@"Админ-панель")];   // the settings' own search is at home; the admin's looks for a person
+    if (!self.floatBack) self.floatBack = [self mdRound:@"arrow.left" label:CLDL(@"Назад") leading:YES action:@selector(donePage)];
+    if (finds && !self.floatSearch) self.floatSearch = [self mdRound:@"magnifyingglass" label:CLDL(@"Найти человека") leading:NO action:@selector(searchFromPage)];
+    if (self.floatBack) [self.view bringSubviewToFront:self.floatBack];
+    if (self.floatSearch) [self.view bringSubviewToFront:self.floatSearch];
 }
-// 23.12 (Google's app bars): a small name stays in the bar while the list scrolls; a large one goes under the buttons and its
-// small copy takes its place between them.
+// The page's name stands in the bar beside the button and stays there while the list goes under it.
 - (void)mdBarTitle:(NSString *)name {
     if (!_barTitle) {
         _barTitle = [UILabel new];
-        _barTitle.textAlignment = NSTextAlignmentCenter;
+        _barTitle.textAlignment = NSTextAlignmentNatural;
         _barTitle.adjustsFontSizeToFitWidth = YES;
         _barTitle.minimumScaleFactor = 0.6;
         _barTitle.translatesAutoresizingMaskIntoConstraints = NO;
         [self.view addSubview:_barTitle];
         UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
         [NSLayoutConstraint activateConstraints:@[
-            [_barTitle.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:66],
-            [_barTitle.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-66],
-            [_barTitle.centerYAnchor constraintEqualToAnchor:safe.topAnchor constant:37],
+            [_barTitle.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:56],
+            [_barTitle.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:[self.page hasPrefix:CLDL(@"Админ-панель")] ? -56 : -16],
+            [_barTitle.centerYAnchor constraintEqualToAnchor:safe.topAnchor constant:32],
         ]];
     }
     _barTitle.text = name;
-    _barTitle.font = [CLDTheme.shared m3FontOfSize:22 wght:750];
+    _barTitle.font = [CLDTheme.shared menuFontOfSize:22 weight:UIFontWeightRegular];
+    _barTitle.accessibilityTraits = UIAccessibilityTraitHeader;
     _barTitle.textColor = [CLDTheme.shared role:CLDRoleOnSurface];
 }
 - (void)mdBarTitleNow {
@@ -6004,67 +6084,29 @@ static const NSInteger kGroupTag = 7707;
     if (_barTitle.hidden) return;
     if (_topScrim.superview == self.view && [self.view.subviews indexOfObject:_barTitle] < [self.view.subviews indexOfObject:_topScrim])
         [self.view insertSubview:_barTitle aboveSubview:_topScrim];
-    UILabel *big = _bigTitle;
-    CGFloat a = 1;
-    if (big && big.window) a = MIN(1, MAX(0, (self.view.safeAreaInsets.top + 60 - [big.superview convertPoint:big.center toView:self.view].y) / 22));
-    else if (big) a = 0;
-    _barTitle.alpha = a;
-    _barTitle.isAccessibilityElement = !big;   // the large one is read
-    _barTitle.accessibilityTraits = UIAccessibilityTraitHeader;
 }
-// The package's page heading: a screen about one thing has its name between the two buttons (22, the content from 80); a list
-// of settings has it large under them (30) with what is inside (15), the content from 156.
+// The bar's room over the list (it begins 26 under the safe area, the bar ends at 64) and, where there is one, the lead.
 - (UIView *)mdPageHeader {
     CLDTheme *t = CLDTheme.shared;
     self.navigationItem.hidesBackButton = YES;
     [self mdPinButtons];
     BOOL fn = [self.page hasPrefix:@"fn:"];
-    NSString *name = self.subpage ?: (fn ? [self.page substringFromIndex:3] : [self tileNameFor:self.page]);
-    if ([self.subpage isEqualToString:CLDL(@"Частицы")]) name = CLDL(@"Эффекты");   // frame 28: the particles and the other effects
+    [self mdBarTitle:self.subpage ?: [self mdSaid:fn ? [self.page substringFromIndex:3] : [self tileNameFor:self.page]]];
     NSString *what = [self mdCaption];
-    BOOL big = what.length > 0;
     UIView *head = [UIView new];
-    UILabel *title = [UILabel new];
-    title.text = name;
-    BOOL admin = [self.page hasPrefix:CLDL(@"Админ-панель")];   // frame 31: 31, the line under it in the main ink
-    title.font = [t m3FontOfSize:big ? (admin ? 31 : 30) : 22 wght:big ? 800 : 750];
-    title.textColor = [t role:CLDRoleOnSurface];
-    [self mdBarTitle:name];
-    _bigTitle = big ? title : nil;
-    title.textAlignment = NSTextAlignmentCenter;
-    title.numberOfLines = big ? 2 : 1;
-    title.adjustsFontSizeToFitWidth = YES;
-    title.minimumScaleFactor = 0.6;
-    title.accessibilityTraits = UIAccessibilityTraitHeader;
-    title.translatesAutoresizingMaskIntoConstraints = NO;
-    [head addSubview:title];
-    if (!big) {   // the list begins 26 under the safe area: the buttons' middle is 11 under its top
-        title.alpha = 0;   // the name itself stands in the bar (_barTitle), over the list that scrolls
-        title.isAccessibilityElement = NO;
-        [NSLayoutConstraint activateConstraints:@[
-            [title.centerYAnchor constraintEqualToAnchor:head.topAnchor constant:11],
-            [title.leadingAnchor constraintEqualToAnchor:head.leadingAnchor constant:50],
-            [title.trailingAnchor constraintEqualToAnchor:head.trailingAnchor constant:-50],
-            [head.heightAnchor constraintEqualToConstant:40],
-        ]];
-        return head;
-    }
-    UILabel *sub = [UILabel new];
-    sub.text = [[what substringToIndex:1].uppercaseString stringByAppendingString:[what substringFromIndex:1]];
-    sub.font = [t m3FontOfSize:admin ? 15.5 : 15 wght:400];
-    sub.textColor = [t role:admin ? CLDRoleOnSurface : CLDRoleOnSurfaceVariant];
-    sub.textAlignment = NSTextAlignmentCenter;
-    sub.numberOfLines = 0;
-    sub.translatesAutoresizingMaskIntoConstraints = NO;
-    [head addSubview:sub];
+    if (!what.length) { [head.heightAnchor constraintEqualToConstant:38].active = YES; return head; }
+    UILabel *lead = [UILabel new];
+    lead.text = what;
+    lead.font = [t menuFontOfSize:14 weight:UIFontWeightRegular];
+    lead.textColor = t.textMuted;
+    lead.numberOfLines = 0;
+    lead.translatesAutoresizingMaskIntoConstraints = NO;
+    [head addSubview:lead];
     [NSLayoutConstraint activateConstraints:@[
-        [title.topAnchor constraintEqualToAnchor:head.topAnchor constant:46],
-        [title.leadingAnchor constraintEqualToAnchor:head.leadingAnchor constant:4],
-        [title.trailingAnchor constraintEqualToAnchor:head.trailingAnchor constant:-4],
-        [sub.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:3],
-        [sub.leadingAnchor constraintEqualToAnchor:head.leadingAnchor constant:12],
-        [sub.trailingAnchor constraintEqualToAnchor:head.trailingAnchor constant:-12],
-        [sub.bottomAnchor constraintEqualToAnchor:head.bottomAnchor],
+        [lead.topAnchor constraintEqualToAnchor:head.topAnchor constant:38],
+        [lead.leadingAnchor constraintEqualToAnchor:head.leadingAnchor constant:8],
+        [lead.trailingAnchor constraintEqualToAnchor:head.trailingAnchor constant:-8],
+        [lead.bottomAnchor constraintEqualToAnchor:head.bottomAnchor constant:-2],
     ]];
     return head;
 }
@@ -6157,93 +6199,6 @@ static const NSInteger kGroupTag = 7707;
 // a tonal «Поиск» button opens under the three tiles). On the Material home the field lives in the list: one bar, moved
 // between rebuilds and never taken out of the window, so the keyboard stays up while the results change under it.
 - (BOOL)searchInList { return !self.page && [self designerLayout]; }
-// 23.12 (the package, frame 29): in Material 3 the field takes the place of the header's top row, results come as you type, ×
-// ends the search and gives the place in the list back.
-- (UIView *)heroSearchBar {
-    CLDTheme *t = CLDTheme.shared;
-    if (_searchBar && _searchBar.tag == (NSInteger)CLDDesignMaterial + 1) return _searchBar;
-    [_searchBar removeFromSuperview];
-    _searchGo = nil;
-    UIView *bar = [UIView new];
-    bar.tag = (NSInteger)CLDDesignMaterial + 1;
-    bar.layer.cornerRadius = 25;
-    bar.layer.cornerCurve = kCACornerCurveContinuous;
-    bar.clipsToBounds = YES;
-    bar.backgroundColor = [t role:CLDRoleDeep];
-    UIImageView *lens = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:@"magnifyingglass" box:26]];
-    lens.tintColor = [t role:CLDRoleDeepIcon];
-    CLDReachButton *x = [CLDReachButton buttonWithType:UIButtonTypeSystem];
-    x.reach = UIEdgeInsetsMake(2, 2, 2, 2);
-    [x setImage:[UIImage cld_glyph:@"xmark" box:24] forState:UIControlStateNormal];
-    x.tintColor = [t role:CLDRoleDeepIcon];
-    x.accessibilityLabel = CLDL(@"Закрыть поиск");
-    [x addTarget:self action:@selector(toggleListSearch) forControlEvents:UIControlEventTouchUpInside];
-    UISearchTextField *f = self.search;
-    f.clearButtonMode = UITextFieldViewModeNever;
-    [f removeFromSuperview];   // its constraints to the screen go with it
-    f.hidden = NO;
-    f.alpha = 1;
-    _searchGlass.hidden = YES;
-    f.borderStyle = UITextBorderStyleNone;
-    f.backgroundColor = UIColor.clearColor;
-    f.leftViewMode = UITextFieldViewModeNever;
-    f.textAlignment = NSTextAlignmentNatural;
-    f.font = [t m3FontOfSize:17 wght:500];
-    f.textColor = [t role:CLDRoleOnSurface];
-    f.tintColor = [t role:CLDRolePrimary];
-    f.attributedPlaceholder = [[NSAttributedString alloc] initWithString:CLDL(@"Поиск по настройкам")
-                                                              attributes:@{NSForegroundColorAttributeName: [t role:CLDRoleOnSurfaceVariant]}];
-    for (UIView *v in @[lens, f, x]) { v.translatesAutoresizingMaskIntoConstraints = NO; [bar addSubview:v]; }
-    NSLayoutConstraint *end = [f.trailingAnchor constraintEqualToAnchor:x.leadingAnchor constant:-4];
-    end.priority = UILayoutPriorityDefaultHigh;   // while the bar grows out of the button there is no room for the words
-    [NSLayoutConstraint activateConstraints:@[
-        [bar.heightAnchor constraintEqualToConstant:50],
-        [lens.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor constant:15],
-        [lens.centerYAnchor constraintEqualToAnchor:bar.centerYAnchor],
-        [f.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor constant:53],
-        [f.topAnchor constraintEqualToAnchor:bar.topAnchor], [f.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor], end,
-        [x.trailingAnchor constraintEqualToAnchor:bar.trailingAnchor constant:-1],
-        [x.centerYAnchor constraintEqualToAnchor:bar.centerYAnchor],
-        [x.widthAnchor constraintEqualToConstant:46], [x.heightAnchor constraintEqualToConstant:46],
-    ]];
-    _searchBar = bar;
-    return bar;
-}
-- (void)placeHeroSearch {
-    if (!_searchOpen) { if (_searchBar.superview == self.stack) [_searchBar removeFromSuperview]; return; }   // the closing bar takes itself away
-    UIView *bar = [self heroSearchBar];
-    if (bar.superview == self.scroll) { [self.scroll bringSubviewToFront:bar]; return; }
-    bar.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.scroll addSubview:bar];
-    CGFloat lift = MAX(0, self.view.safeAreaInsets.top + 6 - 18);
-    _searchLeft = [bar.leadingAnchor constraintEqualToAnchor:self.stack.leadingAnchor];
-    _searchTop = [bar.topAnchor constraintEqualToAnchor:self.stack.topAnchor constant:lift - 2];
-    [NSLayoutConstraint activateConstraints:@[_searchLeft, _searchTop, [bar.trailingAnchor constraintEqualToAnchor:self.stack.trailingAnchor]]];
-}
-// 450 ms: the field grows out of the magnifier, or goes back into it; the top row's buttons give way to it.
-- (void)moveHeroSearch:(BOOL)open {
-    UIView *bar = _searchBar;
-    if (!bar.superview) return;
-    CLDHeroHeader *hh = _heroHeader;
-    CGFloat small = MAX(0, self.stack.bounds.size.width - 46);
-    __weak typeof(self) ws = self;
-    void (^gone)(void) = ^{
-        CLDSettingsViewController *me = ws;
-        if (me && !me->_searchOpen && me->_searchBar.superview == me.scroll) [me->_searchBar removeFromSuperview];
-    };
-    if (CLDMenuCalm() || !self.view.window) { _searchLeft.constant = 0; bar.alpha = 1; if (!open) gone(); return; }
-    _searchLeft.constant = open ? small : 0;
-    bar.alpha = open ? 0 : 1;
-    [hh barShown:open ? 1 : 0];
-    [self.view layoutIfNeeded];
-    _searchLeft.constant = open ? 0 : small;
-    UIViewPropertyAnimator *grow = [[UIViewPropertyAnimator alloc] initWithDuration:0.45 timingParameters:CLDCurveTiming(CLDCurveEM)];
-    [grow addAnimations:^{ [ws.scroll layoutIfNeeded]; }];
-    [grow addCompletion:^(__unused UIViewAnimatingPosition p) { gone(); }];
-    [grow startAnimation];
-    [UIView animateWithDuration:open ? 0.12 : 0.2 delay:open ? 0 : 0.14 options:UIViewAnimationOptionCurveLinear | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{ bar.alpha = open ? 1 : 0; [hh barShown:open ? 0 : 1]; } completion:nil];
-}
 - (UIView *)searchBarView {
     CLDTheme *t = CLDTheme.shared;
     if (_searchBar && _searchBar.tag == (NSInteger)t.design + 1) return _searchBar;
@@ -6410,8 +6365,24 @@ static const NSInteger kGroupTag = 7707;
     CGFloat top = -self.scroll.adjustedContentInset.top;
     CGFloat last = MAX(top, self.scroll.contentSize.height + self.scroll.adjustedContentInset.bottom - self.scroll.bounds.size.height);
     [self.scroll setContentOffset:_searchOpen ? CGPointMake(0, top) : CGPointMake(0, MIN(last, MAX(top, _searchFrom.y))) animated:NO];
-    [self moveHeroSearch:_searchOpen];
+    [self paintSearchGo];
+    [self openUnderLane];
     if (_searchOpen) [self.search becomeFirstResponder];
+}
+// The field opens between the lane and the switches: what is under it goes from where it stood on the default spatial spring,
+// the field fades in on an effect one. A second tap in the middle turns both round where they are.
+- (void)openUnderLane {
+    NSArray<UIView *> *all = self.stack.arrangedSubviews;
+    NSUInteger at = _heroView ? [all indexOfObject:_heroView] : NSNotFound;
+    if (at == NSNotFound || CLDMenuCalm() || !self.view.window) return;
+    UIView *bar = _searchOpen ? _searchBar : nil;
+    CGFloat way = 56 + 8;
+    NSMutableArray<UIView *> *under = [NSMutableArray array];
+    for (NSUInteger i = at + 1; i < all.count; i++) if (all[i] != bar) [under addObject:all[i]];
+    for (UIView *v in under) v.transform = CGAffineTransformMakeTranslation(0, _searchOpen ? -way : way);
+    bar.alpha = 0;
+    CLDSpringRun(CLDSpringDefault, ^{ for (UIView *v in under) v.transform = CGAffineTransformIdentity; }, nil);
+    if (bar) CLDSpringRun(CLDSpringEffect, ^{ bar.alpha = 1; }, nil);
 }
 - (void)openSearch {
     if ([self mdHero] && _searchOpen) { [self.search becomeFirstResponder]; return; }
@@ -6661,6 +6632,14 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     NSString *page = [@"fn:" stringByAppendingString:row.titleText ?: @""];
     if (!gFnKeys) gFnKeys = [NSMutableDictionary dictionary];
     if (key) gFnKeys[page] = key;
+    for (CLDRowView *o in opts) if (key && o.tag != kGroupTag && o.titleText.length && ![o.titleText isEqualToString:CLDL(@"Показать сейчас")]) [o needs:key];
+    if (CLDMd() && key && [page isEqualToString:self.page]) {   // 24.12 (the reference): the switch is a row of the page's list, right after its picture
+        NSUInteger at = 0;
+        while (at < opts.count && !opts[at].titleText.length) at++;
+        NSMutableArray<CLDRowView *> *all = [NSMutableArray arrayWithArray:opts ?: @[]];
+        [all insertObject:row atIndex:at];
+        opts = all;
+    }
     if (opts.count) [self addSection:page rows:opts];
     __weak typeof(self) ws = self;
     // 2.1.8 (owner: «убери переключатели у функций с доп. настройками, их ты включаешь при заходе в раздел»): in the list
@@ -6727,7 +6706,7 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
     if (!hc || !head.window || (open && !inner.count)) { [self rebuild]; return; }
     // 23.12 (owner, Saved 336508: «возьми то, как они работают, из эталона»): the reference's DisclosureBody. The body is
     // laid out once at its whole height; what moves is one number, 0…1, and the row's height is taken from it on every
-    // frame (180 ms, 0.2/0/0/1 to open, 0.4/0/1/1 to close), so the ground, the words and the rows below move as one. A
+    // frame, so the ground, the words and the rows below move as one. A
     // tap in the middle turns back from the height reached.
     CGFloat now = hc.constant;
     if (open && !head.below) {
@@ -6751,6 +6730,10 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
         hc.constant = [h preferredHeight];
     };
     if (CLDMenuCalm()) { CLDMotionStop(head, @"unfold"); at(to); end(); return; }
+    if (CLDMd()) {   // 24.12: on Material's spatial spring; it closes on one that does not pass its end
+        CLDSpringTo(head, @"unfold", open ? CLDSpringDefault : CLDSpringEffect, from, to, ^(CGFloat p) { at(MAX(0, p)); }, end);
+        return;
+    }
     CLDCurve curve = open ? CLDCurveE : CLDCurveExit;
     CLDMotionRun(head, @"unfold", 0.18, ^(CGFloat x) { at(from + (to - from) * CLDCurveValue(curve, x)); }, end);
 }
@@ -6763,7 +6746,7 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
     pg.contextAweme = self.contextAweme;
     [self.navigationController pushViewController:pg animated:YES];
 }
-// The page's main switch: a large pill that takes the accent when the function is on (Material 3's main switch).
+// The page's main switch: a large pill that takes the accent when the function is on. Material 3 has it in the list (fn:key:options:).
 - (UIView *)mainSwitchFor:(NSString *)page {
     NSString *key = gFnKeys[page];
     if (!key) return nil;
@@ -6795,10 +6778,6 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
     void (^paint)(BOOL) = ^(BOOL on) {
         pill.backgroundColor = on ? t.menuAccent : t.surface2;
         l.textColor = on ? t.accentPillFg : t.textPrimary;
-        if (CLDMd()) {   // 23.12: the switch has the package's own colours, the ground under it is the chosen tile's
-            pill.backgroundColor = [t role:on ? CLDRoleSelection : CLDRoleContainerHigh];
-            l.textColor = [t role:on ? CLDRoleSelectionInk : CLDRoleOnSurface];
-        }
         l.text = on ? CLDL(@"Включено") : CLDL(@"Выключено");
         [sw setOnTrack:t.accentPillFg knob:t.menuAccent];
     };
@@ -6807,7 +6786,7 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
     void (^flip)(BOOL) = ^(BOOL on) {
         [CLDSettings.shared setBool:on forKey:key];
         CLDHapticLight();
-        [UIView animateWithDuration:0.3 animations:^{ paint(on); }];
+        CLDSpringRun(CLDSpringSlowEffect, ^{ paint(on); }, nil);
     };
     [sw addAction:[UIAction actionWithHandler:^(__unused UIAction *a) { flip(wsw.on); }] forControlEvents:UIControlEventValueChanged];
     [pill addAction:[UIAction actionWithHandler:^(__unused UIAction *a) { CLDSwitch *x = wsw; [x setOn:!x.on animated:YES]; flip(x.on); }]
@@ -6884,26 +6863,11 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
     if (!nick.length) nick = [CLDRegistry.shared currentUsername] ?: @"";
     UILabel *name = [UILabel new];
     name.text = nick;
-    name.font = [t menuTitleOfSize:22 weight:UIFontWeightHeavy];
-    name.textColor = t.textPrimary;
+    name.font = (st.nickFont.length ? CLDNickFont(st.nickFont, 22 * CLDNickFontScale(st.nickFont)) : nil) ?: [t menuTitleOfSize:22 weight:UIFontWeightHeavy];
+    name.textColor = CLDNickPaint([name sizeThatFits:CGSizeMake(CGFLOAT_MAX, 30)], 0, st) ?: t.textPrimary;
     name.lineBreakMode = NSLineBreakByTruncatingTail;
     UIView *nameBox = [UIView new];
-    NSArray<NSNumber *> *stops = st.nickStops.count >= 2 ? st.nickStops : st.nickGradient ? @[@(st.nickHex), @(st.nickHex2)] : nil;
-    if (stops && CLDRegistry.shared.nickGradientOn) {
-        // 2.1.59: the same endless flow the real nicknames have (the old gradient layer never got a size: an empty preview)
-        name.textColor = [CLDTheme colorFromHex:(uint32_t)stops.firstObject.unsignedIntValue];
-        [nameBox addSubview:name];
-        __weak UILabel *wn = name;
-        double flow = st.nickFlow;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            void CLDNickSheenSpeed(UIView *label, BOOL want, NSArray<NSNumber *> *s2, double secs);
-            if (wn.window) CLDNickSheenSpeed(wn, YES, stops, flow);
-            else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (wn) CLDNickSheenSpeed(wn, YES, stops, flow); });
-        });
-    } else if (st.hasNickColor) {
-        name.textColor = [CLDTheme colorFromHex:st.nickHex];
-        [nameBox addSubview:name];
-    } else [nameBox addSubview:name];
+    [nameBox addSubview:name];
     CLDBadgeView *bv = [CLDBadgeView new];
     [bv applyBadges:st.badges ?: @[]];
     CGFloat bw = [bv widthForHeight:22 maxWidth:180];
@@ -6921,18 +6885,11 @@ static const void *kDiscKeyKey = &kDiscKeyKey;   // on a head row: the key it op
         [row.centerXAnchor constraintEqualToAnchor:card.centerXAnchor], [row.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
         [row.leadingAnchor constraintGreaterThanOrEqualToAnchor:card.leadingAnchor constant:16],
     ]];
-    CAGradientLayer *g = objc_getAssociatedObject(nameBox, "cld.grad");
-    if (g) {
-        CGRect r = CGRectMake(0, 0, ceil(ns.width), 30);
-        g.frame = r;
-        name.frame = r;
-    } else {
-        name.translatesAutoresizingMaskIntoConstraints = NO;
-        [NSLayoutConstraint activateConstraints:@[
-            [name.leadingAnchor constraintEqualToAnchor:nameBox.leadingAnchor], [name.trailingAnchor constraintEqualToAnchor:nameBox.trailingAnchor],
-            [name.centerYAnchor constraintEqualToAnchor:nameBox.centerYAnchor],
-        ]];
-    }
+    name.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [name.leadingAnchor constraintEqualToAnchor:nameBox.leadingAnchor], [name.trailingAnchor constraintEqualToAnchor:nameBox.trailingAnchor],
+        [name.centerYAnchor constraintEqualToAnchor:nameBox.centerYAnchor],
+    ]];
     return card;
 }
 - (CLDRowView *)bioRow {
@@ -6966,10 +6923,28 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
     NSString *own = [v isKindOfClass:CLDRowView.class] ? ((CLDRowView *)v).titleText : [v isKindOfClass:UIControl.class] ? v.accessibilityLabel : nil;
     for (UIView *s in v.subviews) CLDSwitchesIn(s, own.length ? own : name, each);
 }
+- (void)trailBehind:(CGFloat)side {
+    [self.view layoutIfNeeded];
+    [CLDPageFlow trail:self.stack by:side];
+}
 - (void)rebuild {
     NSMutableDictionary<NSString *, NSNumber *> *was = [NSMutableDictionary dictionary];
     if (self.stack.window) CLDSwitchesIn(self.stack, nil, ^(CLDSealToggle *t, NSString *name) { was[name] = @(t.travelled); });
+    // 25.12: a page of settings built again moves its rows instead of a crossfade of the whole list; a search keeps the fade
+    BOOL flows = CLDMd() && self.page && _animateRebuilds && self.stack.window && !CLDMenuCalm() && !CLDFold(self.search.text ?: @"").length;
+    CLDPageFlow *flow = flows ? [CLDPageFlow of:self.stack] : nil;
+    if (flow) _animateRebuilds = NO;
     [self buildPage];
+    if (flow) {
+        _animateRebuilds = YES;
+        [self.view layoutIfNeeded];
+        if (![flow run]) {
+            CATransition *fade = [CATransition animation];
+            fade.type = kCATransitionFade;
+            fade.duration = 0.25;
+            [self.stack.layer addAnimation:fade forKey:@"cld.fade"];
+        }
+    }
     if (!was.count) return;
     __block BOOL laid = NO;
     CLDSwitchesIn(self.stack, nil, ^(CLDSealToggle *t, NSString *name) {
@@ -6982,7 +6957,7 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
 // The colours of the menu changed: the whole screen passes from the old ones to the new at once, where it stands (the list,
 // the bars and the page's ground changed one after another).
 - (void)recolour {
-    CGPoint at = self.scroll.contentOffset;
+    CGFloat into = [self scrolledIn];
     void (^paint)(void) = ^{
         BOOL fades = self->_animateRebuilds;
         self->_animateRebuilds = NO;
@@ -6990,9 +6965,7 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
         [self rebuild];
         self->_animateRebuilds = fades;
         [self.view layoutIfNeeded];
-        CGFloat top = -self.scroll.adjustedContentInset.top,
-                foot = MAX(top, self.scroll.contentSize.height + self.scroll.adjustedContentInset.bottom - self.scroll.bounds.size.height);
-        [self.scroll setContentOffset:CGPointMake(at.x, MIN(MAX(at.y, top), foot)) animated:NO];
+        [self scrollBackTo:into];
     };
     if (!self.view.window || CLDMenuCalm()) { paint(); return; }
     [UIView transitionWithView:self.view duration:0.34
@@ -7024,35 +6997,31 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
     // 2.1.58 (owner: «в меню мода убери быстрые настройки, плашку с ТГК и сурсами»): the home page starts with the look card
     UIView *brand = self.page ? [self pageHeader] : nil;
     if (brand) [self.stack addArrangedSubview:brand];
+    if (brand && CLDMd()) [self.stack setCustomSpacing:8 afterView:brand];
     BOOL designerHome = [self designerHome];
-    if ([self mdHero]) {   // 23.12 (frames 30 and 29): the sky with the links stays while something is searched
-        UIView *hero = [self heroHeader], *links = [self homeLinks];
+    if ([self mdHero]) {   // the reference's order: the brand, the lane, the search, the switches; the sky stays while something is searched
+        CLDHeroHeader *hero = (CLDHeroHeader *)[self heroHeader];
+        UIView *links = [self homeLinks];
         [self.stack addArrangedSubview:hero];
         [self.stack addArrangedSubview:links];
-        CGFloat rise = 206 - kCLDHeroSlim;   // the sky ends 206 under the top row, in the middle of the links
-        ((CLDHeroHeader *)hero).groundBelow = rise;
-        ((CLDHeroHeader *)hero).rounded = YES;
-        ((CLDHeroHeader *)hero).searchOpen = _searchOpen;
+        hero.groundBelow = kLaneGap + kLaneHigh - 44;
+        hero.rounded = YES;
+        hero.searchOpen = _searchOpen;
         _heroView = links;
-        _heroHeader = (CLDHeroHeader *)hero;
-        [self.stack setCustomSpacing:157 - kCLDHeroSlim afterView:hero];
-        [self.stack setCustomSpacing:designerHome ? 12 : 26 afterView:links];
+        _heroHeader = hero;
+        [self.stack setCustomSpacing:kLaneGap afterView:hero];
+        [self.stack setCustomSpacing:8 afterView:links];
+        [self placeSearchBarAfter:links];
         if (designerHome) {
-            UIView *switches = [self homeSwitches];
             if (![self supportsMod] && ![CLDSettings.shared boolForKey:@"home.supportCard.off"]) {
                 UIView *sup = [self materialSupportCard];
                 [self.stack addArrangedSubview:sup];
                 [self.stack setCustomSpacing:12 afterView:sup];
             }
+            UIView *switches = [self homeSwitches];
             [self.stack addArrangedSubview:switches];
-            [self.stack setCustomSpacing:12 afterView:switches];
-        } else {
-            UIView *found = [self sectionLabel:CLDL(@"Найдено в настройках")];
-            found.tag = kFoundTag;
-            [self.stack addArrangedSubview:found];
-            [self tightenAfterSection:found];
+            [self.stack setCustomSpacing:14 afterView:switches];
         }
-        [self placeHeroSearch];
     } else if (designerHome && CLDTheme.shared.design == CLDDesignNothing) {   // 22.12 (nothing style/меню.png)
         UIView *top = [self ntTopLine], *brand = [self ntBrand], *switches = [self ntSwitches];
         for (UIView *v in @[top, brand, switches]) [self.stack addArrangedSubview:v];
@@ -7066,8 +7035,8 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
         [self.stack setCustomSpacing:20 afterView:hero];
         _heroHeader = nil;
         if (CLDDesignerLook() && [hero isKindOfClass:CLDHeroHeader.class]) {   // 21.12: the reference — the lane right under the brand,
-            [self.stack setCustomSpacing:4 afterView:hero];                    // the sky's rounding half way down it
-            ((CLDHeroHeader *)hero).groundBelow = 4 + 86 - 44;
+            [self.stack setCustomSpacing:kLaneGap afterView:hero];             // the sky's rounding half way down it
+            ((CLDHeroHeader *)hero).groundBelow = kLaneGap + kLaneHigh - 44;
             ((CLDHeroHeader *)hero).rounded = YES;
             _heroView = links;   // the capsule comes once the lane under the brand has gone (the reference: the hero's foot)
             _heroHeader = (CLDHeroHeader *)hero;
@@ -7087,7 +7056,7 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
         [self.stack addArrangedSubview:[self supportCard]];
     if (CLDMd() && [self.page isEqualToString:[@"fn:" stringByAppendingString:CLDL(@"Шрифт ника")]]) [self mdLayNickFonts];
     _mdWhole = [self mdLayWhole];
-    UIView *mainSwitch = !_mdWhole && [self.page hasPrefix:@"fn:"] ? [self mainSwitchFor:self.page] : nil;
+    UIView *mainSwitch = !CLDMd() && [self.page hasPrefix:@"fn:"] ? [self mainSwitchFor:self.page] : nil;
     if (mainSwitch) [self.stack addArrangedSubview:mainSwitch];
 
     NSString *newer = CLDUpdateAvailable();
@@ -7203,7 +7172,7 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
             [server addObject:[self linkRow:@"curlybraces.square" title:CLDL(@"Экспорт JSON") subtitle:CLDL(@"Общий список в буфер обмена")
                                         tap:^{ [ws ownerExport]; }]];
             NSMutableArray *access = [NSMutableArray array];
-            if (CLDMd()) {   // 23.12 (frame 31): the last opened first, the pictures 30 with a small sign in the corner
+            if (CLDMd()) {   // 23.12: the last opened first
                 // the frame's own rows: a search by the @username and one by the UID; by the SkyID beside them. The magnifier
                 // at the top takes any of the three.
                 void (^seek)(NSString *) = ^(NSString *by) { CLDAdminFindBy(by, ws, ^{ [ws rebuild]; }); };
@@ -7227,23 +7196,21 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
                     [own ? access : four addObject:r];
                 }
                 server = four;
-                NSDictionary<NSString *, NSArray<NSString *> *> *art = @{
-                    CLDL(@"Последний открытый"): @[@"person.fill", @"cld.logout"],  CLDL(@"Найти по @username"): @[@"magnifyingglass", @"at"],
-                    CLDL(@"Найти или добавить по UID"): @[@"number", @"magnifyingglass"], CLDL(@"Найти по SkyID"): @[@"person.crop.square", @"magnifyingglass"],
-                    CLDL(@"Мой аккаунт"): @[@"person.fill", @""],                   CLDL(@"Все с бейджами"): @[@"person.2", @""],
-                    CLDL(@"Рекомендованные"): @[@"checkmark.seal.fill", @""],       CLDL(@"Кто кому выдал"): @[@"list.bullet.rectangle", @""],
-                    CLDL(@"Промокоды"): @[@"ticket", @""],                          CLDL(@"Это устройство"): @[@"lock.iphone", @""],
-                    CLDL(@"Токен сервера"): @[@"cld.storage", @""],                 CLDL(@"Сервер значков"): @[@"cld.storage", @"link"],
-                    CLDL(@"Опубликовать сейчас"): @[@"cld.storage", @"square.and.arrow.up"], CLDL(@"Обновить с сервера"): @[@"cld.storage", @"update"],
-                    CLDL(@"Экспорт JSON"): @[@"curlybraces.square", @"square.and.arrow.up"],
+                NSDictionary<NSString *, NSString *> *art = @{
+                    CLDL(@"Последний открытый"): @"person.fill",  CLDL(@"Найти по @username"): @"magnifyingglass",
+                    CLDL(@"Найти или добавить по UID"): @"number", CLDL(@"Найти по SkyID"): @"person.crop.square",
+                    CLDL(@"Мой аккаунт"): @"person.fill",                   CLDL(@"Все с бейджами"): @"person.2",
+                    CLDL(@"Рекомендованные"): @"checkmark.seal.fill",       CLDL(@"Кто кому выдал"): @"list.bullet.rectangle",
+                    CLDL(@"Промокоды"): @"ticket",                          CLDL(@"Это устройство"): @"lock.iphone",
+                    CLDL(@"Токен сервера"): @"cld.storage",                 CLDL(@"Сервер значков"): @"cld.storage",
+                    CLDL(@"Опубликовать сейчас"): @"cld.storage", CLDL(@"Обновить с сервера"): @"cld.storage",
+                    CLDL(@"Экспорт JSON"): @"curlybraces.square",
                 };
                 NSMutableArray<CLDRowView *> *(^drawn)(NSArray<CLDRowView *> *) = ^NSMutableArray<CLDRowView *> *(NSArray<CLDRowView *> *from) {
                     NSMutableArray<CLDRowView *> *out = [NSMutableArray array];
                     for (CLDRowView *r in from) {
-                        NSArray<NSString *> *a = art[r.titleText ?: @""] ?: @[r.symbolName ?: @"", @""];
                         BOOL valued = r.trailingKind == CLDTrailingValueChevron;
-                        CLDRowView *n = [[CLDRowView alloc] initWithSymbol:a[0] title:r.titleText subtitle:r.subtitleText trailing:r.trailingKind];
-                        n.corner = a[1];
+                        CLDRowView *n = [[CLDRowView alloc] initWithSymbol:art[r.titleText ?: @""] ?: r.symbolName title:r.titleText subtitle:r.subtitleText trailing:r.trailingKind];
                         if (valued) n.value = r.value;
                         void (^go)(void) = r.onTap;
                         n.onTap = ^{ if (go && [ws adminStillMine]) go(); };
@@ -7445,7 +7412,7 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
     }
 
     // Оформление
-    if ([self wants:CLDL(@"Оформление")]) [self addSection:CLDL(@"Оформление") rows:[self spliceThemeRows:@[
+    if ([self wants:CLDL(@"Оформление") lent:@[@"Вкладка «Музыка»", @"Видео под таббаром"]]) [self addSection:CLDL(@"Оформление") rows:[self spliceThemeRows:@[
         [self groupRow:CLDL(@"Язык")],
         [self valueRow:@"globe" title:CLDL(@"Язык") value:[self languageName] tap:^{
             NSArray *codes = @[@"auto", @"en", @"ru", @"uk", @"be", @"kk"];
@@ -7482,7 +7449,7 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
         // 22.12 (owner: «старый можно вернуть отдельным переключателем»)
         [self toggleRow:@"capsule" title:CLDL(@"Таббар-капсула")
                subtitle:CLDL(@"прежняя плавающая капсула вместо панели · после перезапуска") key:@"tabbar.m3Capsule"],
-        [self toggleRow:@"music.note.list" title:CLDL(@"Вкладка «Музыка»")
+        [self toggleRow:@"music.note.house" title:CLDL(@"Вкладка «Музыка»")
                subtitle:CLDL(@"вместо «Друзей» в нижней панели") key:@"tabbar.musicSecond"],
         [self toggleRow:@"rectangle.bottomhalf.filled" title:CLDL(@"Видео под таббаром")
                subtitle:CLDL(@"лента на весь экран, без полосы под таббаром · после перезапуска") key:@"feed.fullScreen"],
@@ -7508,12 +7475,13 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
     if (CLDSkyIDSupported()) [self addSection:CLDL(@"Профиль") rows:@[[self skyIDRow]]];
     // 23.12 (owner, photo 336512: «убери лишние функции»): «Музыка» and the switch of the player on a sound's page are gone from
     // here. The music opens from its tab and from the profile's «Музыка» capsule; the player stays as it was set.
-    if ([self wants:CLDL(@"Профиль")]) [self addSection:CLDL(@"Профиль") rows:@[
+    NSArray<CLDRowView *> *ids = CLDLg() ? [self mdOwnRows:@"ids"] : @[];   // 24.12: Material 3 has them by its plan
+    if ([self wants:CLDL(@"Профиль")]) [self addSection:CLDL(@"Профиль") rows:[[@[
         [self groupRow:CLDL(@"Капсулы")],
         [self linkRow:@"arrow.up.arrow.down" title:CLDL(@"Порядок капсул") subtitle:CLDL(@"или зажми капсулу в своём профиле; видят все") tap:^{ CLDCapsReorderOpen(ws); }],
-        [self groupRow:CLDL(@"SkyStore")],
-        [self linkRow:@"number.square" title:CLDL(@"Войти по коду") subtitle:CLDL(@"если SkyStore не открыл SkyTok сам") tap:^{ CLDAccLoginByCode(ws); }],
-    ]];
+        [self groupRow:CLDLg() ? CLDL(@"Аккаунт") : CLDL(@"SkyStore")],
+    ] arrayByAddingObjectsFromArray:ids] arrayByAddingObject:
+        [self linkRow:@"number.square" title:CLDL(@"Войти по коду") subtitle:CLDL(@"если SkyStore не открыл SkyTok сам") tap:^{ CLDAccLoginByCode(ws); }]]];
     // 18.12 (photo 14): the profile's picture first, the switch of the new look right under it, with (i)
     CLDRowView *lookRow = [self toggleRow:@"square.grid.3x3.fill" title:CLDL(@"Новый вид профиля")
                                  subtitle:CLDL(@"плашки, кнопки-капсулы, аватарка слева от ника") key:@"feature.m3Profile"];
@@ -7525,7 +7493,7 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
     ]];
 
     // Лента и видео
-    if ([self wants:CLDL(@"Лента и видео")]) [self addSection:CLDL(@"Лента и видео") rows:@[
+    if ([self wants:CLDL(@"Лента и видео") lent:@[@"Волна в перемотке"]]) [self addSection:CLDL(@"Лента и видео") rows:@[
         [self groupRow:CLDL(@"Видео")],
         // 2.1.19 (owner: «в настройках скачивания видео без водяного знака можно выбрать битрейт, фпс, разрешение»).
         [self fn:[self toggleRow:@"arrow.down.circle" title:CLDL(@"Загрузки") subtitle:CLDL(@"Поделиться → Скачать: видео или аудио") key:kFlagDownloads]
@@ -7610,7 +7578,7 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
         im.on = !v || [v boolValue];
         im.onToggle = ^(BOOL on) { [CLDSettings.shared setBoolFromTouch:on forKey:@"inbox.m3"]; };
         // 2.1.132 (the designer's «Чаты»): the picture, then the four kinds of «Активность» as tiles — lit while they come
-        [self addSection:CLDL(@"Чаты") rows:@[
+        NSArray<CLDRowView *> *mine = @[
             [self tilesRow:@[
                 [self quickToggle:@"heart.fill" title:CLDL(@"Лайки") key:@"!notices.hideLikes" info:CLDL(@"Уведомления о лайках в «Активности». Выключи — они перестанут показываться.")],
                 [self quickToggle:@"bubble.left.fill" title:CLDL(@"Комментарии") key:@"!notices.hideComments" info:CLDL(@"Уведомления о комментариях и ответах в «Активности».")],
@@ -7618,7 +7586,10 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
                 [self quickToggle:@"at" title:CLDL(@"Отметки") key:@"!notices.hideMentions" info:CLDL(@"Уведомления об упоминаниях и отметках в «Активности».")],
             ]],
             im,
-        ]];
+        ];
+        // 24.12: Liquid Glass has the group the home's tile opens; TikTok's pushes and iOS's own settings join it further down
+        if (CLDLg()) mine = @[[self groupRow:CLDL(@"Уведомления")], mine[0], [self groupRow:CLDL(@"Входящие")], im];
+        [self addSection:CLDL(@"Чаты") rows:mine];
     }
     if ([self wants:CLDL(@"Чаты")]) [self addSection:CLDL(@"Чаты") rows:@[
         [self groupRow:CLDL(@"Комментарии")],
@@ -7648,8 +7619,9 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
         [self addSection:CLDL(@"Лента и видео") rows:@[ [self groupRow:CLDL(@"Камера")], cf, fps ]];
     }
     CLDRowView *burnRow = [self toggleRow:@"circle.lefthalf.filled" title:CLDL(@"Антивыгорание") subtitle:CLDL(@"кнопки и нижняя панель понемногу сдвигаются") key:kFlagOLED];
+    if (CLDLg()) burnRow.detail = CLDL(@"Раз в 20 секунд кнопки и нижняя панель сдвигаются на пару точек, чтобы не оставить след на экране. Яркость не меняется.");
     if (CLDMd()) burnRow = [self fn:burnRow key:kFlagOLED options:@[]];   // 23.12 (frame 17): its page explains it with a picture
-    if ([self wants:CLDL(@"Лента и видео")]) [self addSection:CLDL(@"Лента и видео") rows:@[
+    if ([self wants:CLDL(@"Лента и видео") lent:@[@"Обложки"]]) [self addSection:CLDL(@"Лента и видео") rows:@[
         [self groupRow:CLDL(@"Обложки")],
         [self fn:[self toggleRow:@"rectangle.roundedtop" title:CLDL(@"Обложки") subtitle:CLDL(@"обложки видео в профилях и списках") key:@"feature.roundCovers"]
              key:@"feature.roundCovers" options:@[
@@ -7672,11 +7644,11 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
     NSMutableArray *privRows = [NSMutableArray array];
     [privRows addObjectsFromArray:@[
         [self fn:[self toggleRow:@"eye.slash" title:CLDL(@"Призрак") subtitle:CLDL(@"скрывает прочтение, просмотры, «печатает» и «в сети»") key:@"feature.ghost"]
-             key:@"feature.ghost" options:@[
+             key:@"feature.ghost" options:[@[
             // 0.83 (owner: «режим призрака расширенней — выбирать, на что он действует»): each kind apart.
-            [self groupRow:CLDL(@"Что скрыть")],
+            [self groupRow:CLDL(@"Что скрыть")]] arrayByAddingObjectsFromArray:CLDLg() ? [self ghostSwitches] : @[
             [self valueRow:@"slider.horizontal.3" title:CLDL(@"Что скрыть") value:[self ghostSummary] tap:^{ [ws pickGhostKinds]; }],
-        ]],
+        ]]],
         [self valueRow:@"lock.fill" title:CLDL(@"Пароль на TikTok") value:lockSet ? CLDL(@"включён") : CLDL(@"нет") tap:^{ [ws editAppLock]; }],
         // 2.1.45 (owner): a chat's password is set from its long-press menu in «Входящие», no longer here
         [self toggleRow:@"hand.raised.fill" title:CLDL(@"Защита данных") subtitle:CLDL(@"TikTok не видит контакты, геопозицию и список приложений") key:@"privacy.protect"],
@@ -7715,8 +7687,8 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
     // 2.1.48 (owner): «частицы» — snow, leaves, rain or a picture of one's own falling in profiles and chats
     {
         NSArray *kinds = @[CLDL(@"Выкл"), CLDL(@"Снег"), CLDL(@"Листья"), CLDL(@"Дождь"), CLDL(@"Своя картинка")];
-        NSArray *places = @[CLDL(@"Профиль и чаты"), CLDL(@"Профиль"), CLDL(@"Чаты")];
-        NSInteger kind = MAX(0, MIN(4, [CLDSettings.shared integerForKey:@"particles.kind"])), where = MAX(0, MIN(2, [CLDSettings.shared integerForKey:@"particles.where"]));
+        NSArray *places = @[CLDL(@"Профиль и чаты"), CLDL(@"Профиль"), CLDL(@"Чаты"), CLDL(@"Везде")];
+        NSInteger kind = MAX(0, MIN(4, [CLDSettings.shared integerForKey:@"particles.kind"])), where = MAX(0, MIN(3, [CLDSettings.shared integerForKey:@"particles.where"]));
         CLDRowView *pk = [self valueRow:@"snowflake" title:CLDL(@"Частицы") value:kinds[kind] tap:^{
             void (^pick)(NSInteger) = ^(NSInteger i) {
                 if (i == 4) {
@@ -7748,13 +7720,12 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
                 [ws rebuild];
             }];
         }]];
-        if (!CLDMd()) [self addSection:CLDL(@"Оформление") rows:rows];   // Material 3: in «Смифняфки» alone, with its own page
+        if (!CLDDesignerLook()) [self addSection:CLDL(@"Оформление") rows:rows];   // Material 3 and Liquid Glass: in «Смифняфки» alone
     }
 
     // Анимация печати — 2.1.8 (owner: «анимация печати и скорость печати одна функция: нажимаешь «Анимация печати» и там
     // настраиваешь всё»): one row, its style and speed on its own page.
-    NSString *typingHome = CLDMd() ? CLDL(@"Чаты") : CLDL(@"Оформление");   // 23.12 (frame 33)
-    if ([self wants:typingHome]) [self addSection:typingHome rows:@[
+    if ([self wants:CLDL(@"Оформление")]) [self addSection:CLDL(@"Оформление") rows:@[
         [self fn:[self linkRow:@"character.cursor.ibeam" title:CLDL(@"Анимация печати")
                       subtitle:[NSString stringWithFormat:@"%@ · %.2g×", [self nameIn:[self typingNames] at:[CLDSettings.shared integerForKey:@"typing.style"]], [self typingSpeed]] tap:nil]
              key:nil options:@[
@@ -7830,7 +7801,7 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
     // Аватар
     // 2.1.6: «Форма аватара» is a function with its own page (the shape, banners, the spin); the frame stays a row of
     // the section. The outline colour row is gone with the outline itself (removed in 2.1.4).
-    if ([self wants:CLDL(@"Профиль")]) [self addSection:CLDL(@"Профиль") rows:@[
+    if ([self wants:CLDL(@"Профиль") lent:@[@"Форма аватара"]]) [self addSection:CLDL(@"Профиль") rows:@[
         [self groupRow:CLDL(@"Аватар")],
         [self avatarPreviewRow],
         [self fn:[self toggleRow:@"person.crop.circle" title:CLDL(@"Форма аватара") subtitle:CLDL(@"у всех аватарок — только на этом устройстве") key:kFlagAvatarShape]
@@ -7852,12 +7823,15 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
     ]];
 
     // Иконка приложения
-    if ([self wants:CLDL(@"Оформление")]) [self addSection:CLDL(@"Оформление") rows:@[
-        [self groupRow:CLDL(@"Иконка приложения")],
-        [self iconTilesRow],
-        [self linkRow:@"photo.on.rectangle" title:CLDL(@"Своё изображение") subtitle:CLDL(@"ярлык на экран «Домой» с твоей картинкой")
-                  tap:^{ [ws pickCustomIconImage]; }],
-    ]];
+    if ([self wants:CLDL(@"Оформление")]) {
+        NSMutableArray<CLDRowView *> *icons = [NSMutableArray arrayWithObject:[self groupRow:CLDL(@"Иконка приложения")]];
+        if (CLDLg()) [icons addObjectsFromArray:[self mdOwnRows:@"iconnow"]];
+        [icons addObject:[self iconTilesRow]];
+        [icons addObject:[self linkRow:@"photo.on.rectangle" title:CLDL(@"Своё изображение") subtitle:CLDL(@"ярлык на экран «Домой» с твоей картинкой")
+                                   tap:^{ [ws pickCustomIconImage]; }]];
+        if (CLDLg()) [icons addObjectsFromArray:[self mdOwnRows:@"iconback"]];
+        [self addSection:CLDL(@"Оформление") rows:icons];
+    }
 
     // Шрифт — выбор семейства/размера сам включает глобальный шрифт.
     if ([self wants:CLDL(@"Оформление")]) [self addSection:CLDL(@"Оформление") rows:@[
@@ -7882,7 +7856,7 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
                   tap:^{ [ws relaunchApp]; }],
     ]];
 
-    CLDRowView *pro = [self toggleRow:@"speedometer" title:@"ProMotion · 120 Гц" subtitle:CLDL(@"принудительно 120 кадров в секунду · после перезапуска") key:@"fun.proMotion"];
+    CLDRowView *pro = [self toggleRow:@"speedometer" title:CLDL(@"ProMotion · 120 Гц") subtitle:CLDL(@"принудительно 120 кадров в секунду · после перезапуска") key:@"fun.proMotion"];
     CLDRowView *dots = [self toggleRow:@"car.fill" title:CLDL(@"Против укачивания") subtitle:CLDL(@"точки по краям двигаются вместе с машиной") key:@"fun.motionCues"];
     // 0.93 (owner: «скрытие интерфейса: Tako, разделы верхнего таббара, не ломая интерфейс; превью с анимацией»).
     CLDRowView *takoRow = [self toggleRow:@"sparkle.magnifyingglass" title:CLDL(@"Скрыть Tako") subtitle:CLDL(@"ИИ-помощник в ленте, поиске, комментариях и «Входящих»") key:@"hide.tako"];
@@ -7894,7 +7868,7 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
                                      tap:^{ [ws showTopTabsPicker]; }];
     tabsRow.preview = CLDTopTabsPreview();
     CLDRowView *newTabs = [self toggleRow:@"capsule" title:CLDL(@"Новые вкладки сверху") subtitle:CLDL(@"вкладки ленты на капсуле с бегущей подсветкой") key:@"topTabs.new"];
-    if ([self wants:CLDL(@"Оформление")]) [self addSection:CLDL(@"Оформление") rows:@[ [self groupRow:CLDL(@"Скрытие интерфейса")], takoRow, tabsRow, newTabs ]];
+    if ([self wants:CLDL(@"Оформление") lent:@[@"Вкладки сверху", @"Скрыть Tako"]]) [self addSection:CLDL(@"Оформление") rows:@[ [self groupRow:CLDL(@"Скрытие интерфейса")], takoRow, tabsRow, newTabs ]];
 
     // 2.1.1 (owner): the «Анимации» section is gone; one switch is left — «Желейные кнопки» (in «Развлечения»).
     CLDRowView *fxPress = [self toggleRow:@"hand.tap" title:CLDL(@"Желейные кнопки") subtitle:CLDL(@"любая кнопка мягко пружинит, как желе") key:@"fx.press"];
@@ -7950,7 +7924,7 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
     // 2.1.22 (owner: «переименуй его в Смифно, убери смайлики; какого хуя антиукачивание в смехуятинке, моушен блюр тоже не
     // там должен быть, удалить репосты, анимация лайка, про моушен, желейные кнопки»): only the jokes stay in «Смифно»; the
     // motion settings go to «Оформление → Движение», deleting reposts to «Функции → Репосты».
-    if ([self wants:CLDL(@"Оформление")]) [self addSection:CLDL(@"Оформление") rows:@[
+    if ([self wants:CLDL(@"Оформление") lent:@[@"ProMotion · 120 Гц", @"Против укачивания"]]) [self addSection:CLDL(@"Оформление") rows:@[
         [self groupRow:CLDL(@"Движение")],
         [self toggleRow:@"speedometer" title:CLDL(@"Режим производительности") subtitle:CLDL(@"облегчает тяжёлые эффекты, функции остаются") key:@"perf.mode"],
         fxPress,
@@ -7961,9 +7935,9 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
                 [ws rebuild];
             }];
         }],
-        [self toggleRow:@"wind" title:CLDL(@"Моушен блюр") subtitle:CLDL(@"размытие в движении при быстрой прокрутке") key:@"fun.motionBlur"],
+        [self toggleRow:CLDMd() ? @"animation" : @"wind" title:CLDL(@"Моушен блюр") subtitle:CLDL(@"размытие в движении при быстрой прокрутке") key:@"fun.motionBlur"],
         // 2.1.48 (owner): a second loading animation, the logo's cloud in the wind
-        [self valueRow:@"cloud" title:CLDL(@"Анимация загрузки") value:[self nameIn:@[CLDL(@"Фигуры"), CLDL(@"Облачко на ветру")] at:[CLDSettings.shared integerForKey:@"loader.style"]] tap:^{
+        [self valueRow:CLDMd() ? @"animation" : @"cloud" title:CLDL(@"Анимация загрузки") value:[self nameIn:@[CLDL(@"Фигуры"), CLDL(@"Облачко на ветру")] at:[CLDSettings.shared integerForKey:@"loader.style"]] tap:^{
             [CLDSheet showOptionsFrom:ws title:CLDL(@"Анимация загрузки") options:@[CLDL(@"Фигуры: форма меняется и крутится"), CLDL(@"Облачко на ветру: облако из логотипа качается на ветру")] swatches:nil
                              selected:[CLDSettings.shared integerForKey:@"loader.style"] onPick:^(NSInteger i) {
                 [CLDSettings.shared setInteger:i forKey:@"loader.style"];
@@ -7987,10 +7961,10 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
         CLDRowView *what = [self linkRow:@"bell.badge" title:CLDL(@"Какие уведомления приходят")
                                 subtitle:CLDL(@"лайки, комментарии, подписчики, упоминания") tap:^{ CLDOpenNotifyMenu(ws); }];
         what.detail = CLDL(@"Плитки скрывают лайки, комментарии, подписчиков и упоминания в «Активности». Пуши, которые TikTok присылает, когда приложение закрыто, выбираются в его собственных настройках — ссылка там же.");
-        [self addSection:(CLDDesignerLook() ? CLDL(@"Чаты") : CLDL(@"Уведомления")) rows:@[
-            what,
-            [self linkRow:@"gearshape" title:CLDL(@"Уведомления в iOS") subtitle:CLDL(@"звук, баннеры, значок на иконке") tap:^{ CLDOpenSystemNotificationSettings(); }],
-        ]];
+        CLDRowView *ios = [self linkRow:@"gearshape" title:CLDL(@"Уведомления в iOS") subtitle:CLDL(@"звук, баннеры, значок на иконке")
+                                    tap:^{ CLDOpenSystemNotificationSettings(); }];
+        if (CLDLg()) [self addSection:CLDL(@"Чаты") rows:@[[self groupRow:CLDL(@"Уведомления")], [self mdOwnRows:@"pushes"][0], ios]];
+        else [self addSection:(CLDDesignerLook() ? CLDL(@"Чаты") : CLDL(@"Уведомления")) rows:@[what, ios]];
     }
 
     if (CLDDesignerLook() && self.page && !CLDMd()) [self addSection:CLDL(@"Смифняфки") rows:@[   // 15.12 (the designer's «Смифняфки»)
@@ -8006,7 +7980,7 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
         alarmRow,
     ]];
     else [self addSection:CLDL(@"Смифняфки") rows:@[
-        [self toggleRow:@"sparkles" title:CLDL(@"Невесомость") subtitle:CLDL(@"встряхни — интерфейс поплывёт, ещё раз — вернётся") key:@"fun.zeroG"],
+        [self toggleRow:CLDMd() ? @"arrow.up.and.down.and.arrow.left.and.right" : @"sparkles" title:CLDL(@"Невесомость") subtitle:CLDL(@"встряхни — интерфейс поплывёт, ещё раз — вернётся") key:@"fun.zeroG"],
         [self toggleRow:@"hare" title:CLDL(@"Конаты") subtitle:CLDL(@"прыгают по экрану, прячутся, когда печатаешь") key:@"feature.konata"],
         [self linkRow:@"slider.horizontal.3" title:CLDL(@"Настройки конат") subtitle:CLDL(@"сколько, где ходят, касания, размер, звук, картинка")
                   tap:^{
@@ -8304,7 +8278,7 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
     [thanks.heightAnchor constraintEqualToConstant:56].active = YES;
     thanks.accessibilityLabel = CLDL(@"Благодарности");
     thanks.isAccessibilityElement = YES;
-    thanks.onTap = ^{ [ws openSection:CLDL(@"Пожертвования") from:nil]; };
+    thanks.onTap = ^{ [ws openThanks]; };
 
     const CGFloat top[4] = { 28, 28, 6, 6 };
     CLDCornerBox *ver = [[CLDCornerBox alloc] initWithCorners:top fill:card];
@@ -8488,6 +8462,7 @@ static void CLDSwitchesIn(UIView *v, NSString *name, void (^each)(CLDSealToggle 
     [self searchDone];
 }
 - (void)searchSettled {
+    if (CLDMd()) { _searchAsked = CLDFold(self.search.text ?: @""); [self paintSearchGo]; }   // the results come as you type
     BOOL now = CLDFold(self.search.text ?: @"").length > 0;
     if (now != _wasSearching) {
         _wasSearching = now;
@@ -8554,7 +8529,7 @@ static void CLDSetHidden(UIView *v, BOOL hidden) { if (v.hidden != hidden) v.hid
                 sectionHit = q.length && CLDHasWords(CLDFoldedOf(v), words);
                 continue;
             }
-            if (md && (v == _heroHeader || v == _heroView || v.tag == kFoundTag)) continue;
+            if (md && (v == _heroHeader || v == _heroView)) continue;
             if (v == _searchBar || v == _searchNone) continue;   // 21.12: the bar and the empty state are the search's own
             if (![v isKindOfClass:CLDSurfaceView.class]) { CLDSetHidden(v, q.length > 0); continue; }
             UIStackView *rows = nil;
@@ -8592,7 +8567,6 @@ static void CLDSetHidden(UIView *v, BOOL hidden) { if (v.hidden != hidden) v.hid
             row.tileTop = i == 0 ? 24 : 4;
             row.tileBottom = i + 1 == all.count ? 24 : 4;
         }];
-        if (md) for (UIView *v in self.stack.arrangedSubviews) if (v.tag == kFoundTag) CLDSetHidden(v, !found);
     }];
     if (q.length && !found) CLDLog(@"menu search: nothing for «%@»", q);
     // 21.12: a short «Ничего не найдено» where the results would be
@@ -8624,6 +8598,20 @@ static void CLDSetHidden(UIView *v, BOOL hidden) { if (v.hidden != hidden) v.hid
     id v = [CLDSettings.shared objectForKey:[@"ghost." stringByAppendingString:k]];
     if (!v && [k isEqualToString:@"views"]) return NO;
     return !v || [v boolValue];
+}
+- (NSArray<CLDRowView *> *)ghostSwitches {
+    NSArray<NSString *> *names = [self ghostKindNames], *kinds = [self ghostKinds];
+    NSArray<NSString *> *pics = @[@"envelope.open", @"ellipsis.bubble", @"person.wave.2", @"circle.dashed", @"person.crop.circle", @"play.rectangle"];
+    NSMutableArray<CLDRowView *> *out = [NSMutableArray array];
+    for (NSUInteger i = 0; i < kinds.count; i++) {
+        NSString *key = [@"ghost." stringByAppendingString:kinds[i]];
+        CLDRowView *r = [[CLDRowView alloc] initWithSymbol:CLDMd() ? @"eye_open" : pics[i] title:names[i] subtitle:nil trailing:CLDTrailingToggle];
+        r.on = [self ghostKindOn:kinds[i]];
+        [r needs:@"feature.ghost"];
+        r.onToggle = ^(BOOL yes) { [CLDSettings.shared setBoolFromTouch:yes forKey:key]; };
+        [out addObject:r];
+    }
+    return out;
 }
 - (NSString *)ghostSummary {
     NSUInteger on = 0;
@@ -10096,12 +10084,9 @@ extern NSInteger CLDBadgeFrameKind(NSString *bid);
     CLDM3Picture *pic = [self mdPicture:CLDM3PicFont];
     CLDNickFontGrid *grid = [[CLDNickFontGrid alloc] initWithName:[self mdMyName] ids:ids held:held worn:worn()];
     [grid.heightAnchor constraintEqualToConstant:[grid heightForWidth:0]].active = YES;
-    [self mdPut:pic gap:0];
-    [self mdPut:grid gap:20];
-    if (held.count < ids.count) {
-        UILabel *note = [self mdNote:CLDL(@"Шрифты доступны по коду или за поддержку SkyTok.")];
-        [self mdPut:note gap:14];
-    }
+    [self mdPut:[self cardWithRows:@[[self previewRow:pic height:pic.height]]] gap:8];
+    [self mdPut:grid gap:12];
+    if (held.count < ids.count) [self mdPut:[self mdNote:CLDL(@"Шрифты доступны по коду или за поддержку SkyTok.")] gap:12];
     __weak typeof(self) ws = self;
     __weak CLDNickFontGrid *wg = grid;
     __weak CLDM3Picture *wpic = pic;
@@ -10716,13 +10701,26 @@ void CLDLockCreateCode(void (^done)(NSString *code));
     note.layer.shadowOpacity = 0.25;
     note.layer.shadowRadius = 12;
     note.layer.shadowOffset = CGSizeMake(0, 5);
+    // Material: Google's snackbar — the inverse surface, corners of 4, words of 14 on it, 16 in, 48 high at the least
+    BOOL md = CLDMd();
+    UIColor *ink = md ? [t role:CLDRoleSurface] : t.textPrimary, *quiet = md ? ink : t.textMuted;
+    if (md) {
+        CLDWear(note, CLDRoleOnSurface, -1);
+        note.layer.cornerRadius = 4;
+        note.layer.shadowOpacity = 0.2;
+        note.layer.shadowRadius = 8;
+        note.layer.shadowOffset = CGSizeMake(0, 4);
+        [note.heightAnchor constraintGreaterThanOrEqualToConstant:48].active = YES;
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, text.length ? [NSString stringWithFormat:@"%@. %@", title, text] : title);
+    }
     UILabel *l = [UILabel new];
     l.translatesAutoresizingMaskIntoConstraints = NO;
     l.numberOfLines = 5;
     NSMutableAttributedString *a = [[NSMutableAttributedString alloc] initWithString:title ?: @""
-        attributes:@{NSFontAttributeName: [t menuFontOfSize:15 weight:UIFontWeightBold], NSForegroundColorAttributeName: t.textPrimary}];
+        attributes:@{NSFontAttributeName: md ? [t menuFontOfSize:14 weight:text.length ? UIFontWeightMedium : UIFontWeightRegular] : [t menuFontOfSize:15 weight:UIFontWeightBold],
+                     NSForegroundColorAttributeName: ink}];
     if (text.length) [a appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n" stringByAppendingString:text]
-        attributes:@{NSFontAttributeName: [t menuFontOfSize:13.5 weight:UIFontWeightRegular], NSForegroundColorAttributeName: t.textMuted}]];
+        attributes:@{NSFontAttributeName: [t menuFontOfSize:md ? 14 : 13.5 weight:UIFontWeightRegular], NSForegroundColorAttributeName: quiet}]];
     l.attributedText = a;
     [note addSubview:l];
     [self.view addSubview:note];
@@ -10732,18 +10730,17 @@ void CLDLockCreateCode(void (^done)(NSString *code));
         [note.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16],
         [note.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16],
         [note.bottomAnchor constraintEqualToAnchor:foot constant:-10],
-        [l.leadingAnchor constraintEqualToAnchor:note.leadingAnchor constant:18],
-        [l.trailingAnchor constraintEqualToAnchor:note.trailingAnchor constant:-18],
-        [l.topAnchor constraintEqualToAnchor:note.topAnchor constant:13],
-        [l.bottomAnchor constraintEqualToAnchor:note.bottomAnchor constant:-13],
+        [l.leadingAnchor constraintEqualToAnchor:note.leadingAnchor constant:md ? 16 : 18],
+        [l.trailingAnchor constraintEqualToAnchor:note.trailingAnchor constant:md ? -16 : -18],
+        [l.topAnchor constraintEqualToAnchor:note.topAnchor constant:md ? 14 : 13],
+        [l.bottomAnchor constraintEqualToAnchor:note.bottomAnchor constant:md ? -14 : -13],
     ]];
     [self.view layoutIfNeeded];
     note.transform = CGAffineTransformMakeTranslation(0, 60);
     note.alpha = 0;
-    [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0.3 options:UIViewAnimationOptionAllowUserInteraction
-                     animations:^{ note.transform = CGAffineTransformIdentity; note.alpha = 1; } completion:nil];
+    CLDMove(CLDSpringDefault, 0.45, 0.85, ^{ note.transform = CGAffineTransformIdentity; note.alpha = 1; }, nil);
     [note addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(sayAway:)]];
-    NSTimeInterval stay = MIN(6, MAX(2.4, 1.6 + (title.length + text.length) * 0.035));
+    NSTimeInterval stay = MIN(md ? 10 : 6, MAX(md ? 4 : 2.4, 1.6 + (title.length + text.length) * 0.035));
     __weak UIView *wn = note;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(stay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         UIView *n = wn;
@@ -10753,8 +10750,7 @@ void CLDLockCreateCode(void (^done)(NSString *code));
 - (void)sayAway:(id)sender {
     UIView *n = [sender isKindOfClass:UIGestureRecognizer.class] ? ((UIGestureRecognizer *)sender).view : sender;
     if (![n isKindOfClass:UIView.class] || !n.superview) return;
-    [UIView animateWithDuration:0.2 animations:^{ n.alpha = 0; n.transform = CGAffineTransformMakeTranslation(0, 30); }
-                     completion:^(__unused BOOL f) { [n removeFromSuperview]; }];
+    CLDMove(CLDSpringEffect, 0.2, 1, ^{ n.alpha = 0; n.transform = CGAffineTransformMakeTranslation(0, 30); }, ^{ [n removeFromSuperview]; });
 }
 
 #pragma mark - Перезапуск (16.12)
@@ -10823,10 +10819,7 @@ static const void *kRestartBarKey = &kRestartBarKey;
     if (!want) {
         if (!bar) return;
         objc_setAssociatedObject(self, kRestartBarKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
-            bar.transform = CGAffineTransformMakeTranslation(0, 140);
-            bar.alpha = 0;
-        } completion:^(__unused BOOL f) { [bar removeFromSuperview]; }];
+        CLDMove(CLDSpringEffect, 0.22, 1, ^{ bar.transform = CGAffineTransformMakeTranslation(0, 140); bar.alpha = 0; }, ^{ [bar removeFromSuperview]; });
         [self setRestartInset:0];
         return;
     }
@@ -10884,11 +10877,7 @@ static const void *kRestartBarKey = &kRestartBarKey;
         [self.view layoutIfNeeded];
         bar.transform = CGAffineTransformMakeTranslation(0, 140);
         bar.alpha = 0;
-        [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.4
-                            options:UIViewAnimationOptionAllowUserInteraction animations:^{
-            bar.transform = CGAffineTransformIdentity;
-            bar.alpha = 1;
-        } completion:nil];
+        CLDMove(CLDSpringDefault, 0.55, 0.82, ^{ bar.transform = CGAffineTransformIdentity; bar.alpha = 1; }, nil);
         [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeWarning];
     }
     [self.view bringSubviewToFront:bar];
@@ -11138,16 +11127,7 @@ static const void *kRestartBarKey = &kRestartBarKey;
     [self rebuild];
 }
 
-// Closing plays the opening backwards.
-- (void)cldClose {
-    UIView *nv = self.navigationController.view;
-    nv.layer.cornerRadius = MAX(CLDScreenCornerRadius(), 34);
-    nv.layer.cornerCurve = kCACornerCurveContinuous;
-    nv.layer.masksToBounds = YES;
-    [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
-        nv.alpha = 0;
-        nv.transform = CGAffineTransformMakeScale(0.88, 0.88);
-    } completion:^(__unused BOOL f) { [self dismissViewControllerAnimated:NO completion:nil]; }];
-}
+// Closing plays the opening backwards (CLDMenuTurn).
+- (void)cldClose { [self.navigationController dismissViewControllerAnimated:YES completion:nil]; }
 
 @end

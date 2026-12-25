@@ -12,8 +12,15 @@
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 #import "CLDRegistry.h"
+#import "CLDWhose.h"
 #import "CLDBadgeView.h"
 #import "CLDTheme.h"
+
+UIColor *CLDNickPaint(CGSize text, CGFloat from, CLDUserStyle *style);   // CLDBadgeHook.x
+UIFont *CLDNickFont(NSString *fid, CGFloat size);                        // CLDNickFont.m
+CGFloat CLDNickFontScale(NSString *fid);
+BOOL CLDNickFontIs(NSString *fontName);
+CGFloat CLDLettersSize(UIFont *f);
 
 static __thread BOOL gInNotice = NO;
 
@@ -68,23 +75,6 @@ static BOOL CLDInNoticeRowWalk(UIView *v) {
     return NO;
 }
 
-static UIImage *CLDGradientImage(CGSize size, uint32_t c1, uint32_t c2) {
-    if (size.width < 1 || size.height < 1) return nil;
-    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
-    fmt.opaque = NO;
-    return [[[UIGraphicsImageRenderer alloc] initWithSize:size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *rc) {
-        CGFloat locs[2] = {0, 1};
-        // Plain CoreGraphics colours: UIColor factories go through the accent tint (0.69, red nicks).
-        CGFloat comps[8] = { ((c1 >> 16) & 0xFF) / 255.0, ((c1 >> 8) & 0xFF) / 255.0, (c1 & 0xFF) / 255.0, 1,
-                             ((c2 >> 16) & 0xFF) / 255.0, ((c2 >> 8) & 0xFF) / 255.0, (c2 & 0xFF) / 255.0, 1 };
-        CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
-        CGGradientRef g = CGGradientCreateWithColorComponents(sp, comps, locs, 2);
-        CGContextDrawLinearGradient(rc.CGContext, g, CGPointZero, CGPointMake(size.width, 0), 0);
-        CGGradientRelease(g);
-        CGColorSpaceRelease(sp);
-    }];
-}
-
 // 23.12: a badge in a notice's text is the very picture that stands beside a name elsewhere (CLDBadgeShot): the text's size
 // tall, its own proportions, its foot on the foot of the line. While its own picture loads its sign stands there; the row
 // is styled again once the picture is here.
@@ -120,14 +110,25 @@ static void CLDStyleNoticeLabel(UIView *l) {
     @try { was = [l valueForKey:@"attributedText"]; } @catch (__unused NSException *e) {}
     NSMutableAttributedString *clean = [was isKindOfClass:NSAttributedString.class] ? CLDWithoutOurBadges(was) : nil;
     if (clean) text = clean.string;
-    // The longest leading run of words (≤ 6) that is a styled account's name — a cheap lookup
-    // first; the walk up the view tree only when a name matched (0.49 optimisation).
+    // 24.12 (Saved 337738: «градиент у них появляется не их»): the people of the notice itself say whose name the sentence
+    // starts with. The first words alone, as before, gave «Аня Иванова …» the colours of a styled «Аня».
     NSString *name = nil, *uid = nil;
-    if ((uid = [CLDRegistry.shared uidForDisplayName:text])) name = text;
-    NSArray *words = [text componentsSeparatedByString:@" "];
-    for (NSUInteger n = MIN(words.count - 1, (NSUInteger)6); !uid && n >= 1; n--) {
-        NSString *cand = [[words subarrayWithRange:NSMakeRange(0, n)] componentsJoinedByString:@" "];
-        if ((uid = [CLDRegistry.shared uidForDisplayName:cand])) name = cand;
+    NSRange nr = NSMakeRange(NSNotFound, 0);
+    BOOL anyone = NO;
+    uid = CLDWhoseSentence(l, text, &nr, &anyone);
+    if (uid) name = [text substringWithRange:nr];
+    else if (!anyone) {
+        // Rows whose people cannot be read: the longest leading run of words (≤ 6) that is a styled account's own nickname and
+        // that the next word does not go on with (a surname).
+        NSArray *words = [text componentsSeparatedByString:@" "];
+        for (NSUInteger n = MIN(words.count, (NSUInteger)6); !uid && n >= 1; n--) {
+            NSString *cand = [[words subarrayWithRange:NSMakeRange(0, n)] componentsJoinedByString:@" "];
+            NSString *next = n < words.count ? words[n] : nil;
+            if (next.length && ![NSCharacterSet.lowercaseLetterCharacterSet characterIsMember:[next characterAtIndex:0]]) continue;
+            if ((uid = [CLDRegistry.shared uidForNickname:cand])) { name = cand; nr = NSMakeRange(0, cand.length); }
+        }
+        static int told;
+        if (uid && told++ < 4) CLDLog(@"notice names: no account to read in %@ / %@, taken by the nickname", NSStringFromClass(l.superview.class), NSStringFromClass(l.superview.superview.class));
     }
     if (!uid || !CLDInNoticeRow(l)) return;
     CLDUserStyle *style = uid ? [CLDRegistry.shared styleForUID:uid] : nil;
@@ -136,36 +137,39 @@ static void CLDStyleNoticeLabel(UIView *l) {
     UIFont *font = [out attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
     if (![font isKindOfClass:UIFont.class]) { @try { font = [l valueForKey:@"font"]; } @catch (__unused NSException *e) {} }
     if (![font isKindOfClass:UIFont.class]) font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-    NSRange nr = NSMakeRange(0, name.length);
+    if (CLDNickFontIs(font.fontName)) font = [font fontWithSize:CLDLettersSize(font)];   // styled before: the sentence's own size
+    CGFloat w = l.bounds.size.width;
+    NSInteger lines = [l isKindOfClass:UILabel.class] ? ((UILabel *)l).numberOfLines : 0;
+    CGFloat (^tall)(NSAttributedString *) = ^CGFloat(NSAttributedString *t) {
+        return ceil([t boundingRectWithSize:CGSizeMake(w, CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin context:nil].size.height);
+    };
+    CGFloat plain = w > 20 ? tall(out) : 0;
+    // 24.12: the name in its holder's font, as everywhere else, where the sentence keeps its lines with it
+    if (style.nickFont.length && [l isKindOfClass:UILabel.class]) {
+        NSMutableAttributedString *dressed = [out mutableCopy];
+        __block BOOL any = NO;
+        [out enumerateAttribute:NSFontAttributeName inRange:nr options:0 usingBlock:^(id v, NSRange r, __unused BOOL *stop) {
+            UIFont *had = [v isKindOfClass:UIFont.class] ? v : font;
+            if (CLDNickFontIs(had.fontName) || [had.fontName containsString:@"moji"]) return;   // on already; an emoji of the mod's emoji font
+            UIFont *f = CLDNickFont(style.nickFont, had.pointSize * CLDNickFontScale(style.nickFont));
+            if (!f) return;
+            [dressed addAttribute:NSFontAttributeName value:f range:r];
+            any = YES;
+        }];
+        if (any && (w <= 20 || lines == 0 || tall(dressed) <= plain + 4)) {
+            out = dressed;
+            plain = MAX(plain, w > 20 ? tall(out) : 0);
+        }
+    }
     UIColor *nick = nil;
     if (style.hasNickColor) {
-        CGSize sz = [name sizeWithAttributes:@{NSFontAttributeName: font}];
-        // The picture reaches past the name (last colour held): a pattern colour repeats, and the
-        // label's other lines / a wider text must not show the gradient starting over (0.73 rule).
-        UIImage *grad = CLDGradientImage(CGSizeMake(ceil(sz.width) + 600, ceil(MAX(font.lineHeight, l.bounds.size.height))),
-                                         style.nickHex, style.nickGradient ? style.nickHex2 : style.nickHex);
-        if (grad && style.nickGradient) {
-            // Gradient across the NAME only, then held: redraw with the end colour after the name.
-            UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
-            fmt.opaque = NO;
-            CGSize gs = grad.size;
-            CGFloat nameW = ceil(sz.width);
-            uint32_t c1 = style.nickHex, c2 = style.nickHex2;
-            grad = [[[UIGraphicsImageRenderer alloc] initWithSize:gs format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *rc) {
-                CGFloat comps[8] = { ((c1 >> 16) & 0xFF) / 255.0, ((c1 >> 8) & 0xFF) / 255.0, (c1 & 0xFF) / 255.0, 1,
-                                     ((c2 >> 16) & 0xFF) / 255.0, ((c2 >> 8) & 0xFF) / 255.0, (c2 & 0xFF) / 255.0, 1 };
-                CGFloat locs[2] = {0, 1};
-                CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
-                CGGradientRef g = CGGradientCreateWithColorComponents(sp, comps, locs, 2);
-                CGContextDrawLinearGradient(rc.CGContext, g, CGPointZero, CGPointMake(nameW, 0), kCGGradientDrawsAfterEndLocation);
-                CGGradientRelease(g);
-                CGColorSpaceRelease(sp);
-            }];
-        }
-        if (grad) {
-            nick = [UIColor colorWithPatternImage:grad];
-            [out addAttribute:NSForegroundColorAttributeName value:nick range:nr];
-        }
+        // From the name's first letter to its last, with all its colours (24.12: one of three and more was drawn by its ends
+        // alone). The last colour is held after the name, so no other line or word shows the gradient starting over.
+        CGSize sz = [out attributedSubstringFromRange:nr].size;
+        CGFloat before = nr.location ? [out attributedSubstringFromRange:NSMakeRange(0, nr.location)].size.width : 0;
+        if (w > 20 && before + sz.width > w) before = 0;   // the name is on a later line, which starts at the edge
+        nick = CLDNickPaint(CGSizeMake(sz.width, MAX(font.lineHeight, l.bounds.size.height)), before, style);
+        if (nick) [out addAttribute:NSForegroundColorAttributeName value:nick range:nr];
     }
     // Badges as pictures after the name (UILabel draws attachments).
     // 2.1.127 (owner 10.12, DM dump: «sěcreþ ￼ ￼ ￼ ￼ опубликовал(-а)» in a box TikTok measured without them — the action was cut
@@ -184,12 +188,6 @@ static void CLDStyleNoticeLabel(UIView *l) {
             [one appendAttributedString:[NSAttributedString attributedStringWithAttachment:a]];
             [pics addObject:one];
         }
-        CGFloat w = l.bounds.size.width;
-        NSInteger lines = ((UILabel *)l).numberOfLines;
-        CGFloat (^tall)(NSAttributedString *) = ^CGFloat(NSAttributedString *t) {
-            return ceil([t boundingRectWithSize:CGSizeMake(w, CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin context:nil].size.height);
-        };
-        CGFloat plain = w > 20 ? tall(out) : 0;
         for (NSUInteger take = pics.count; take > 0; take--) {
             NSMutableAttributedString *row = [NSMutableAttributedString new];
             for (NSUInteger i = 0; i < take; i++) [row appendAttributedString:pics[i]];
@@ -223,6 +221,13 @@ static void CLDKeepNoticeNick(UILabel *l) {
     gInNotice = NO;
 }
 
+// 24.12: TikTok wrote other words: what was done to the old ones is over. The old name's colours were kept with their place in
+// the text and went onto whoever the reused row showed next, as soon as TikTok set a colour.
+static void CLDForgetNotice(UIView *l) {
+    if (objc_getAssociatedObject(l, kNoticeNickKey)) objc_setAssociatedObject(l, kNoticeNickKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (objc_getAssociatedObject(l, kNoticeDoneKey)) objc_setAssociatedObject(l, kNoticeDoneKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
+
 %hook UILabel
 - (void)didMoveToWindow {
     %orig;
@@ -235,12 +240,16 @@ static void CLDKeepNoticeNick(UILabel *l) {
 }
 - (void)setText:(NSString *)t {
     %orig;
-    if (gInNotice || !((UIView *)self).window || t.length < 2) return;
+    if (gInNotice) return;
+    CLDForgetNotice((UIView *)self);
+    if (!((UIView *)self).window || t.length < 2) return;
     @try { CLDStyleNoticeLabel((UIView *)self); } @catch (__unused NSException *e) {}
 }
 - (void)setAttributedText:(NSAttributedString *)t {
     %orig;
-    if (gInNotice || !((UIView *)self).window) return;
+    if (gInNotice) return;
+    CLDForgetNotice((UIView *)self);
+    if (!((UIView *)self).window) return;
     @try { CLDStyleNoticeLabel((UIView *)self); } @catch (__unused NSException *e) {}
 }
 %end
@@ -252,7 +261,9 @@ static void CLDKeepNoticeNick(UILabel *l) {
 }
 - (void)setAttributedText:(NSAttributedString *)t {
     %orig;
-    if (gInNotice || !((UIView *)self).window) return;
+    if (gInNotice) return;
+    CLDForgetNotice((UIView *)self);
+    if (!((UIView *)self).window) return;
     @try { CLDStyleNoticeLabel((UIView *)self); } @catch (__unused NSException *e) {}
 }
 %end

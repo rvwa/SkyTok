@@ -6,6 +6,13 @@
 // The press: 0.985 in 110 ms, back in 140 (0.2, 0, 0, 1), a wave from the finger in the words' colour. Liquid Glass has no wave.
 @interface CLDPressControl : UIControl
 @property (nonatomic, strong) UIColor *waveInk;   // the text's colour by default
+// 25.12 (owner: «анимации в стиле md3 expressive»; Google's shape morph): while the finger holds it, a Material 3 control's
+// corners go to this, on the fast spatial spring (0: the shape stays). One that draws its own shape asks cornerNow: for each
+// corner in reshape; the others have the layer's radius moved.
+@property (nonatomic) CGFloat heldRadius;
+- (void)restAt:(CGFloat)radius;   // the layer's radius while nobody holds it, also when it changes under the finger
+- (CGFloat)cornerNow:(CGFloat)rest;
+- (void)reshape;
 @end
 
 // The picture's fade on a tile of this colour, top and bottom.

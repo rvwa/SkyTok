@@ -1146,8 +1146,9 @@ static NSString *CLDExtensionIn(NSString *stack) {
             NSString *stack = CLDSystemStack(c.callStackTree), *other = CLDExtensionIn(stack);
             if (other) { CLDLog(@"reports: a crash of %@, a process of its own, is not TikTok's", other); continue; }
             if (n++ >= 2) break;
-            NSString *t = [NSString stringWithFormat:@"system: signal %@, exception %@ code %@, %@ (TikTok %@, %@)\n%@", c.signal, c.exceptionType,
-                           c.exceptionCode, c.terminationReason ?: @"no reason given", c.applicationVersion, c.metaData.osVersion, stack];
+            // 24.12: the addresses belong to the build that ran then. Reports from 2.4 carried the crashes of 2.4.1 and read as its own.
+            NSString *t = [NSString stringWithFormat:@"system: signal %@, exception %@ code %@, %@ (TikTok %@, %@, the run before was build %d)\n%@", c.signal, c.exceptionType,
+                           c.exceptionCode, c.terminationReason ?: @"no reason given", c.applicationVersion, c.metaData.osVersion, before ? (int)before->build : 0, stack];
             if (mine || !sameBuild || c.signal.intValue == SIGKILL) { CLDSendReport(@"crash", t); continue; }
             NSString *file = CLDCrashPath([NSString stringWithFormat:@"crash-%.0f-system%lu.txt", NSDate.date.timeIntervalSince1970, (unsigned long)n]);
             [NSFileManager.defaultManager createDirectoryAtPath:CLDCrashQueueDir() withIntermediateDirectories:YES attributes:nil error:nil];

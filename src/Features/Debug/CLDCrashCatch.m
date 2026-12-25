@@ -565,7 +565,10 @@ static void CLDOnException(NSException *e) {
         } @catch (__unused NSException *x) {}
         gWriting = 0;
     }
-    if (gPrevExc && gPrevExc != CLDOnException) gPrevExc(e);
+    // 24.12 (a crash report: the stack was this and TikTok's reporter by turns until it ran out): each of the two keeps the other as
+    // «the one before». The chain is walked once.
+    static volatile int walked;
+    if (gPrevExc && gPrevExc != CLDOnException && !__atomic_exchange_n(&walked, 1, __ATOMIC_SEQ_CST)) gPrevExc(e);
 }
 
 static void CLDInstallException(void) {

@@ -361,7 +361,10 @@ static CLDBand CLDIconBand(UIImage *img) {
     NSNumber *cached = objc_getAssociatedObject(img, kBandKey);
     if (cached) return (CLDBand)cached.intValue;
     CLDBand band = CLDBandNone;
-    CGImageRef cg = img.CGImage;
+    // 24.12 (a crash report, «scale must be > 0»): an icon of the catalog with no scale is drawn by CoreUI on the first look at its
+    // pixels, and that throws
+    CGImageRef cg = NULL;
+    if (img.scale > 0 && img.size.width > 0 && img.size.height > 0) @try { cg = img.CGImage; } @catch (__unused NSException *e) { cg = NULL; }
     size_t w = cg ? CGImageGetWidth(cg) : 0, hgt = cg ? CGImageGetHeight(cg) : 0;
     if (cg && w && hgt && w <= 320 && hgt <= 320) {
         enum { N = 12 };
@@ -437,6 +440,10 @@ static id CLDTintWrap(id self, SEL _cmd, long a, long b, long c, long d, long e,
     if (!named || ![raw isKindOfClass:UIColor.class]) return CLDTintAny(raw);
     id name = (__bridge id)(void *)a;
     if (![name isKindOfClass:NSString.class]) return CLDTintAny(raw);
+    // 24.12 (Saved 337739: the play counts on the covers «не видно»): TikTok names the colours that lie on a picture (white
+    // words, black shades: TUXColorUIImageOverlay…, the older Const…) and gives them alike in both themes. A theme took them
+    // for a page's words and ground: white came out as its own ink, a black shade as its lighter ground.
+    if ([(NSString *)name containsString:@"ImageOverlay"] || [(NSString *)name hasPrefix:@"Const"]) return raw;
     // A colour of TikTok's theme, by its name. Always wrapped, so what is chosen later reaches the views TikTok already holds.
     // In turn: the colour picked for its role; a theme's step between the ground and the words; the accent's tones.
     // Dark theme (owner 0.42, photo 3 — profile on black with a green accent): TikTok's background tokens (BGPrimary #121212,
@@ -567,11 +574,39 @@ static NSUInteger CLDSwapPlain(UIView *v) {
     }
     return n;
 }
+// 24.12 (Saved 337448: «вырисовывается квадрат, если менять оформление» — «Ваша история» kept the old accent's page tone): a
+// black page surface takes the accent's deep tone in the layer hook, and nothing told it later that the tone was ours: the
+// walk below knew only marked colours, and only for 2 s after the change, when the inbox may not be on screen at all.
+// The view keeps what TikTok gave it next to what it was shown with; any later walk brings the tone up to date.
+static const void *kPlainKey = &kPlainKey;
+static void CLDPlainKeep(UIView *v, CGColorRef was, UIColor *shown) {
+    objc_setAssociatedObject(v, kPlainKey, @[[UIColor colorWithCGColor:was], shown], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static BOOL CLDPlainRemap(UIView *v) {
+    NSArray<UIColor *> *kept = objc_getAssociatedObject(v, kPlainKey);
+    if (!kept || v.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark) return NO;
+    CGColorRef cur = v.layer.backgroundColor;
+    if (!cur || !CGColorEqualToColor(cur, kept[1].CGColor)) {   // TikTok has given it another colour since
+        objc_setAssociatedObject(v, kPlainKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return NO;
+    }
+    UIColor *now = CLDDarkChrome(kept[0].CGColor, v);
+    if (CGColorEqualToColor(cur, (now ?: kept[0]).CGColor)) return NO;
+    v.layer.backgroundColor = (now ?: kept[0]).CGColor;
+    if (now) CLDPlainKeep(v, kept[0].CGColor, now);
+    else objc_setAssociatedObject(v, kPlainKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return YES;
+}
 static NSUInteger CLDResyncTree(UIView *v, int depth) {
     // 24.12 (Saved 337316: «Смифняфки» dark words on a dark tile): the walk took the menu's wide lilac tile for a page left
     // light in the dark theme and painted it deep. The mod's own views have the colours they were given.
     if ([NSStringFromClass(v.class) hasPrefix:@"CLD"]) return 0;
+    // 25.12 (Saved 338630: the menu's cards were lost on its page): the root view of a screen of the mod is a plain UIView, so
+    // the walk went into the menu and laid TikTok's page tone over the menu's own, a hair away from its cards
+    UIResponder *of = v.nextResponder;
+    if ([of isKindOfClass:UIViewController.class] && [NSStringFromClass(of.class) hasPrefix:@"CLD"]) return 0;
     NSUInteger fixed = CLDSwapPlain(v);
+    if (CLDPlainRemap(v)) fixed++;
     UIColor *bg = v.backgroundColor;
     if (bg && CLDIsDynamicColor(bg)) {
         UIColor *r = [bg resolvedColorWithTraitCollection:v.traitCollection];
@@ -599,7 +634,7 @@ static NSUInteger CLDResyncTree(UIView *v, int depth) {
         if (CLDCGRGBA(v.layer.backgroundColor, c) && ((c[3] > 0.99 && c[0] < 0.04 && c[1] < 0.04 && c[2] < 0.04) ||
                                                        (c[3] >= 0.05 && c[3] <= 0.30 && c[0] > 0.95 && c[1] > 0.95 && c[2] > 0.95))) {
             UIColor *dark = CLDDarkChrome(v.layer.backgroundColor, v);
-            if (dark) { v.layer.backgroundColor = dark.CGColor; fixed++; }
+            if (dark) { CLDPlainKeep(v, v.layer.backgroundColor, dark); v.layer.backgroundColor = dark.CGColor; fixed++; }
         }
     }
     if (v.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark && v.layer.backgroundColor &&
@@ -981,6 +1016,8 @@ static NSArray *CLDDarkGradientColors(NSArray *colors, CALayer *layer) {
     if (!anyBlack) return nil;
     UIView *v = CLDHostView(layer);
     if (!v || v.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark || !CLDIsPageChrome(v)) return nil;
+    for (UIView *u = v; u; u = u.superview)   // 24.12: a shade over a cover in a grid is not a fade into the page
+        if ([u isKindOfClass:UICollectionViewCell.class]) { if (CLDClassHas(u.class, @"UserWork") || CLDClassHas(u.class, @"Aweme")) return nil; break; }
     // 0.69 (owner's profile photo + dump: the banner still ran into a BLACK band before the page):
     // the profile banner's darkening layer (TUXDarkLayerView over the banner picture) is only partly
     // opaque, so even in the page's tone the picture showed through it almost black. There the fade
@@ -1067,9 +1104,9 @@ static BOOL CLDIsPageChrome(UIView *v) {
     dispatch_once(&once2, ^{ pages = @[@"Inbox", @"Skylight", @"Profile", @"Notice", @"Notification", @"Setting", @"IMImpl", @"AWEIM"]; });
     BOOL page = NO, isMedia = NO;
     for (UIView *u = v; u && !page; u = u.superview) {
-        NSString *n = NSStringFromClass(u.class);
-        for (NSString *m in pages) if ([n containsString:m]) { page = YES; break; }
-        if (!page && !isMedia) for (NSString *m in media) if ([n containsString:m]) { isMedia = YES; break; }
+        Class c = u.class;
+        page = CLDClassHasAny(c, pages);
+        if (!page && !isMedia) isMedia = CLDClassHasAny(c, media);
     }
     BOOL ok = page || !isMedia;
     if (v.window) objc_setAssociatedObject(v, kChromeKey, @(ok), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1124,6 +1161,7 @@ static __thread BOOL gModPaint;
             // Dark theme chrome: deep accent for black, faint accent for faint white chips.
             UIColor *dark = (c[0] < 0.04 || c[0] > 0.95) ? CLDDarkChrome(color, d) : nil;
             if (dark) {
+                CLDPlainKeep((UIView *)d, color, dark);
                 CGColorRef use = dark.CGColor;
                 %orig(use);
                 return;
@@ -1178,10 +1216,7 @@ static BOOL CLDInArtworkContext(UIView *v) {
         marks = @[@"Emoji", @"Emoticon", @"Reaction", @"Sticker", @"AWEIM", @"TTKIM", @"TikTokIMImpl", @"IESIM",
                   @"ChatRoom", @"Message"];
     });
-    for (int i = 0; v && i < 14; i++, v = v.superview) {
-        NSString *n = NSStringFromClass(v.class);
-        for (NSString *m in marks) if ([n containsString:m]) return YES;
-    }
+    for (int i = 0; v && i < 14; i++, v = v.superview) if (CLDClassHasAny(v.class, marks)) return YES;
     return NO;
 }
 

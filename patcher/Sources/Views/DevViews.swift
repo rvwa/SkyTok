@@ -229,7 +229,7 @@ struct MyAppsView: View {
                 Text(a.bundle?.isEmpty == false ? a.bundle! : a.id).font(Font2.rounded(13)).foregroundColor(Palette.muted).lineLimit(1)
             }
             Spacer(minLength: 8)
-            StatusPill(text: StoreStatus.word(a.status), tint: StoreStatus.tint(a.status))
+            StatusPill(text: a.needsVersion ? T("нужна версия") : StoreStatus.word(a.status), tint: StoreStatus.tint(a.status))
         }
         .padding(16)
         .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Palette.surface))
@@ -400,7 +400,10 @@ struct EditAppView: View {
     @ViewBuilder private func content(_ a: StoreApp) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Group {
-                if a.status != "approved" {
+                if a.needsVersion {
+                    Text(T("Загрузи версию в «Новый выпуск»: без неё заявка не уходит на проверку."))
+                        .font(Font2.rounded(15, .semibold)).foregroundColor(StoreStatus.tint(a.status)).fixedSize(horizontal: false, vertical: true)
+                } else if a.status != "approved" {
                     Text(StoreStatus.word(a.status) + ((a.note ?? "").isEmpty ? "" : ": " + (a.note ?? "")))
                         .font(Font2.rounded(15, .semibold)).foregroundColor(StoreStatus.tint(a.status))
                 } else if let p = account.products.first(where: { $0.id == a.id }) {
@@ -464,7 +467,7 @@ struct EditAppView: View {
             Text(T("Модерация") + " · " + StoreStatus.word(a.status) + ((a.note ?? "").isEmpty ? "" : ": " + (a.note ?? "")))
                 .font(Font2.rounded(15, .semibold)).foregroundColor(Palette.text)
             FlowButtons {
-                if a.status != "approved" {
+                if a.status != "approved" && moderator == "owner" && !a.needsVersion {
                     Button(T("Одобрить")) { Task { await judge("approve") } }.buttonStyle(PrimaryButtonStyle(enabled: !busy))
                 }
                 if a.status == "pending" {
@@ -535,7 +538,10 @@ struct EditAppView: View {
                 HStack(spacing: 8) {
                     IPAButton(release: r.id, name: "\(a.id)-\(r.version).ipa", box: transfer)
                     if moderator != nil && (!mine || moderator == "owner") {
-                        Button(T("Выпустить")) { Task { await judgeRelease(r.id, "approve") } }.buttonStyle(PrimaryButtonStyle(enabled: !busy))
+                        // the first version goes out with the app itself
+                        if a.status == "approved" {
+                            Button(T("Выпустить")) { Task { await judgeRelease(r.id, "approve") } }.buttonStyle(PrimaryButtonStyle(enabled: !busy))
+                        }
                         Button(T("Отклонить")) { refusing = Refusal(id: r.id, title: T("Отклонить %@", r.version), release: true) }
                             .buttonStyle(SecondaryButtonStyle(tint: Palette.danger))
                     }
@@ -899,7 +905,9 @@ struct ModerationView: View {
             }
             HStack(spacing: 8) {
                 Button(T("Открыть")) { opened = a.id }.buttonStyle(SecondaryButtonStyle())
-                Button(T("Одобрить")) { Task { await judge(a.id, "approve", release: false) } }.buttonStyle(PrimaryButtonStyle(enabled: !busy))
+                if queue?.moderator == "owner" {
+                    Button(T("Одобрить")) { Task { await judge(a.id, "approve", release: false) } }.buttonStyle(PrimaryButtonStyle(enabled: !busy))
+                }
                 Button(T("Отклонить")) { refusing = .init(id: a.id, title: T("Отклонить «%@»", a.name), release: false) }
                     .buttonStyle(SecondaryButtonStyle(tint: Palette.danger))
             }

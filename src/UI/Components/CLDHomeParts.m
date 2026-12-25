@@ -2,7 +2,6 @@
 #import "CLDTouch.h"
 #import "CLDGlyph.h"
 #import "CLDHomeParts.h"
-#import "CLDM3Home.h"
 #import <objc/message.h>
 #import "CLDTheme.h"
 #import "CLDShapes.h"
@@ -142,15 +141,13 @@ UIColor *CLDArtToneInk(CLDArtTone tone) {
     CALayer *_shapes;
     UIButton *_close, *_search;
     UIControl *_pill;
-    UIImageView *_face;
+    UIImageView *_face, *_pillNote;
     CAShapeLayer *_faceMask;
     UILabel *_nick, *_status, *_name, *_ver;
     UIImageView *_logo;
     BOOL _built;
     CGFloat _skyTop, _skyBottom;
     CGFloat _pull;
-    UIView *_ring;       // 23.12 (the design package): the cookie's outline round the cloud, left of «SkyTok»
-    NSString *_version;
     CGFloat _extra, _extraFrom, _extraTo;
     CFTimeInterval _extraAt;
     CADisplayLink *_extraLink;
@@ -167,7 +164,6 @@ static const CGFloat kWave = 4.5, kWaveLen = 72;
 - (instancetype)initWithNick:(NSString *)nick status:(NSString *)status version:(NSString *)version {
     if (!(self = [super initWithFrame:CGRectZero])) return nil;
     CLDTheme *t = CLDTheme.shared;
-    _version = [version copy];
     UIColor *sky = t.accentBright;   // the accent's light tone in both themes (the header is always the sky)
     _ground = [CAGradientLayer layer];
     // 22.12 (owner: «фон одного цвета, как в маргит»): the reference's hero is one solid tone of the accent, not a fade
@@ -259,15 +255,10 @@ static const CGFloat kWave = 4.5, kWaveLen = 72;
 - (void)searchTapped { CLDHapticSelect(); if (self.onSearch) self.onSearch(); }
 - (void)setSearchOpen:(BOOL)open {
     _searchOpen = open;
-    if (self.slim) { [self barAlpha]; return; }   // Material 3: the search field stands where the bar was
-    [_search setImage:[UIImage cld_symbol:open ? @"xmark" : @"magnifyingglass" size:19 weight:UIImageSymbolWeightSemibold]
+    NSString *sym = open ? @"xmark" : @"magnifyingglass";
+    [_search setImage:self.material ? [UIImage cld_glyph:sym box:24] : [UIImage cld_symbol:sym size:19 weight:UIImageSymbolWeightSemibold]
              forState:UIControlStateNormal];
     _search.accessibilityLabel = open ? CLDL(@"Закрыть") : CLDL(@"Поиск");
-}
-- (void)barShown:(CGFloat)k { for (UIView *v in @[_close, _pill, _search]) v.alpha = k; }
-- (void)barAlpha {
-    [self barShown:_searchOpen ? 0 : 1];
-    for (UIView *v in @[_close, _pill, _search]) v.accessibilityElementsHidden = _searchOpen;
 }
 - (void)logoTapped {
     // 19.12 (the reference's heading): every tap squashes the name a little and lets it go
@@ -286,18 +277,15 @@ static const CGFloat kWave = 4.5, kWaveLen = 72;
 // The header stands in the menu's list (16 pt in from the sides, 18 pt below its top): its colour reaches past both, up
 // under the status bar and out to the screen's edges.
 static const CGFloat kListTop = 18;
-// 23.12 (the design package, frame 30): in Material 3 the top row is 46 pt high, white on the light sky and deep blue on the
-// dark one; the cloud in its cookie stands left of the name, the links lie over the sky's foot. The other designs keep their 52.
-- (BOOL)slim { return _rounded && CLDTheme.shared.design == CLDDesignMaterial; }
-- (CGFloat)barHeight { return self.slim ? 46 : 52; }
-- (CGFloat)side {
-    CGFloat own = self.slim ? 15 : 16;
-    return self.window ? CLDPageSide(self.window.bounds.size.width, own) : own;
-}
+- (BOOL)material { return _rounded && CLDTheme.shared.design == CLDDesignMaterial; }
+- (CGFloat)barHeight { return self.material ? 44 : 52; }
+- (CGFloat)side { return self.window ? CLDPageSide(self.window.bounds.size.width, 16) : 16; }
+// The brand's lines are as tall as their fonts once iOS makes the text larger.
+- (CGFloat)nameHigh { return MAX(44, ceil(_name.font.lineHeight)); }
+- (CGFloat)verHigh { return MAX(19, ceil(_ver.font.lineHeight)); }
 - (CGSize)intrinsicContentSize {
     CGFloat lift = MAX(0, self.safeTop + 6 - kListTop);
-    if (self.slim) return CGSizeMake(UIViewNoIntrinsicMetric, lift + kCLDHeroSlim);
-    if (_rounded) return CGSizeMake(UIViewNoIntrinsicMetric, lift + self.barHeight + 16 + 44 + 2 + 19 + 18);
+    if (_rounded) return CGSizeMake(UIViewNoIntrinsicMetric, lift + self.barHeight + 16 + self.nameHigh + 2 + self.verHigh + 18);
     return CGSizeMake(UIViewNoIntrinsicMetric, lift + 52 + 22 + 56 + 4 + 18 + 34 + kWave);
 }
 - (void)setRounded:(BOOL)r {
@@ -316,42 +304,38 @@ static const CGFloat kListTop = 18;
     if (r) _ver.text = [@"v" stringByAppendingString:CLDVersionString()];
     _ver.textColor = [UIColor colorWithWhite:1 alpha:r ? 0.925 : 0.92];
     if (r) [self paintRoundedSky];
-    if (self.slim) [self slimBar];
+    if (self.material) [self materialBar];
     [self invalidateIntrinsicContentSize];
     [self setNeedsLayout];
 }
-- (void)slimBar {
+// 24.12 (owner: «сделай максимально приближенно»; the reference's heroCard): one tone of the accent, the way back round, the
+// account's capsule with the nick alone, the magnifier in a 16 pt square, all three 44 high in a near-black of the accent.
+- (void)materialBar {
     CLDTheme *t = CLDTheme.shared;
-    UIColor *deep = [t role:CLDRoleDeep], *icon = [t role:CLDRoleDeepIcon], *ink = [t role:CLDRoleHeroInk];
-    [_close setImage:[UIImage cld_glyph:@"xmark" box:26] forState:UIControlStateNormal];
-    [_search setImage:[UIImage cld_glyph:@"magnifyingglass" box:26] forState:UIControlStateNormal];
-    for (UIButton *b in @[_close, _search]) { b.backgroundColor = deep; b.tintColor = icon; b.layer.cornerRadius = 23; }
-    _pill.backgroundColor = deep;
-    _pill.layer.cornerRadius = 23;
-    _face.backgroundColor = [t role:CLDRoleSelection];
-    _nick.font = [t m3FontOfSize:13.5 wght:600];
-    _nick.textColor = [t role:CLDRoleOnSurface];
-    _status.font = [t m3FontOfSize:10.5 wght:400];
-    _status.textColor = [t packageLight:0x345278 dark:0xBCCBE6];
-    _status.adjustsFontSizeToFitWidth = YES;
-    _status.minimumScaleFactor = 0.8;
-    UIFont *f = [t m3FontOfSize:34 wght:800];
+    UIColor *pill = CLDTheme.heroPill, *ink = CLDTheme.heroPillInk;
+    [_close setImage:[UIImage cld_glyph:@"arrow.left" box:24] forState:UIControlStateNormal];
+    [_search setImage:[UIImage cld_glyph:_searchOpen ? @"xmark" : @"magnifyingglass" box:24] forState:UIControlStateNormal];
+    _close.accessibilityLabel = CLDL(@"Назад");
+    _close.layer.cornerRadius = _pill.layer.cornerRadius = 22;
+    _search.layer.cornerRadius = 16;
+    for (UIButton *b in @[_close, _search]) { b.backgroundColor = pill; b.tintColor = ink; b.layer.cornerCurve = kCACornerCurveContinuous; }
+    _pill.backgroundColor = pill;
+    if (!_pillNote) {   // the reference: a note at the capsule's end, 56 pt, hardly there, cut by it
+        UIColor *sky = CLDTheme.heroGround;
+        _pillNote = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:@"music.note" box:56 top:[sky colorWithAlphaComponent:0.21] bottom:[sky colorWithAlphaComponent:0.024]]];
+        _pillNote.userInteractionEnabled = NO;
+        [_pill insertSubview:_pillNote atIndex:0];
+        _pill.clipsToBounds = YES;
+    }
+    _face.backgroundColor = CLDBlend(CLDTheme.heroGround, UIColor.whiteColor, 0.35);
+    _nick.font = [t menuFontOfSize:15 weight:UIFontWeightBold];
+    _nick.adjustsFontSizeToFitWidth = YES;
+    _nick.minimumScaleFactor = 0.8;
+    _name.font = [t menuTitleOfSize:37 weight:UIFontWeightBlack];
     _name.attributedText = [[NSAttributedString alloc] initWithString:@"SkyTok" attributes:@{
-        NSFontAttributeName: f, NSForegroundColorAttributeName: ink, NSKernAttributeName: @(-0.32) }];
-    _name.layer.shadowOpacity = 0;
-    _logo.image = [UIImage cld_glyph:@"cloud.fill" box:34];
-    UIColor *mark = [t packageLight:0x143C70 dark:0xFFFFFF];
-    _logo.tintColor = mark;
-    _logo.layer.shadowOpacity = 0;
-    [_ring removeFromSuperview];
-    _ring = CLDCookieLine(49, 12, mark);
-    [self insertSubview:_ring belowSubview:_logo];
-    _ver.text = _version;
-    _ver.font = [t m3FontOfSize:12.5 wght:600];
-    _ver.textColor = ink;
-    _ver.adjustsFontSizeToFitWidth = YES;
-    _ver.minimumScaleFactor = 0.7;
-    [self barAlpha];
+        NSFontAttributeName: _name.font, NSForegroundColorAttributeName: UIColor.whiteColor, NSKernAttributeName: @(-0.74) }];
+    _ver.font = [t menuFontOfSize:15.5 weight:UIFontWeightBlack];
+    _ver.textColor = UIColor.whiteColor;
 }
 - (void)setGroundBelow:(CGFloat)b { _groundBelow = b; [self setNeedsLayout]; }
 - (CGFloat)extra { return _extra; }
@@ -398,7 +382,8 @@ static const CGFloat kListTop = 18;
         _ground.colors = [self glassSky];   // 23.12: one hue for the sky, its shapes, the links and the tiles
         return;
     }
-    _ground.colors = @[(id)[t role:CLDRoleHeroStart].CGColor, (id)[t role:CLDRoleHeroEnd].CGColor];
+    UIColor *one = CLDTheme.heroGround;
+    _ground.colors = @[(id)one.CGColor, (id)one.CGColor];
 }
 - (void)didMoveToWindow {
     [super didMoveToWindow];
@@ -439,9 +424,8 @@ static const CGFloat kListTop = 18;
     } else if (![_waveMask animationForKey:@"cld.wave"]) _waveMask.path = [self wavePathIn:local phase:0].CGPath;
     _waveMask.frame = local;
     _shapes.frame = local;
-    if (self.slim && local.size.height > 1) _ground.startPoint = CGPointMake(0.5, 400 / local.size.height);   // the fade begins at the screen's top
     [CATransaction commit];
-    CGFloat skyTop = self.slim ? 400 : kListTop + 400 - lift;
+    CGFloat skyTop = kListTop + 400 - lift;
     if (_built && _rounded && fabs(_skyWide - local.size.width) > 0.5) {   // turned on its side: the shapes take their places anew
         _built = NO;
         for (CALayer *l in [_shapes.sublayers copy]) [l removeFromSuperlayer];
@@ -463,50 +447,42 @@ static const CGFloat kListTop = 18;
 
     CGFloat y = lift;
     CGFloat bar = self.barHeight, nx = 56, bh = 16;
-    if (self.slim) {   // 14 pt from the screen's edges: 1 out of the list's inset
-        _close.frame = CGRectMake(-1, y, 46, 46);
-        _search.frame = CGRectMake(W + 1 - 46, y, 46, 46);
-        _pill.frame = CGRectMake(51, y, W - 51 * 2, 46);
-        _face.frame = CGRectMake(5, 4, 38, 38);
-        nx = 52; bh = 14;
+    if (self.material) {   // 12 pt from the screen's edges, 4 out of the list's inset; the capsule 8 after the back, 6 before the magnifier
+        _close.frame = CGRectMake(-4, y, 44, 44);
+        _search.frame = CGRectMake(W + 4 - 44, y, 44, 44);
+        _pill.frame = CGRectMake(48, y, W + 4 - 44 - 6 - 48, 44);
+        _face.frame = CGRectMake(6, 6, 32, 32);
+        _pillNote.bounds = CGRectMake(0, 0, 56, 56);
+        _pillNote.center = CGPointMake(_pill.bounds.size.width - 30, 26);
+        _pillNote.transform = CGAffineTransformMakeRotation(10 * M_PI / 180);
+        nx = 48; bh = 14;
     } else {
         _close.frame = CGRectMake(0, y + 2, 48, 48);
         _search.frame = CGRectMake(W - 48, y + 2, 48, 48);
         _pill.frame = CGRectMake(56, y, W - 112, 52);
         _face.frame = CGRectMake(5, 5, 42, 42);
     }
-    _faceMask.path = self.slim ? [UIBezierPath bezierPathWithOvalInRect:_face.bounds].CGPath
-                               : [CLDShapes sparkPathInRect:_face.bounds lobes:9 amplitude:0.06].CGPath;
+    _faceMask.path = self.material ? [UIBezierPath bezierPathWithOvalInRect:_face.bounds].CGPath
+                                   : [CLDShapes sparkPathInRect:_face.bounds lobes:9 amplitude:0.06].CGPath;
     // the nick and the line under it (the badges, or how many there are) stand together in the middle, as tall as their font
     CGFloat room = _pill.bounds.size.width - nx - 10, nh = ceil(_nick.font.lineHeight);
-    CGFloat sh = _badges ? bh : ceil(_status.font.lineHeight), under = sh ? 1 : 0;
+    CGFloat sh = _badges ? bh : self.material ? 0 : ceil(_status.font.lineHeight), under = sh ? 1 : 0;   // Material 3: no «no badges» line
     CGFloat ny = MAX(1, round((bar - nh - under - sh) / 2));
     _nick.frame = CGRectMake(nx, ny, room, nh);
-    _status.hidden = _badges != nil;
+    _status.hidden = _badges != nil || self.material;
     _status.frame = CGRectMake(nx, ny + nh + under, room, sh);
     if (_badges) {
         CGFloat bw = [_badges respondsToSelector:@selector(widthForHeight:maxWidth:)]
             ? ((CGFloat (*)(id, SEL, CGFloat, CGFloat))objc_msgSend)(_badges, @selector(widthForHeight:maxWidth:), bh, room) : room;
         _badges.frame = CGRectMake(nx, ny + nh + under, MIN(room, bw), bh);
     }
-    if (self.slim) {   // the cookie 49 at 60 under the bar's top, the name 3 from it, the pair in the middle; the version at 113
-        CGSize ns = [_name sizeThatFits:CGSizeMake(W, 60)];
-        CGFloat x = round((W - 49 - 3 - ns.width) / 2);
-        _ring.frame = CGRectMake(x, y + 60, 49, 49);
-        _logo.hidden = NO;
-        _logo.frame = CGRectMake(x + 7, y + 67, 34, 34);
-        _name.frame = CGRectMake(x + 52, y + 86 - ceil(ns.height / 2), ns.width, ceil(ns.height));
-        CGFloat vh = ceil(_ver.font.lineHeight);
-        _ver.frame = CGRectMake(0, y + 122 - vh / 2, W, vh);
-        return;
-    }
     if (_rounded) {   // 21.12 (the reference brand: 16 under the bar, the word 37 black, the version 2 under it, 18 below)
         y += bar + 16;
         _logo.hidden = YES;
-        CGSize ns = [_name sizeThatFits:CGSizeMake(W, 48)];
-        _name.frame = CGRectMake((W - ns.width) / 2, y, ns.width, 44);
-        y += 44 + 2;
-        _ver.frame = CGRectMake(0, y, W, 19);
+        CGFloat nw = MIN(W, ceil([_name sizeThatFits:CGSizeMake(CGFLOAT_MAX, 48)].width)), nameHigh = self.nameHigh;
+        _name.frame = CGRectMake((W - nw) / 2, y, nw, nameHigh);
+        y += nameHigh + 2;
+        _ver.frame = CGRectMake(0, y, W, self.verHigh);
         return;
     }
     _logo.hidden = NO;
@@ -528,9 +504,10 @@ static const CGFloat kListTop = 18;
     UIColor *soft = [CLDBlend(base, UIColor.whiteColor, 0.45) colorWithAlphaComponent:0.22];
     if (CLDTheme.shared.design == CLDDesignGlass)   // 23.12 (Saved 336993: grey-brown shapes on a blue sky): a lighter tone of the sky itself
         cloud = soft = [[CLDTheme glassPaint:CLDPaintShape light:CLDTheme.shared.glassLight] colorWithAlphaComponent:0.42];
-    if (self.slim) {   // 23.12 (the package): white over the sky, twice as strong on the light one
-        cloud = [[UIColor alloc] initWithWhite:1 alpha:CLDTheme.shared.menuLight ? 0.36 : 0.18];
-        soft = [[UIColor alloc] initWithWhite:1 alpha:0.08];
+    if (self.material) {   // the reference's mixes, taken from the banner itself
+        UIColor *ground = CLDTheme.heroGround;
+        cloud = [CLDBlend(ground, UIColor.whiteColor, 0.58) colorWithAlphaComponent:0.23];
+        soft = [CLDBlend(ground, UIColor.whiteColor, 0.45) colorWithAlphaComponent:0.16];
     }
     struct { NSInteger lobes; CGFloat amp, fx, fy, fr; } B[] = {
         // 24.12 (owner: «мд3 формы сверху меню сделай более не резкими»): the lobes are as shallow as the reference's (its depth
@@ -769,12 +746,11 @@ static UIBezierPath *CLDCornersPath(CGRect b, const CGFloat c[4]) {
 - (void)switched {
     BOOL on = _switch.isOn;
     CLDHapticSelect();
-    [UIView animateWithDuration:0.32 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{ [self paintOn:on]; } completion:nil];
-    [UIView animateWithDuration:0.6 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0.8 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+    CLDMove(CLDSpringSlowEffect, 0.32, 1, ^{ [self paintOn:on]; }, nil);
+    CLDMove(CLDSpringFast, 0.6, 0.55, ^{
         self->_glyph.transform = CGAffineTransformRotate(self->_glyph.transform, on ? 0.12 : -0.12);
         self->_art.transform = on ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.94, 0.94);
-    } completion:nil];
+    }, nil);
     self.accessibilityValue = on ? CLDL(@"включено") : CLDL(@"выключено");
     if (_changed) _changed(on);
 }
@@ -801,12 +777,11 @@ static UIBezierPath *CLDCornersPath(CGRect b, const CGFloat c[4]) {
 - (void)setTitleSize:(CGFloat)s { _titleSize = s; [self paintOn:_switch ? _switch.isOn : YES]; [self setNeedsLayout]; }
 - (void)down {
     CLDHapticReady();
-    [UIView animateWithDuration:0.18 delay:0 usingSpringWithDamping:0.9 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{ self.transform = CGAffineTransformMakeScale(0.965, 0.965); } completion:nil];
+    CGFloat k = CLDTheme.shared.design == CLDDesignMaterial ? 0.985 : 0.965;
+    CLDMove(CLDSpringFast, 0.18, 0.9, ^{ self.transform = CGAffineTransformMakeScale(k, k); }, nil);
 }
 - (void)up {
-    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.5 initialSpringVelocity:0.6 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{ self.transform = CGAffineTransformIdentity; } completion:nil];
+    CLDMove(CLDSpringFast, 0.5, 0.5, ^{ self.transform = CGAffineTransformIdentity; }, nil);
 }
 - (void)fire {
     CLDHapticLight();
@@ -887,6 +862,7 @@ static UIBezierPath *CLDCornersPath(CGRect b, const CGFloat c[4]) {
     self.backgroundColor = fill;
     _mask = [CAShapeLayer layer];
     self.layer.mask = _mask;
+    self.heldRadius = 12;
     // 23.12: a denser coat: the banner ends halfway down the links, and a thin one was cut in two by its edge
     if (t.design == CLDDesignGlass) ink = [t inkOn:CLDGlassCoatOf(self, 24, fill, 0.86)];
     self.waveInk = ink;
@@ -924,13 +900,17 @@ static UIBezierPath *CLDCornersPath(CGRect b, const CGFloat c[4]) {
         if (ok) CLDHapticLight();   // haptics on a done action
     }];
 }
+- (void)reshape {
+    const CGFloat c[4] = { [self cornerNow:_c[0]], [self cornerNow:_c[1]], [self cornerNow:_c[2]], [self cornerNow:_c[3]] };
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    _mask.frame = self.bounds;
+    _mask.path = CLDCornersPath(self.bounds, c).CGPath;
+    [CATransaction commit];
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
-    _mask.frame = self.bounds;
-    _mask.path = CLDCornersPath(self.bounds, _c).CGPath;
-    [CATransaction commit];
+    [self reshape];
     if (_wide) {
         CGAffineTransform k = _mark.transform;
         _mark.transform = CGAffineTransformIdentity;
@@ -1001,8 +981,7 @@ static UIBezierPath *CLDCornersPath(CGRect b, const CGFloat c[4]) {
 - (void)switched {
     [CLDSettings.shared setBoolFromTouch:_switch.isOn forKey:_key];
     CLDHapticSelect();   // the change is done
-    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{ [self paint]; } completion:nil];
+    CLDMove(CLDSpringSlowEffect, 0.22, 1, ^{ [self paint]; }, nil);
 }
 - (void)paint {
     CLDTheme *t = CLDTheme.shared;

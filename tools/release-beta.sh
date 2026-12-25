@@ -29,6 +29,9 @@ if [ $FROM_STAGE = 0 ]; then
 step build;   distrobox enter skytok -- bash build/build.sh > "$L/build.log" 2>&1 || fail build "$L/build.log"; echo ok
 rm -rf build/out/SkyTokSafari.appex   # 2.1.56 (owner): no Safari extension any more
 step sign;    bash tools/sign-build.sh > "$L/sign.log" 2>&1 || fail sign "$L/sign.log"; echo ok
+# 24.12 (2.4.1 fell at every launch: a function called itself without end, and none of the 8 checks could see it)
+step selfcalls; python3 -I tools/analysis/self-calls.py src/.theos/obj/arm64/SkyTok.dylib.dSYM/Contents/Resources/DWARF/SkyTok.dylib \
+  --code src/.theos/obj/arm64/SkyTok.dylib --known tools/analysis/self-calls.known > "$L/selfcalls.log" 2>&1 || fail "functions that call themselves: a loop, or a tree walk to add to tools/analysis/self-calls.known" "$L/selfcalls.log"; tail -1 "$L/selfcalls.log"
 step repack;  distrobox enter skytok -- bash build/repack.sh "$IPA_IN" > "$L/repack.log" 2>&1 || fail repack "$L/repack.log"; echo ok
 bad=0
 for v in check-load verify-output verify-auth verify-stageb verify-stagec verify-streak verify-download verify-blur; do

@@ -20,11 +20,13 @@
 #import "CLDSurfaceView.h"
 #import "CLDSettingsViewController.h"
 #import "CLDDownloader.h"
+#import "CLDMenuTurn.h"
 
 BOOL CLDModDisabled(void);
 void CLDVersionGateShow(void);
 
-static void CLDPresentModSettings(void) {
+// `row` — what was tapped; nil for the two-finger tap
+static void CLDPresentModSettings(UIView *row) {
     if (CLDModDisabled()) { CLDVersionGateShow(); return; }   // 2.1.1: a revoked version has no menu
     UIWindow *key = nil;
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
@@ -47,8 +49,9 @@ static void CLDPresentModSettings(void) {
         @try { vc.contextAweme = [CLDDownloader findAwemeFromView:hit]; } @catch (__unused NSException *e) {}
     }
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
-    nav.modalPresentationStyle = UIModalPresentationOverFullScreen;   // the menu animates itself in
-    [top presentViewController:nav animated:NO completion:nil];
+    nav.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    [CLDMenuTurn on:nav from:row];
+    [top presentViewController:nav animated:YES completion:nil];
 }
 
 // ---- Classic sub-pages ----
@@ -61,7 +64,7 @@ static AWESettingSectionModel *CLDEntrySection(void) {
     item.type        = 0;
     item.cellType    = 26;          // disclosure row — VERIFY on-device
     item.isEnable    = YES;
-    item.cellTappedBlock = ^{ CLDPresentModSettings(); };
+    item.cellTappedBlock = ^{ CLDPresentModSettings(nil); };
 
     AWESettingSectionModel *section = [[%c(AWESettingSectionModel) alloc] init];
     section.type = 0;
@@ -227,7 +230,7 @@ static char kCLDBaseInsetKey;                // TikTok's own inset.top under our
         self->_card.alpha = h ? 0.9 : 1;
     } completion:nil];
 }
-- (void)cldTap { CLDPresentModSettings(); }
+- (void)cldTap { CLDPresentModSettings(_card); }
 @end
 
 // 2.1.31 (owner: «переделай кнопку перехода в меню мода, она должна быть как системная, прямо сверху «Управление
@@ -306,7 +309,7 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
     [super setHighlighted:h];
     [UIView animateWithDuration:0.15 animations:^{ self.card.alpha = h ? 0.6 : 1; }];
 }
-- (void)cldTap { CLDPresentModSettings(); }
+- (void)cldTap { CLDPresentModSettings(_card); }
 @end
 
 %hook IGListAdapter
@@ -489,7 +492,7 @@ static void CLDTrackTwoFinger(UIEvent *event, UIWindow *w) {
         gLastTapAt = 0;
         dispatch_async(dispatch_get_main_queue(), ^{
             [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
-            @try { CLDPresentModSettings(); } @catch (__unused NSException *e) {}
+            @try { CLDPresentModSettings(nil); } @catch (__unused NSException *e) {}
         });
     } else {
         gLastTapAt = now;

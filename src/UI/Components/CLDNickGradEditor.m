@@ -320,7 +320,7 @@ static UIBezierPath *CLDSealPath(CGRect r) {
     return self;
 }
 
-#pragma mark - Material 3 (the package's frame 10)
+#pragma mark - Material 3
 
 - (void)dressMd {
     CLDTheme *t = CLDTheme.shared;
@@ -334,15 +334,15 @@ static UIBezierPath *CLDSealPath(CGRect r) {
     [self insertSubview:_pic atIndex:0];
     _bar.layer.cornerRadius = 9;
     _mdCard = [UIView new];
-    _mdCard.layer.cornerRadius = 26;
+    _mdCard.layer.cornerRadius = 24;
     _mdCard.layer.cornerCurve = kCACornerCurveContinuous;
     CLDWear(_mdCard, CLDRoleContainer, -1);
-    [self insertSubview:_mdCard aboveSubview:_pic];
+    [self insertSubview:_mdCard atIndex:0];
     for (NSUInteger i = 0; i < _sliders.count; i++) {
         _sliders[i].md = YES;
         _sliderIcons[i].hidden = YES;
-        _sliderNames[i].font = [t m3FontOfSize:15 wght:600];
-        _sliderValues[i].font = [t m3FontOfSize:14 wght:600];
+        _sliderNames[i].font = [t menuFontOfSize:16 weight:UIFontWeightRegular];
+        _sliderValues[i].font = [t menuFontOfSize:14 weight:UIFontWeightMedium];
         CLDWear(_sliderNames[i], -1, CLDRoleOnSurface);
         CLDWear(_sliderValues[i], -1, CLDRolePrimary);
     }
@@ -362,15 +362,15 @@ static UIBezierPath *CLDSealPath(CGRect r) {
         _mdRows[i].tileFill = [t role:CLDRoleContainer];
         [self addSubview:_mdRows[i]];
     }
-    _presetTitle.font = [t m3FontOfSize:17 wght:700];
+    _presetTitle.font = [t menuFontOfSize:14 weight:UIFontWeightMedium];
     _presetTitle.accessibilityTraits = UIAccessibilityTraitHeader;
     CLDWear(_presetTitle, -1, CLDRolePrimary);
     _colorTitle.text = CLDL(@"Нажми на цвет, чтобы изменить его. Удержи, чтобы убрать.");
     for (UILabel *l in @[_colorTitle, _note]) {
-        l.font = [t m3FontOfSize:13.5 wght:420];
+        l.font = [t menuFontOfSize:13 weight:UIFontWeightRegular];
         l.numberOfLines = 0;
         l.adjustsFontSizeToFitWidth = NO;
-        CLDWear(l, -1, CLDRoleSecondaryText);
+        CLDWear(l, -1, CLDRoleOnSurfaceVariant);
     }
     _mdSave = CLDM3Button(CLDL(@"Сохранить"), YES, ^{ [ws saveTapped]; });
     _mdCancel = CLDM3Button(CLDL(@"Отмена"), NO, ^{ if (ws.onCancel) ws.onCancel(); });
@@ -385,7 +385,7 @@ static UIBezierPath *CLDSealPath(CGRect r) {
 - (void)layoutMd {
     CGFloat W = self.bounds.size.width, y = 0;
     if (W < 1) return;
-    _pic.frame = CGRectMake(0, 0, W, 148);
+    _pic.frame = CGRectMake(0, 0, W, 92);
     _previewBox.bounds = CGRectMake(0, 0, W - 32, 46);
     [_pic setNeedsLayout];
     // the band inside the picture and a dot of 30 for every colour where it sits in it
@@ -399,7 +399,7 @@ static UIBezierPath *CLDSealPath(CGRect r) {
         w.bounds = CGRectMake(0, 0, 44, 44);   // a finger's size; the dot in it is 30
         w.center = CGPointMake(side + 15 + (bw - 30) * (n > 1 ? i / (CGFloat)(n - 1) : 0.5), 103);
     }
-    y = 148 + 16;
+    y = 126;
     CGFloat line = MAX(21, ceil(_sliderNames[0].font.lineHeight)), step = line + 59, top = y;
     for (NSUInteger i = 0; i < _sliders.count; i++) {
         CGFloat vw = ceil([_sliderValues[i] sizeThatFits:CGSizeMake(200, line)].width) + 4;
@@ -408,11 +408,11 @@ static UIBezierPath *CLDSealPath(CGRect r) {
         _sliders[i].frame = CGRectMake(16, top + 18.5 + line + 0.5 + 12 + 6 - 22, W - 32, 44);
         top += step;
     }
-    _mdCard.frame = CGRectMake(0, y, W, step * _sliders.count + 11);
+    _mdCard.frame = CGRectMake(0, 0, W, y + step * _sliders.count + 11);
     y = CGRectGetMaxY(_mdCard.frame) + 16;
     for (CLDRowView *r in _mdRows) {
-        r.frame = CGRectMake(0, y, W, 63);
-        CGFloat h = MAX(63, [r preferredHeight]);
+        r.frame = CGRectMake(0, y, W, 56);
+        CGFloat h = MAX(56, [r preferredHeight]);
         r.frame = CGRectMake(0, y, W, h);
         y += h + 2;
     }
@@ -420,16 +420,16 @@ static UIBezierPath *CLDSealPath(CGRect r) {
     _mdRows[0].userInteractionEnabled = more;
     _mdRows[0].alpha = more ? 1 : 0.45;
     y += 8;
-    CGFloat h = ceil([_colorTitle sizeThatFits:CGSizeMake(W - 18, CGFLOAT_MAX)].height);
-    _colorTitle.frame = CGRectMake(9, y, W - 18, h); y += h + 18;
-    h = ceil([_presetTitle sizeThatFits:CGSizeMake(W - 24, CGFLOAT_MAX)].height);
-    _presetTitle.frame = CGRectMake(12, y, W - 24, h); y += h + 10;
+    CGFloat h = ceil([_colorTitle sizeThatFits:CGSizeMake(W - 32, CGFLOAT_MAX)].height);
+    _colorTitle.frame = CGRectMake(16, y, W - 32, h); y += h + 20;
+    h = ceil([_presetTitle sizeThatFits:CGSizeMake(W - 32, CGFLOAT_MAX)].height);
+    _presetTitle.frame = CGRectMake(16, y, W - 32, h); y += h + 8;
     CGFloat ph = _presets.contentSize.height;
     _presets.frame = CGRectMake(0, y, W, ph); y += ph + 18;
-    h = ceil([_note sizeThatFits:CGSizeMake(W - 18, CGFLOAT_MAX)].height);
-    _note.frame = CGRectMake(9, y, W - 18, h); y += h + 16;
-    CGFloat bh = MAX(50, ceil([CLDTheme.shared m3FontOfSize:15.5 wght:670].lineHeight) + 26);
-    _mdSave.frame = CGRectMake(0, y, W, bh); y += bh + 9;
+    h = ceil([_note sizeThatFits:CGSizeMake(W - 32, CGFLOAT_MAX)].height);
+    _note.frame = CGRectMake(16, y, W - 32, h); y += h + 16;
+    CGFloat bh = MAX(48, ceil([CLDTheme.shared menuFontOfSize:14 weight:UIFontWeightMedium].lineHeight) + 26);
+    _mdSave.frame = CGRectMake(0, y, W, bh); y += bh + 8;
     _mdCancel.frame = CGRectMake(0, y, W, bh); y += bh;
     if (fabs(_mdHeight - y) > 0.5) { _mdHeight = y; [self invalidateIntrinsicContentSize]; }
     [self placeBand];

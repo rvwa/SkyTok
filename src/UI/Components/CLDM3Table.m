@@ -27,24 +27,26 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
 
 #pragma mark - round button
 
+static const CGFloat kRound = 40;   // the reference's round button; 52 to touch
 @interface CLDM3Round () <CLDRethemed>
 @end
 @implementation CLDM3Round {
     void (^_tap)(void);
     CALayer *_veil;
-    CGFloat _r;
+    CGFloat _r, _side;
 }
 + (instancetype)glyph:(NSString *)symbol label:(NSString *)label tap:(void (^)(void))tap {
     CLDM3Round *b = [self buttonWithType:UIButtonTypeCustom];
-    b.frame = CGRectMake(0, 0, 46, 46);
-    b.reach = UIEdgeInsetsMake(4, 4, 4, 4);
+    b.frame = CGRectMake(0, 0, kRound, kRound);
+    b.reach = UIEdgeInsetsMake(6, 6, 6, 6);
     b.adjustsImageWhenHighlighted = NO;
     b->_tap = [tap copy];
-    b->_r = 23;
-    b.layer.cornerRadius = 23;
+    b->_side = kRound;
+    b->_r = kRound / 2;
+    b.layer.cornerRadius = kRound / 2;
     b->_veil = [CALayer layer];
     b->_veil.frame = b.bounds;
-    b->_veil.cornerRadius = 23;
+    b->_veil.cornerRadius = kRound / 2;
     b->_veil.opacity = 0;
     [b.layer addSublayer:b->_veil];
     [b setGlyph:symbol label:label];
@@ -53,14 +55,29 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
     return b;
 }
 - (void)setGlyph:(NSString *)symbol label:(NSString *)label {
-    [self setImage:[UIImage cld_glyph:symbol box:26] forState:UIControlStateNormal];
+    [self setImage:[UIImage cld_glyph:symbol box:24] forState:UIControlStateNormal];
     self.accessibilityLabel = label;
 }
+- (void)setPicture:(UIImage *)picture label:(NSString *)label {
+    self.accessibilityLabel = label;
+    if (!self.window || [self imageForState:UIControlStateNormal] == picture) { [self setImage:picture forState:UIControlStateNormal]; return; }
+    [UIView transitionWithView:self.imageView duration:0.18 options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
+                    animations:^{ [self setImage:picture forState:UIControlStateNormal]; } completion:nil];
+}
+- (CGFloat)side { return _side; }
+- (void)setSide:(CGFloat)side {
+    _side = side;
+    _r = side / 2;
+    self.bounds = CGRectMake(0, 0, side, side);
+    _veil.frame = self.bounds;
+    self.layer.cornerRadius = _veil.cornerRadius = _r;
+}
 - (void)go { if (_tap) { CLDHapticLight(); _tap(); } }
+- (void)setOnCard:(BOOL)on { _onCard = on; [self cldRetheme]; }
 - (void)setFilled:(BOOL)f { _filled = f; [self cldRetheme]; }
 - (void)cldRetheme {
-    self.backgroundColor = Role(_filled ? CLDRolePrimary : CLDRoleContainerHigh);
-    self.tintColor = Role(_filled ? CLDRoleOnPrimary : CLDRoleOnSurfaceVariant);
+    self.backgroundColor = Role(_filled ? CLDRolePrimary : _onCard ? CLDRoleContainerHigh : CLDRoleContainer);
+    self.tintColor = Role(_filled ? CLDRoleOnPrimary : CLDRoleOnSurface);
     _veil.backgroundColor = self.tintColor.CGColor;
 }
 - (void)setEnabled:(BOOL)on { [super setEnabled:on]; self.alpha = on ? 1 : 0.38; }
@@ -73,17 +90,14 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
     [CATransaction setAnimationDuration:0.12];
     _veil.opacity = on ? 0.1 : 0;
     [CATransaction commit];
-    if (CLDMenuCalm()) return;
-    CGFloat a = _r, z = on ? 12 : 23;
     __weak CLDM3Round *ws = self;
-    CLDMotionRun(self, @"shape", on ? 0.2 : 0.34, ^(CGFloat x) {
+    CLDSpringTo(self, @"shape", CLDSpringFast, _r, on ? 12 : _side / 2, ^(CGFloat r) {
         CLDM3Round *me = ws;
         if (!me) return;
-        me->_r = MAX(0, MIN(23, a + (z - a) * (on ? CLDCurveValue(CLDCurveOut, x) : CLDSpatial(x))));
-        me.layer.cornerRadius = me->_r;
+        me->_r = MAX(0, MIN(me->_side / 2, r));
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        me->_veil.cornerRadius = me->_r;
+        me.layer.cornerRadius = me->_veil.cornerRadius = me->_r;
         [CATransaction commit];
     }, nil);
 }
@@ -99,11 +113,11 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
     NSString *_hint;
 }
 - (instancetype)initWithPlaceholder:(NSString *)placeholder {
-    if (!(self = [super initWithFrame:CGRectMake(0, 0, 360, Tall(50))])) return nil;
+    if (!(self = [super initWithFrame:CGRectMake(0, 0, 360, Tall(56))])) return nil;
     _hint = [placeholder copy];
-    _lens = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:@"magnifyingglass" box:26]];
+    _lens = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:@"magnifyingglass" box:24]];
     _field = [CLDField new];
-    _field.font = Face(17, 500);
+    _field.font = Face(16, 400);
     _field.delegate = self;
     _field.returnKeyType = UIReturnKeySearch;
     _field.autocapitalizationType = UITextAutocapitalizationTypeNone;
@@ -125,7 +139,8 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
 }
 - (void)cldRetheme {
     self.backgroundColor = Role(CLDRoleContainerHigh);
-    _lens.tintColor = _field.tintColor = Role(CLDRolePrimary);
+    _lens.tintColor = Role(CLDRoleOnSurface);
+    _field.tintColor = Role(CLDRolePrimary);
     _clear.tintColor = Role(CLDRoleOnSurfaceVariant);
     _field.textColor = Role(CLDRoleOnSurface);
     _field.keyboardAppearance = CLDTheme.shared.menuLight ? UIKeyboardAppearanceLight : UIKeyboardAppearanceDark;
@@ -135,9 +150,9 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
     [super layoutSubviews];
     CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
     self.layer.cornerRadius = H / 2;
-    _lens.frame = CGRectMake(15, (H - 26) / 2, 26, 26);
+    _lens.frame = CGRectMake(16, (H - 24) / 2, 24, 24);
     _clear.frame = CGRectMake(W - 47, (H - 44) / 2, 44, 44);
-    _field.frame = CGRectMake(53, 0, W - 53 - 50, H);
+    _field.frame = CGRectMake(56, 0, W - 56 - 50, H);
 }
 - (void)typed { _clear.hidden = !_field.text.length; if (self.onText) self.onText(_field.text ?: @""); }
 - (void)wipe { CLDHapticLight(); _field.text = @""; [self typed]; }
@@ -163,7 +178,7 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
     self.layer.cornerCurve = kCACornerCurveContinuous;
     _name = [UILabel new];
     _name.text = title;
-    _name.font = Face(14, 600);
+    _name.font = Face(14, 500);
     [self addSubview:_name];
     _tick = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:@"checkmark" box:18]];
     _tick.hidden = !chosen;
@@ -227,6 +242,7 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
     CAShapeLayer *_tile;
     CALayer *_wave;
     UILabel *_name, *_sub, *_val;
+    NSArray<UILabel *> *_tags;
     UIImageView *_pic, *_arrow, *_tick;
     UITableViewCellAccessoryType _kind;
     CGFloat _top, _bottom;       // corners now
@@ -284,6 +300,7 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
 
 - (void)clean {
     _symbol = _value = nil;
+    self.chips = nil;
     _face = _danger = _strong = _quiet = NO;
     _live = YES;
     _kind = UITableViewCellAccessoryNone;
@@ -315,6 +332,23 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
 }
 - (void)setFace:(BOOL)f { _face = f; [self setNeedsLayout]; }
 - (void)setValue:(NSString *)v { _value = [v copy]; _val.text = v; [self setNeedsLayout]; }
+- (void)setChips:(NSArray<NSArray *> *)chips {
+    if (_chips == chips || [_chips isEqual:chips]) return;
+    _chips = [chips copy];
+    for (UILabel *l in _tags) [l removeFromSuperview];
+    NSMutableArray *tags = [NSMutableArray array];
+    for (NSArray *c in _chips) {
+        UILabel *l = [UILabel new];
+        l.text = c[0];
+        l.font = Face(13, 500);
+        l.textAlignment = NSTextAlignmentCenter;
+        l.clipsToBounds = YES;
+        [_plate addSubview:l];
+        [tags addObject:l];
+    }
+    _tags = tags;
+    [self setNeedsLayout];
+}
 - (void)setQuiet:(BOOL)q {
     _quiet = q;
     if (!q) return;
@@ -347,6 +381,11 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
     if (_symbol) _pic.tintColor = _danger ? CLDM3Danger() : Role(CLDRolePrimary);
     _tick.backgroundColor = Role(CLDRolePrimary);
     _tick.tintColor = Role(CLDRoleOnPrimary);
+    [_tags enumerateObjectsUsingBlock:^(UILabel *l, NSUInteger i, __unused BOOL *stop) {
+        BOOL accent = [self->_chips[i][1] boolValue];
+        l.backgroundColor = Role(accent ? CLDRolePrimaryContainer : CLDRoleContainerHigh);
+        l.textColor = Role(accent ? CLDRoleOnContainer : CLDRoleOnSurfaceVariant);
+    }];
 }
 - (void)setPicked:(BOOL)picked { [self setPicked:picked animated:NO]; }
 - (void)setPicked:(BOOL)picked animated:(BOOL)animated {
@@ -375,6 +414,22 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
     if (_val.text.length) { valW = MIN(ceil([_val sizeThatFits:CGSizeMake(W, 40)].width), (r - x) * 0.5); r -= valW; valX = r; r -= 8; }
     CGFloat tw = MAX(40, r - x), nh = High(_name, tw), sh = High(_sub, tw), words = nh + (sh > 0 ? 1 + sh : 0);
     CGFloat H = MAX(Tall(61), words + 22);
+    if (_tags.count) {   // the chips go on to a next line when they do not fit
+        CGFloat h = Tall(24), cx = 0, cy = 0;
+        NSMutableArray<NSValue *> *spots = [NSMutableArray array];
+        for (UILabel *l in _tags) {
+            CGFloat w = MIN(tw, ceil([l sizeThatFits:CGSizeMake(CGFLOAT_MAX, h)].width) + 22);
+            if (cx > 0 && cx + w > tw) { cx = 0; cy += h + 5; }
+            [spots addObject:[NSValue valueWithCGRect:CGRectMake(cx, cy, w, h)]];
+            cx += w + 5;
+        }
+        words = nh + 6 + cy + h;
+        H = MAX(Tall(61), words + 32);
+        if (put) [_tags enumerateObjectsUsingBlock:^(UILabel *l, NSUInteger i, __unused BOOL *stop) {
+            l.frame = CGRectOffset(spots[i].CGRectValue, x, (H - words) / 2 + nh + 6);
+            l.layer.cornerRadius = h / 2;
+        }];
+    }
     if (!put) return H;
     CGFloat y = round((H - words) / 2 * 2) / 2;
     _name.frame = CGRectMake(x, y, tw, nh);
@@ -449,28 +504,18 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
     if (_held == on) return;
     _held = on;
     if (on) [self waveFrom:_at]; else [self waveAway];
-    if (CLDMenuCalm()) return;
     [self corners:on];
     __weak UIView *plate = _plate;
-    CGFloat a = _plate.transform.a, z = on ? 0.985 : 1;
-    CLDMotionRun(self, @"press", on ? 0.11 : 0.14, ^(CGFloat x) {
-        CGFloat s = a + (z - a) * CLDCurveValue(CLDCurveE, x);
-        plate.transform = z == 1 && x >= 1 ? CGAffineTransformIdentity : CGAffineTransformMakeScale(s, s);
+    CLDSpringTo(self, @"press", CLDSpringFast, _plate.transform.a, on ? 0.985 : 1, ^(CGFloat s) {
+        plate.transform = fabs(s - 1) < 1e-4 ? CGAffineTransformIdentity : CGAffineTransformMakeScale(s, s);
     }, nil);
 }
 - (void)corners:(BOOL)held {
     CGFloat t0 = _top, b0 = _bottom, t1 = 16, b1 = 16;
     if (!held) [self rest:&t1 bottom:&b1];
-    if (CLDMenuCalm()) { _top = t1; _bottom = b1; [self shape]; return; }
     __weak CLDM3Cell *ws = self;
-    CLDMotionRun(self, @"corners", held ? 0.26 : 0.2, ^(CGFloat x) {
-        CLDM3Cell *me = ws;
-        if (!me) return;
-        CGFloat k = held ? CLDOver(1.8, x) : CLDCurveValue(CLDCurveOut, x);
-        me->_top = MAX(0, t0 + (t1 - t0) * k);
-        me->_bottom = MAX(0, b0 + (b1 - b0) * k);
-        [me shape];
-    }, nil);
+    CLDSpringTo(self, @"top", CLDSpringFast, t0, t1, ^(CGFloat r) { CLDM3Cell *me = ws; if (me) { me->_top = MAX(0, r); [me shape]; } }, nil);
+    CLDSpringTo(self, @"bottom", CLDSpringFast, b0, b1, ^(CGFloat r) { CLDM3Cell *me = ws; if (me) { me->_bottom = MAX(0, r); [me shape]; } }, nil);
 }
 - (void)waveFrom:(CGPoint)p {
     [_wave removeFromSuperlayer];
@@ -520,6 +565,7 @@ static CGFloat High(UILabel *l, CGFloat w) { return l.text.length ? ceil([l size
 - (NSString *)accessibilityLabel {
     NSMutableArray *said = [NSMutableArray array];
     for (NSString *s in @[_name.text ?: @"", _sub.text ?: @"", _val.text ?: @""]) if (s.length) [said addObject:s];
+    for (NSArray *c in _chips) [said addObject:c[0]];
     return [said componentsJoinedByString:@", "];
 }
 - (NSString *)accessibilityValue { CLDSwitch *sw = [self toggle]; return sw ? (sw.on ? CLDL(@"Включено") : CLDL(@"Выключено")) : nil; }
@@ -598,6 +644,7 @@ void CLDListDanger(UITableViewCell *c) {
 - (NSArray<CLDM3Round *> *)pageButtons { return @[]; }
 - (UIView *)pageTop { return nil; }
 - (UIView *)pageBar { return nil; }
+- (BOOL)pageLoudHeads { return NO; }
 - (NSString *)pageBackGlyph { return self.navigationController.viewControllers.count > 1 ? @"chevron.left" : @"xmark"; }
 - (void)pageBack {
     if (self.navigationController.viewControllers.count > 1) [self.navigationController popViewControllerAnimated:YES];
@@ -617,9 +664,12 @@ void CLDListDanger(UITableViewCell *c) {
 }
 - (UILabel *)said:(NSString *)text head:(BOOL)head {
     UILabel *l = [UILabel new];
-    l.text = text;
     l.numberOfLines = 0;
-    l.font = head ? Face(16, 750) : Face(13, 400);
+    l.font = head ? Face([self pageLoudHeads] ? 14 : 16, 750) : Face(13, 400);
+    if (head && [self pageLoudHeads]) {
+        l.attributedText = [[NSAttributedString alloc] initWithString:text.localizedUppercaseString attributes:@{NSKernAttributeName: @0.8, NSFontAttributeName: l.font}];
+        l.accessibilityLabel = text;
+    } else l.text = text;
     CLDWear(l, -1, head ? CLDRolePrimary : CLDRoleOnSurfaceVariant);
     if (head) l.accessibilityTraits = UIAccessibilityTraitHeader;
     return l;
@@ -630,7 +680,8 @@ void CLDListDanger(UITableViewCell *c) {
     if (!text.length) return v;
     UILabel *l = [self said:text head:head];
     CGFloat w = self.tableView.bounds.size.width - 54;
-    l.frame = CGRectMake(27, head ? 8 : 6, w, MAX(head ? 22 : 0, High(l, w)));
+    l.frame = head && [self pageLoudHeads] ? CGRectMake(kSide + 6, s ? 28 : 14, w, High(l, w))
+                                           : CGRectMake(27, head ? 8 : 6, w, MAX(head ? 22 : 0, High(l, w)));
     [v addSubview:l];
     return v;
 }
@@ -638,6 +689,7 @@ void CLDListDanger(UITableViewCell *c) {
     NSString *text = [self words:s head:head];
     if (!text.length) return head && s > 0 && [self.tableView.dataSource tableView:self.tableView numberOfRowsInSection:s] ? 12 : CGFLOAT_MIN;
     CGFloat w = self.tableView.bounds.size.width - 54, h = High([self said:text head:head], w);
+    if (head && [self pageLoudHeads]) return (s ? 28 : 14) + h + 12;
     return head ? 8 + MAX(22, h) + 6 : 6 + h + 4;
 }
 - (UIView *)tableView:(__unused UITableView *)tv viewForHeaderInSection:(NSInteger)s { return _m3 ? [self around:s head:YES] : nil; }
@@ -668,7 +720,7 @@ void CLDListDanger(UITableViewCell *c) {
 @end
 @implementation CLDM3Page {
     UIView *_head, *_top, *_bar;
-    UILabel *_title, *_sub, *_small;
+    UILabel *_name, *_sub;
     CLDM3Shade *_shade;
     CLDM3Round *_back;
     NSArray<CLDM3Round *> *_right;
@@ -688,29 +740,21 @@ void CLDListDanger(UITableViewCell *c) {
     _shade.userInteractionEnabled = NO;
     _shade.alpha = 0;
     [self.view addSubview:_shade];
-    _small = [UILabel new];
-    _small.font = Face(22, 750);
-    _small.textAlignment = NSTextAlignmentCenter;
-    _small.adjustsFontSizeToFitWidth = YES;
-    _small.minimumScaleFactor = 0.75;
-    _small.alpha = 0;
-    _small.isAccessibilityElement = NO;   // the large one is read
-    CLDWear(_small, -1, CLDRoleOnSurface);
-    [self.view addSubview:_small];
+    _name = [UILabel new];
+    _name.font = [CLDTheme.shared menuFontOfSize:22 weight:UIFontWeightRegular];
+    _name.adjustsFontSizeToFitWidth = YES;
+    _name.minimumScaleFactor = 0.75;
+    _name.accessibilityTraits = UIAccessibilityTraitHeader;
+    CLDWear(_name, -1, CLDRoleOnSurface);
+    [self.view addSubview:_name];
     _head = [UIView new];
-    _title = [UILabel new];
-    _title.font = Face(31, 800);
-    _title.accessibilityTraits = UIAccessibilityTraitHeader;
     _sub = [UILabel new];
-    _sub.font = Face(15.5, 400);
-    for (UILabel *l in @[_title, _sub]) {
-        l.textAlignment = NSTextAlignmentCenter;
-        l.numberOfLines = 0;
-        CLDWear(l, -1, CLDRoleOnSurface);
-        [_head addSubview:l];
-    }
+    _sub.font = [CLDTheme.shared menuFontOfSize:14 weight:UIFontWeightRegular];
+    _sub.numberOfLines = 0;
+    CLDWear(_sub, -1, CLDRoleOnSurfaceVariant);
+    [_head addSubview:_sub];
     __weak CLDM3Page *ws = self;
-    _back = [CLDM3Round glyph:@"chevron.left" label:CLDL(@"Назад") tap:^{ [ws.list pageBack]; }];
+    _back = [CLDM3Round glyph:@"arrow.left" label:CLDL(@"Назад") tap:^{ [ws.list pageBack]; }];
     [self.view addSubview:_back];
     self.list.onChange = ^{ [ws fill]; };
     self.list.onScroll = ^(CGFloat into) { [ws scrolled:into]; };
@@ -733,7 +777,7 @@ void CLDListDanger(UITableViewCell *c) {
 }
 - (void)fill {
     if (!self.isViewLoaded) return;
-    _title.text = _small.text = [self.list pageName];
+    _name.text = [self.list pageName];
     _sub.text = [self.list pageCaption];
     NSString *g = [self.list pageBackGlyph];
     [_back setGlyph:g label:[g isEqualToString:@"xmark"] ? CLDL(@"Закрыть") : CLDL(@"Назад")];
@@ -768,12 +812,15 @@ void CLDListDanger(UITableViewCell *c) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     UIEdgeInsets sa = self.view.safeAreaInsets;
-    CGFloat W = self.view.bounds.size.width, H = self.view.bounds.size.height, y = sa.top + 14, x = W - sa.right - 14 - 46;
-    _back.frame = CGRectMake(sa.left + 14, y, 46, 46);
-    for (CLDM3Round *b in _right.reverseObjectEnumerator) { b.frame = CGRectMake(x, y, 46, 46); x -= 54; }
-    CGFloat clear = MAX(68 + sa.left, W - x - 46 + 8 - (_right.count ? 0 : 54));
-    _small.frame = CGRectMake(clear, y, MAX(0, W - 2 * clear), 46);
-    _shade.band = y + 46 + 10;
+    CGFloat W = self.view.bounds.size.width, H = self.view.bounds.size.height, y = sa.top + 12, x = W - sa.right - 8 - kRound;
+    BOOL rtl = self.view.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    CGRect (^side)(CGRect) = ^CGRect(CGRect r) { if (rtl) r.origin.x = W - CGRectGetMaxX(r); return r; };
+    _back.frame = side(CGRectMake(sa.left + 8, y, kRound, kRound));
+    for (CLDM3Round *b in _right.reverseObjectEnumerator) { b.frame = side(CGRectMake(x, y, kRound, kRound)); x -= kRound + 8; }
+    CGFloat from = sa.left + 56;   // the bar of every page: 64 high, the name beside the button
+    _name.frame = side(CGRectMake(from, y, MAX(0, x + kRound - from), kRound));
+    _name.textAlignment = rtl ? NSTextAlignmentRight : NSTextAlignmentLeft;
+    _shade.band = y + kRound + 10;
     _shade.frame = CGRectMake(0, 0, W, _shade.band + 18);
     [_shade setNeedsLayout];
     CGFloat room = 0;
@@ -802,17 +849,16 @@ void CLDListDanger(UITableViewCell *c) {
     if (col != _width) { _width = col; [self head:col]; }
 }
 - (void)head:(CGFloat)W {
-    CGFloat w = W - 48, y = 77.5, th = High(_title, w), sh = High(_sub, w);
-    _title.frame = CGRectMake(24, y, w, th);
-    y += th;
-    if (sh > 0) { _sub.frame = CGRectMake(24, y + 2.5, w, sh); y += 2.5 + sh; }
+    CGFloat w = W - 48, y = 64, sh = High(_sub, w);
+    if (sh > 0) { _sub.frame = CGRectMake(24, y, w, sh); y += sh + 10; }
     _sub.hidden = sh <= 0;
+    _sub.textAlignment = NSTextAlignmentNatural;
     if (_top) {
         CGFloat h = _top.frame.size.height;
-        _top.frame = CGRectMake(0, y + 18, W, h);
-        y += 18 + h;
+        _top.frame = CGRectMake(0, y, W, h);
+        y += h + 8;
     }
-    CGFloat H = y + (_top ? 8 : 14.5);
+    CGFloat H = y + (_top ? 0 : 4);
     UITableView *l = self.list.tableView;
     if (l.tableHeaderView == _head && CGSizeEqualToSize(_head.frame.size, CGSizeMake(W, H))) return;
     CGPoint keep = l.contentOffset;
@@ -821,10 +867,7 @@ void CLDListDanger(UITableViewCell *c) {
     l.tableHeaderView = _head;
     if (again) l.contentOffset = keep;
 }
-- (void)scrolled:(CGFloat)into {
-    _shade.alpha = MIN(1, MAX(0, into / 14));
-    _small.alpha = MIN(1, MAX(0, (into - (CGRectGetMidY(_title.frame) - 60)) / 22));   // the large name is under the buttons by then
-}
+- (void)scrolled:(CGFloat)into { _shade.alpha = MIN(1, MAX(0, into / 14)); }
 @end
 
 UIViewController *CLDM3Paged(CLDM3List *list) {
@@ -855,7 +898,7 @@ UIView *CLDM3PickBar(NSString *words, NSString *left, void (^onLeft)(void), NSSt
     [bar cldRetheme];
     UILabel *l = [UILabel new];
     l.text = words;
-    l.font = Face(14.5, 600);
+    l.font = Face(14, 500);
     l.textAlignment = NSTextAlignmentCenter;
     l.numberOfLines = 0;
     CLDWear(l, -1, CLDRoleOnSurface);
@@ -864,8 +907,8 @@ UIView *CLDM3PickBar(NSString *words, NSString *left, void (^onLeft)(void), NSSt
     [b setTitle:right forState:UIControlStateNormal];
     [a addTarget:bar action:@selector(goLeft) forControlEvents:UIControlEventTouchUpInside];
     [b addTarget:bar action:@selector(goRight) forControlEvents:UIControlEventTouchUpInside];
-    CLDM3DressButton(a, NO);
-    CLDM3DressButton(b, YES);
+    CLDM3DressSmall(a, NO);
+    CLDM3DressSmall(b, YES);
     UIStackView *two = [[UIStackView alloc] initWithArrangedSubviews:@[a, b]];
     two.spacing = 8;
     two.distribution = UIStackViewDistributionFillEqually;

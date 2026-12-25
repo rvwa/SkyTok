@@ -142,6 +142,28 @@ static void CLDNote(NSHashTable * __strong *table, UIView *v) {
 }
 %end
 
+// 24.12 (Saved 337801: «когда зажимаешь экран для х2 видео, конат не видно»): while a video is held at ×2 TikTok lays a view of
+// its own over the whole window, tab bar included (the rounded frame and the «pull down to lock» bar at the foot, right where
+// the konatas walk). They stand in the screen under it since 19.12; for as long as that view is up they go over it.
+static __weak UIView *gSpeedView;
+static void CLDKonataLookNow(void);
+static void CLDSpeedViewMoved(UIView *v) {
+    if (v.window) gSpeedView = v; else if (gSpeedView == v) gSpeedView = nil; else return;
+    dispatch_async(dispatch_get_main_queue(), ^{ CLDKonataLookNow(); });
+}
+%hook _TtC24TikTokLongVideoSwiftImpl29LongPressSpeedUpIndicatorView
+- (void)didMoveToWindow {
+    %orig;
+    CLDSpeedViewMoved((UIView *)self);
+}
+%end
+%hook _TtC21TikTokSocialImplSwift35Story2LongPressSpeedUpIndicatorView
+- (void)didMoveToWindow {
+    %orig;
+    CLDSpeedViewMoved((UIView *)self);
+}
+%end
+
 static BOOL CLDShows(UIView *v) {
     for (UIView *a = v; a; a = a.superview) if (a.hidden || a.alpha < 0.01) return NO;
     return v.window != nil;
@@ -740,6 +762,12 @@ static UIView *CLDKonataHost(UIWindow *key, UIViewController **who) {
     }
     if (who) *who = host;
     UIView *v = host.isViewLoaded ? host.view : nil;
+    UIView *fast = gSpeedView;
+    if (v && fast.window == key && ![fast isDescendantOfView:v]) {
+        static int told;
+        if (told++ < 3) CLDLog(@"konata: over TikTok's ×2 view (it lies in %@)", NSStringFromClass(fast.superview.class));
+        return key;
+    }
     if (!v || v.window != key || [v isKindOfClass:UIScrollView.class]) return key;
     CGRect f = [v convertRect:v.bounds toView:nil];
     if (fabs(f.origin.x) > 1 || fabs(f.origin.y) > 1 || fabs(f.size.width - key.bounds.size.width) > 1 || fabs(f.size.height - key.bounds.size.height) > 1) return key;
@@ -1646,6 +1674,56 @@ static void CLDKonataExportSound(AVAsset *asset, CMTimeRange range, void (^done)
     UILabel *_info;
     AVPlayer *_player;
     BOOL _saving;
+    __weak CLDPanel *_panel;
+}
+
+// 24.12: Material 3 — the same two sliders in the menu's own panel
+- (void)showPanel {
+    CLDTheme *t = CLDTheme.shared;
+    CLDPanel *p = [[CLDPanel withTitle:CLDL(@"Обрезать звук")] subtitle:CLDL(@"Звук длиннее 4 секунд — выберите кусочек")];
+    _panel = p;
+    _start = CLDM3SheetSlider();
+    _length = CLDM3SheetSlider();
+    UIStackView *all = [UIStackView new];
+    all.axis = UILayoutConstraintAxisVertical;
+    for (UISlider *s in @[_start, _length]) {
+        NSString *said = s == _start ? CLDL(@"Начало") : CLDL(@"Длина (до 4 с)");
+        UILabel *l = [UILabel new];
+        l.text = said;
+        l.font = [t m3FontOfSize:14 wght:600];
+        l.isAccessibilityElement = NO;   // the slider says it
+        CLDWear(l, -1, CLDRoleOnSurface);
+        s.accessibilityLabel = said;
+        [s addTarget:self action:@selector(changed) forControlEvents:UIControlEventValueChanged];
+        [all addArrangedSubview:l];
+        [all addArrangedSubview:s];
+        [all setCustomSpacing:8 afterView:s];
+    }
+    [self spans];
+    _info = [UILabel new];
+    _info.font = [t m3FontOfSize:16 wght:600];
+    _info.textAlignment = NSTextAlignmentCenter;
+    CLDWear(_info, -1, CLDRolePrimary);
+    UIButton *play = [UIButton buttonWithType:UIButtonTypeSystem];
+    [play setTitle:CLDL(@"Послушать") forState:UIControlStateNormal];
+    CLDM3DressSmall(play, NO);
+    [play addTarget:self action:@selector(listen) forControlEvents:UIControlEventTouchUpInside];
+    [all addArrangedSubview:_info];
+    [all setCustomSpacing:16 afterView:_info];
+    [all addArrangedSubview:play];
+    [self changed];
+    [p view:all height:0];
+    [p primary:CLDL(@"Сохранить") keepOpen:YES tap:^{ [self save]; }];   // the panel keeps this object while it is open
+    [p quiet:CLDL(@"Отмена") tap:nil];
+    p.onClosed = ^{ [self->_player pause]; };
+    [p show];
+}
+- (void)spans {
+    _start.minimumValue = 0;
+    _start.maximumValue = MAX(0, self.total - 0.5);
+    _length.minimumValue = 0.5;
+    _length.maximumValue = MIN(4.0, self.total);
+    _length.value = _length.maximumValue;
 }
 
 - (UILabel *)caption:(NSString *)text {
@@ -1680,18 +1758,10 @@ static void CLDKonataExportSound(AVAsset *asset, CMTimeRange range, void (^done)
     title.font = [t displayFontOfSize:22 weight:UIFontWeightBold];
     title.textColor = t.textPrimary;
     _start = [UISlider new];
-    _start.minimumValue = 0;
-    _start.maximumValue = MAX(0, self.total - 0.5);
     _length = [UISlider new];
-    _length.minimumValue = 0.5;
-    _length.maximumValue = MIN(4.0, self.total);
-    _length.value = _length.maximumValue;
+    [self spans];
     for (UISlider *s in @[_start, _length]) {
         s.minimumTrackTintColor = t.accentBright;
-        if (t.design == CLDDesignMaterial) {   // 23.12: the Material slider, a gap at the handle
-            CLDStyleSlider(s, t.bg);
-            [s.heightAnchor constraintEqualToConstant:44].active = YES;
-        }
         [s addTarget:self action:@selector(changed) forControlEvents:UIControlEventValueChanged];
     }
     _info = [UILabel new];
@@ -1744,9 +1814,10 @@ static void CLDKonataExportSound(AVAsset *asset, CMTimeRange range, void (^done)
     CLDKonataExportSound(self.asset, [self range], ^(BOOL ok, double seconds) {
         CLDKonataTrimVC *vc = ws;
         void (^d)(NSString *) = vc.done;
-        [vc dismissViewControllerAnimated:YES completion:^{
-            if (d) d(ok ? [NSString stringWithFormat:CLDL(@"Свой звук: %.1f с"), seconds] : CLDL(@"Не удалось сохранить звук"));
-        }];
+        void (^say)(void) = ^{ if (d) d(ok ? [NSString stringWithFormat:CLDL(@"Свой звук: %.1f с"), seconds] : CLDL(@"Не удалось сохранить звук")); };
+        CLDPanel *p = vc ? vc->_panel : nil;
+        if (p) [p closeThen:say];
+        else [vc dismissViewControllerAnimated:YES completion:say];
     });
 }
 @end
@@ -1769,6 +1840,7 @@ static void CLDKonataUseSound(UIViewController *host, AVAsset *asset, void (^don
             vc.asset = asset;
             vc.total = d;
             vc.done = done;
+            if (CLDTheme.shared.design == CLDDesignMaterial) { [vc showPanel]; return; }
             vc.modalPresentationStyle = UIModalPresentationPageSheet;
             CLDPresentWhenFree(host, vc, 0);
         });

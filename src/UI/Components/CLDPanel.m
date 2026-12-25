@@ -16,8 +16,8 @@
 #import "CLDM3Foot.h"
 #import "CLDM3Motion.h"
 
-// 23.12 (the design package, frames 07 and 20): Material 3's panel stands at the screen's foot (CLDM3Foot); its rows are tiles
-// of 19 round, 7 apart, on the sheet.
+// Material 3's panel stands at the screen's foot (CLDM3Foot); its rows are one shape, 2 apart, 20 at its ends and 4 inside, the
+// chosen one a pill of 28 in the primary container.
 static BOOL CLDMd(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 
 static UIColor *CLDPMix(UIColor *a, UIColor *b, CGFloat t) {
@@ -54,6 +54,7 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
 @end
 @implementation CLDPanelRow {
     CAShapeLayer *_tile;
+    CGFloat _give;   // how far the corners have gone to the held shape
 }
 - (instancetype)init {
     if ((self = [super initWithFrame:CGRectZero])) {
@@ -64,28 +65,38 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
     }
     return self;
 }
+- (void)shape {
+    CGFloat half = self.bounds.size.height / 2, t = MIN(_top, half), b = MIN(_bottom, half);
+    t = MAX(0, MIN(half, t + (16 - t) * _give));
+    b = MAX(0, MIN(half, b + (16 - b) * _give));
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _tile.frame = self.bounds;
+    _tile.path = CLDPTile(self.bounds, t, b).CGPath;
+    [CATransaction commit];
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
-    _tile.frame = self.bounds;
-    _tile.path = CLDPTile(self.bounds, MIN(_top, self.bounds.size.height / 2), MIN(_bottom, self.bounds.size.height / 2)).CGPath;
+    [self shape];
     _tile.fillColor = _fill.CGColor;
 }
 - (void)down {
-    _tile.fillColor = CLDPMix(_fill, CLDMd() && _chosen ? [CLDTheme.shared role:CLDRoleOnPrimary] : CLDTheme.shared.textPrimary, 0.08).CGColor;
-    if (CLDMd()) [self press:0.985 for:0.11];
+    _tile.fillColor = CLDPMix(_fill, CLDTheme.shared.textPrimary, 0.08).CGColor;
+    if (CLDMd()) [self press:0.985];
 }
 - (void)up {
     _tile.fillColor = _fill.CGColor;
-    if (CLDMd()) [self press:1 for:0.14];
+    if (CLDMd()) [self press:1];
 }
-- (void)press:(CGFloat)s for:(CFTimeInterval)d {
+- (void)press:(CGFloat)s {
     if (CLDMenuCalm()) return;
-    [UIView animateWithDuration:d delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{ self.transform = s == 1 ? CGAffineTransformIdentity : CGAffineTransformMakeScale(s, s); } completion:nil];
+    CLDSpringRun(CLDSpringFast, ^{ self.transform = s == 1 ? CGAffineTransformIdentity : CGAffineTransformMakeScale(s, s); }, nil);
+    __weak CLDPanelRow *ws = self;
+    CLDSpringTo(self, @"shape", CLDSpringFast, _give, s == 1 ? 0 : 1, ^(CGFloat p) { CLDPanelRow *me = ws; if (me) { me->_give = p; [me shape]; } }, nil);
 }
 - (void)cldRetheme {
     if (!CLDMd()) return;
-    _fill = [CLDTheme.shared role:_chosen ? CLDRolePrimary : CLDRoleSurface];
+    _fill = [CLDTheme.shared role:_chosen ? CLDRolePrimaryContainer : CLDRoleSheetRow];
     _tile.fillColor = _fill.CGColor;
 }
 @end
@@ -131,7 +142,7 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
     _card.clipsToBounds = YES;
     [_root addSubview:_card];
     if ((_md = CLDMd())) {
-        _tileColor = [t role:CLDRoleSurface];
+        _tileColor = [t role:CLDRoleSheetRow];
         _card.backgroundColor = UIColor.clearColor;
         _card.layer.cornerRadius = 0;
         CLDM3Ground(_card);
@@ -157,7 +168,7 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
     [_scroll addSubview:_stack];
     _buttons = [UIStackView new];
     _buttons.axis = UILayoutConstraintAxisVertical;
-    _buttons.spacing = _md ? 9 : 8;
+    _buttons.spacing = 8;
     if (title.length) {
         UILabel *h = [self label:title size:24 color:t.textPrimary];
         h.font = [t menuTitleOfSize:24 weight:UIFontWeightRegular];
@@ -194,16 +205,17 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
     if (!title.length) return self;
     UILabel *l = [self label:title size:14 color:CLDTheme.shared.menuAccent];
     l.font = [CLDTheme.shared menuFontOfSize:14 weight:UIFontWeightSemibold];
-    if (_md) { l.font = [CLDTheme.shared m3FontOfSize:17 wght:700]; CLDWear(l, -1, CLDRolePrimary); }
+    if (_md) { l.font = [CLDTheme.shared menuFontOfSize:14 weight:UIFontWeightMedium]; CLDWear(l, -1, CLDRolePrimary); }
     [_stack addArrangedSubview:[self padded:l top:12 bottom:6]];
     return self;
 }
 
-- (CLDPanelRow *)rowIn {
+- (CLDPanelRow *)rowIn { return [self rowChosen:NO]; }
+- (CLDPanelRow *)rowChosen:(BOOL)chosen {
     if (!_group) {
         _group = [UIStackView new];
         _group.axis = UILayoutConstraintAxisVertical;
-        _group.spacing = _md ? 7 : 2;
+        _group.spacing = 2;
         UIView *box = [UIView new];
         _group.translatesAutoresizingMaskIntoConstraints = NO;
         [box addSubview:_group];
@@ -217,12 +229,14 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
     }
     CLDPanelRow *r = [CLDPanelRow new];
     r.fill = _tileColor;
+    r.chosen = _md && chosen;
     [_group addArrangedSubview:r];
     NSArray *rows = _group.arrangedSubviews;
     for (NSUInteger i = 0; i < rows.count; i++) {
         CLDPanelRow *x = rows[i];
-        x.top = _md ? 19 : i == 0 ? 16 : 4;
-        x.bottom = _md ? 19 : i + 1 == rows.count ? 16 : 4;
+        CGFloat end = _md ? 20 : 16;
+        x.top = _md && x.chosen ? 28 : i == 0 ? end : 4;
+        x.bottom = _md && x.chosen ? 28 : i + 1 == rows.count ? end : 4;
         [x setNeedsLayout];
     }
     [r addTarget:self action:@selector(rowTapped:) forControlEvents:UIControlEventTouchUpInside];
@@ -234,14 +248,14 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
     if (r.stay) { if (tap) tap(); return; }
     [self closeThen:tap];
 }
+static const NSInteger kTickTag = 7712;
 - (void)fillRow:(CLDPanelRow *)r lead:(UIView *)lead title:(NSString *)title detail:(NSString *)detail color:(UIColor *)color {
     CLDTheme *t = CLDTheme.shared;
     UILabel *name = [self label:title size:16 color:color];
     UILabel *small = detail.length ? [self label:detail size:14 color:t.textMuted] : nil;
     if (_md) {
-        name.font = [t m3FontOfSize:16 wght:650];
-        small.font = [t m3FontOfSize:13 wght:400];
-        if (r.chosen) { CLDWear(name, -1, CLDRoleOnPrimary); CLDWear(small, -1, CLDRoleOnPrimary); }
+        name.font = [t menuFontOfSize:16 weight:r.chosen ? UIFontWeightMedium : UIFontWeightRegular];
+        if (r.chosen) { CLDWear(name, -1, CLDRoleOnContainer); CLDWear(small, -1, CLDRoleOnContainer); }
         else { if (color == t.textPrimary) CLDWear(name, -1, CLDRoleOnSurface); CLDWear(small, -1, CLDRoleOnSurfaceVariant); }
     }
     UIStackView *words = [[UIStackView alloc] initWithArrangedSubviews:small ? @[name, small] : @[name]];
@@ -253,14 +267,15 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
     words.translatesAutoresizingMaskIntoConstraints = NO;
     [r addSubview:lead];
     [r addSubview:words];
+    BOOL tick = _md && lead.tag == kTickTag;   // a choice: the check stands at the end, the name begins the row
     [NSLayoutConstraint activateConstraints:@[
-        [r.heightAnchor constraintGreaterThanOrEqualToConstant:small ? (_md ? 68 : 72) : _md ? 58 : 56],
-        [lead.leadingAnchor constraintEqualToAnchor:r.leadingAnchor constant:16],
+        [r.heightAnchor constraintGreaterThanOrEqualToConstant:small ? 72 : 56],
+        tick ? [lead.trailingAnchor constraintEqualToAnchor:r.trailingAnchor constant:-16] : [lead.leadingAnchor constraintEqualToAnchor:r.leadingAnchor constant:16],
         [lead.centerYAnchor constraintEqualToAnchor:r.centerYAnchor],
         [lead.widthAnchor constraintEqualToConstant:24],
         [lead.heightAnchor constraintEqualToConstant:24],
-        [words.leadingAnchor constraintEqualToAnchor:lead.trailingAnchor constant:12],
-        [words.trailingAnchor constraintEqualToAnchor:r.trailingAnchor constant:-16],
+        tick ? [words.leadingAnchor constraintEqualToAnchor:r.leadingAnchor constant:20] : [words.leadingAnchor constraintEqualToAnchor:lead.trailingAnchor constant:_md ? 14 : 12],
+        [words.trailingAnchor constraintEqualToAnchor:r.trailingAnchor constant:tick ? -52 : -16],
         [words.topAnchor constraintGreaterThanOrEqualToAnchor:r.topAnchor constant:10],
         [words.bottomAnchor constraintLessThanOrEqualToAnchor:r.bottomAnchor constant:-10],
         [words.centerYAnchor constraintEqualToAnchor:r.centerYAnchor],
@@ -268,13 +283,13 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
 }
 - (instancetype)option:(NSString *)title chosen:(BOOL)chosen stay:(BOOL)stay tap:(void (^)(void))tap {
     CLDTheme *t = CLDTheme.shared;
-    CLDPanelRow *r = [self rowIn];
+    CLDPanelRow *r = [self rowChosen:chosen];
     r.tap = tap; r.stay = stay;
     if (_md) {
-        r.chosen = chosen;
         [r cldRetheme];
         UIImageView *tick = [[UIImageView alloc] initWithImage:chosen ? [UIImage cld_glyph:@"checkmark" box:24] : nil];
-        CLDWear(tick, -1, CLDRoleOnPrimary);
+        tick.tag = kTickTag;
+        CLDWear(tick, -1, CLDRoleOnContainer);
         r.accessibilityTraits = UIAccessibilityTraitButton | (chosen ? UIAccessibilityTraitSelected : 0);
         [self fillRow:r lead:tick title:title detail:nil color:t.textPrimary];
         return self;
@@ -334,7 +349,7 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
     f.clearButtonMode = UITextFieldViewModeWhileEditing;
     f.returnKeyType = UIReturnKeyDone;
     [f.heightAnchor constraintEqualToConstant:56].active = YES;
-    if (_md) CLDM3DressField(f, 60);
+    if (_md) CLDM3DressField(f, 56);
     UIView *box = [UIView new];
     f.translatesAutoresizingMaskIntoConstraints = NO;
     [box addSubview:f];
@@ -416,8 +431,11 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
 - (void)setError:(NSString *)error {
     _error.text = error;
     if (_md) _error.textColor = CLDM3Danger();
-    _field.layer.borderColor = error.length ? _error.textColor.CGColor : _md ? [CLDTheme.shared role:CLDRolePrimary].CGColor : CLDTheme.shared.textMuted.CGColor;
-    _field.layer.borderWidth = error.length || _md ? 2 : 1;
+    if (_md) CLDM3FieldWrong(_field, error.length > 0);
+    else {
+        _field.layer.borderColor = error.length ? _error.textColor.CGColor : CLDTheme.shared.textMuted.CGColor;
+        _field.layer.borderWidth = error.length ? 2 : 1;
+    }
     [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
     [self layout];
 }
@@ -464,7 +482,7 @@ static const void *kTapKey = &kTapKey, *kKeepKey = &kKeepKey;
     _root.frame = B;
     _dim.frame = B;
     CGFloat W = MIN(B.size.width - 48, 420), inner = W - 48;   // M3 dialog: 24 pt in from each side of it
-    if (_md) { W = MIN(B.size.width, 640); inner = W - 30; }
+    if (_md) { W = MIN(B.size.width, 640); inner = W - 32; }
     if (_buttons.superview != _stack && _buttons.arrangedSubviews.count) {
         UIView *pad = [UIView new];
         _buttons.translatesAutoresizingMaskIntoConstraints = NO;
@@ -472,7 +490,7 @@ static const void *kTapKey = &kTapKey, *kKeepKey = &kKeepKey;
         [NSLayoutConstraint activateConstraints:@[
             [_buttons.leadingAnchor constraintEqualToAnchor:pad.leadingAnchor],
             [_buttons.trailingAnchor constraintEqualToAnchor:pad.trailingAnchor],
-            [_buttons.topAnchor constraintEqualToAnchor:pad.topAnchor constant:_md ? 14 : 8],
+            [_buttons.topAnchor constraintEqualToAnchor:pad.topAnchor constant:_md ? 12 : 8],
             [_buttons.bottomAnchor constraintEqualToAnchor:pad.bottomAnchor],
         ]];
         [_stack addArrangedSubview:pad];
@@ -480,11 +498,11 @@ static const void *kTapKey = &kTapKey, *kKeepKey = &kKeepKey;
     CGSize fit = [_stack systemLayoutSizeFittingSize:CGSizeMake(inner, UILayoutFittingCompressedSize.height)
                        withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
     if (_md) {
-        CGFloat y = 32, foot = _keyboard > 0 ? 14 : MAX(sa.bottom, 2) + 14, room = B.size.height - _keyboard - sa.top - 16;
+        CGFloat y = 32, foot = _keyboard > 0 ? 16 : MAX(sa.bottom, 0) + 16, room = B.size.height - _keyboard - sa.top - 16;
         CGFloat H = MIN(room, y + fit.height + foot);
         _card.bounds = CGRectMake(0, 0, W, H);
         _card.center = CGPointMake(B.size.width / 2, B.size.height - _keyboard - H / 2);
-        _scroll.frame = CGRectMake(15, y, inner, H - y - foot);
+        _scroll.frame = CGRectMake(16, y, inner, H - y - foot);
         _stack.frame = CGRectMake(0, 0, inner, fit.height);
         _scroll.contentSize = CGSizeMake(inner, fit.height);
         return;

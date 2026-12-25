@@ -151,6 +151,7 @@ static void CLDBackToPage(UITableView *tv, NSInteger page, int tries) {
 %end
 // A video that does not fill the page (landscape, square) stays centred in the part of the page above the capsule: its
 // player is as tall as the page was before, from the top.
+BOOL CLDFillsTall(CGSize video);   // CLDFillHook.x
 %hook TTKFeedInteractionPlayerContainerElement
 - (NSInteger)p_effectivePlayerScalingMode {
     NSInteger mode = %orig;
@@ -162,8 +163,10 @@ static void CLDBackToPage(UITableView *tv, NSInteger page, int tries) {
         if (![pc isKindOfClass:UIView.class] || !sup || gap < 40) return mode;
         id v = [(id)self valueForKey:@"videoSize"];
         CGSize s = [v isKindOfClass:NSValue.class] ? [v CGSizeValue] : CGSizeZero;
-        BOOL wide = s.width > 1 && s.height / s.width < 1.6;   // TikTok letterboxes it (tall ones are filled, CLDFillHook)
-        CGFloat H = sup.bounds.size.height;
+        CGFloat H = sup.bounds.size.height, tall = s.width > 1 ? pc.frame.size.width * s.height / s.width : 0;
+        // TikTok letterboxes it. 24.12: a tall one, too, when it is not made to fill the page (CLDFillHook.x) and has room above the
+        // capsule at its full width: it stands where TikTok has it.
+        BOOL wide = s.width > 1 && (s.height / s.width < 1.6 || (mode == 1 && !CLDFillsTall(s) && tall <= H - gap + 1));
         CGRect want = wide ? CGRectMake(pc.frame.origin.x, 0, pc.frame.size.width, H - gap) : CGRectMake(pc.frame.origin.x, 0, pc.frame.size.width, H);
         if (H > 300 && fabs(pc.frame.size.height - want.size.height) > 0.5 && fabs(pc.frame.origin.y) < 1) pc.frame = want;
     } @catch (__unused NSException *e) {}

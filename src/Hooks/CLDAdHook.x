@@ -320,6 +320,30 @@ static BOOL CLDNoLive(void) { return [CLDSettings.shared boolForKey:@"feature.hi
 - (NSArray *)userList { return CLDNoLive() ? @[] : %orig; }
 - (NSArray *)ecLiveEventList { return CLDNoLive() ? @[] : %orig; }
 %end
+// 24.12 (bug report: «при нажатии вкладки друзья приложение вылетает», two phones, 14 crashes): the row of stories over «Друзья»
+// had an entry TikTok has no cell for (its author is missing), and its code answered with a bare cell, which UIKit takes for a
+// fault and ends the app. TikTok keeps an empty cell of its own for such entries but asks for it only in one of the cases; here
+// it is one in every case. The entry's kind goes to the log.
+%hook TTKFeedSkylightComponent
+- (id)collectionView:(UICollectionView *)cv cellForItemAtIndexPath:(NSIndexPath *)path {
+    UICollectionViewCell *cell = %orig;
+    if ([cell isKindOfClass:UICollectionViewCell.class] && cell.reuseIdentifier.length) return cell;
+    static int told;
+    if (told++ < 5) @try {
+        id src = [(id)self respondsToSelector:NSSelectorFromString(@"skylightDataSource")] ? [(id)self valueForKey:@"skylightDataSource"] : nil;
+        NSArray *all = [src respondsToSelector:NSSelectorFromString(@"dataSource")] ? [src valueForKey:@"dataSource"] : nil;
+        id m = [all isKindOfClass:NSArray.class] && path.item < (NSInteger)all.count ? all[path.item] : nil;
+        CLDLog(@"stories row: no cell for entry %ld of %lu (%@, author %@), an empty one put in", (long)path.item, (unsigned long)([all isKindOfClass:NSArray.class] ? all.count : 0),
+               m ? NSStringFromClass([m class]) : @"-", [m respondsToSelector:NSSelectorFromString(@"author")] && [m valueForKey:@"author"] ? @"yes" : @"no");
+    } @catch (__unused NSException *e) {}
+    static const void *kBlank = &kBlank;
+    if (!objc_getAssociatedObject(cv, kBlank)) {
+        [cv registerClass:UICollectionViewCell.class forCellWithReuseIdentifier:@"cld.blank"];
+        objc_setAssociatedObject(cv, kBlank, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return [cv dequeueReusableCellWithReuseIdentifier:@"cld.blank" forIndexPath:path];
+}
+%end
 %hook TTKFollowingFeedLiveColdStartCache
 - (BOOL)shouldSkipLiveConsume { return CLDNoLive() ? YES : %orig; }
 %end
@@ -418,7 +442,6 @@ static void CLDSeenTick(void) {
     if (!aid.length) return;
     CFTimeInterval now = CACurrentMediaTime();
     gCLDRestingAwemeModel = aweme;
-    [NSNotificationCenter.defaultCenter postNotificationName:@"CLDFeedVideoOnScreen" object:nil];   // 2.1.79: the music steps aside
     if (![aid isEqualToString:restingID]) { restingID = aid; restingSince = now; gCLDRestingAweme = aid; return; }
     if (now - restingSince >= 2) {
         if (noRepeats) {

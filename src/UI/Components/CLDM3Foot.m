@@ -4,6 +4,8 @@
 #import "CLDGlyph.h"
 #import "CLDHostTheme.h"
 #import "CLDMenuFont.h"
+#import "CLDBento.h"
+#import <objc/runtime.h>
 
 static UIColor *Role(CLDRole r) { return [CLDTheme.shared role:r]; }
 static CGFloat Tall(CGFloat h) { return round(h * MAX(1, CLDMenuTextScale())); }
@@ -19,61 +21,111 @@ static CGFloat Tall(CGFloat h) { return round(h * MAX(1, CLDMenuTextScale())); }
     if (!(self = [super initWithFrame:frame])) return nil;
     self.userInteractionEnabled = NO;
     self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    self.layer.cornerRadius = 30;
+    self.layer.cornerRadius = 28;
     self.layer.cornerCurve = kCACornerCurveContinuous;
     self.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     _grip = [UIView new];
-    _grip.layer.cornerRadius = 2.5;
+    _grip.layer.cornerRadius = 2;
     [self addSubview:_grip];
     [self cldRetheme];
     return self;
 }
 - (void)cldRetheme {
     self.backgroundColor = Role(CLDRoleSheet);
-    _grip.backgroundColor = [CLDTheme.shared packageLight:0x667B97 dark:0x8898B3];
+    _grip.backgroundColor = Role(CLDRoleOnSurfaceVariant);
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    _grip.frame = CGRectMake((self.bounds.size.width - 46) / 2, 10, 46, 5);
+    _grip.frame = CGRectMake((self.bounds.size.width - 32) / 2, 14, 32, 4);
 }
 @end
 void CLDM3Ground(UIView *card) {
-    CLDM3Sheet *s = [[CLDM3Sheet alloc] initWithFrame:card.bounds];
-    [card insertSubview:s atIndex:0];
+    // it goes on under the screen's edge: the spring takes the panel a little past its place
+    CGRect r = card.bounds;
+    r.size.height += 48;
+    [card insertSubview:[[CLDM3Sheet alloc] initWithFrame:r] atIndex:0];
+    card.clipsToBounds = card.superview.clipsToBounds = NO;
 }
 void CLDM3HeadWords(UILabel *title, UILabel *sub) {
     CLDTheme *t = CLDTheme.shared;
-    title.font = [t m3FontOfSize:23 wght:740];
+    title.font = [t menuTitleOfSize:24 weight:UIFontWeightRegular];
     title.numberOfLines = 0;
     CLDWear(title, -1, CLDRoleOnSurface);
-    sub.font = [t m3FontOfSize:14.5 wght:400];
+    sub.font = [t menuFontOfSize:14 weight:UIFontWeightRegular];
     sub.numberOfLines = 0;
     CLDWear(sub, -1, CLDRoleOnSurfaceVariant);
 }
-void CLDM3DressButton(UIButton *b, BOOL primary) {
-    b.titleLabel.font = [CLDTheme.shared m3FontOfSize:15.5 wght:670];
+CGFloat CLDM3ButtonHigh(void) { return Tall(56); }
+// Google's two sizes: medium 56 (title medium 16, 24 at the sides, 12 held), small 40 (label large 14, 16 at the sides, 8 held).
+static void Dress(UIButton *b, BOOL primary, BOOL small) {
+    CGFloat high = small ? Tall(40) : CLDM3ButtonHigh(), side = small ? 16 : 24, heldR = small ? 8 : 12;
+    b.titleLabel.font = [CLDTheme.shared menuFontOfSize:small ? 14 : 16 weight:UIFontWeightMedium];
     b.titleLabel.adjustsFontSizeToFitWidth = YES;
     b.titleLabel.minimumScaleFactor = 0.7;
-    b.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 16);
-    b.layer.cornerRadius = Tall(50) / 2;
+    b.contentEdgeInsets = UIEdgeInsetsMake(0, side, 0, side);
+    b.layer.cornerRadius = high / 2;
     b.layer.cornerCurve = kCACornerCurveContinuous;
-    CLDWear(b, primary ? CLDRolePrimary : CLDRoleControlFill, primary ? CLDRoleOnPrimary : CLDRolePrimary);
+    CLDWear(b, primary ? CLDRolePrimary : CLDRolePrimaryContainer, primary ? CLDRoleOnPrimary : CLDRoleOnContainer);
     for (NSLayoutConstraint *c in b.constraints) if (c.firstAttribute == NSLayoutAttributeHeight) c.active = NO;
-    [b.heightAnchor constraintEqualToConstant:Tall(50)].active = YES;
+    [b.heightAnchor constraintEqualToConstant:high].active = YES;
+    static char held;
+    if (objc_getAssociatedObject(b, &held)) return;
+    objc_setAssociatedObject(b, &held, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    void (^look)(UIButton *, BOOL) = ^(UIButton *x, BOOL down) {
+        CLDSpringRun(CLDSpringFast, ^{
+            x.layer.cornerRadius = down ? heldR : x.bounds.size.height / 2;
+            x.transform = down ? CGAffineTransformMakeScale(0.985, 0.985) : CGAffineTransformIdentity;
+        }, nil);
+    };
+    [b addAction:[UIAction actionWithHandler:^(UIAction *a) { if (!CLDMenuCalm()) look(a.sender, YES); }] forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+    [b addAction:[UIAction actionWithHandler:^(UIAction *a) { if (!CLDMenuCalm()) look(a.sender, NO); }]
+        forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchDragExit | UIControlEventTouchCancel];
 }
+void CLDM3DressButton(UIButton *b, BOOL primary) { Dress(b, primary, NO); }
+void CLDM3DressSmall(UIButton *b, BOOL primary) { Dress(b, primary, YES); }
+// The outline of a field: what it says depends on whether one types in it.
+@interface CLDM3Edge : NSObject <CLDRethemed>
+@property (nonatomic, weak) UIView *field;
+@property (nonatomic) BOOL wrong, here;   // here: one types in it
+@end
+@implementation CLDM3Edge
+- (void)watch {
+    for (NSNotificationName n in @[UITextFieldTextDidBeginEditingNotification, UITextFieldTextDidEndEditingNotification,
+                                   UITextViewTextDidBeginEditingNotification, UITextViewTextDidEndEditingNotification])
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(typing:) name:n object:self.field];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cldRetheme) name:CLDHostThemeDidChangeNotification object:nil];
+    _here = self.field.isFirstResponder;
+    [self cldRetheme];
+}
+- (void)typing:(NSNotification *)n {
+    _here = [n.name isEqualToString:UITextFieldTextDidBeginEditingNotification] || [n.name isEqualToString:UITextViewTextDidBeginEditingNotification];
+    [self cldRetheme];
+}
+- (void)setWrong:(BOOL)wrong { _wrong = wrong; [self cldRetheme]; }
+- (void)cldRetheme {
+    UIView *f = self.field;
+    f.layer.borderWidth = _here || _wrong ? 2 : 1;
+    f.layer.borderColor = (_wrong ? CLDM3Danger() : Role(_here ? CLDRolePrimary : CLDRoleOutline)).CGColor;
+}
+- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+@end
+static const void *kEdge = &kEdge;
+void CLDM3FieldWrong(UIView *field, BOOL wrong) { ((CLDM3Edge *)objc_getAssociatedObject(field, kEdge)).wrong = wrong; }
 void CLDM3DressField(UIView *field, CGFloat height) {
     CLDTheme *t = CLDTheme.shared;
-    field.layer.cornerRadius = 18;
+    field.layer.cornerRadius = 12;
     field.layer.cornerCurve = kCACornerCurveContinuous;
-    field.layer.borderWidth = 2;
-    field.layer.borderColor = Role(CLDRolePrimary).CGColor;
+    CLDM3Edge *edge = [CLDM3Edge new];
+    edge.field = field;
+    objc_setAssociatedObject(field, kEdge, edge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [edge watch];
     field.tintColor = Role(CLDRolePrimary);
     CLDWear(field, CLDRoleSheet, CLDRoleOnSurface);
     UIKeyboardAppearance keys = t.menuLight ? UIKeyboardAppearanceLight : UIKeyboardAppearanceDark;
     if ([field isKindOfClass:UITextField.class]) {
         UITextField *f = (UITextField *)field;
-        f.font = [t m3FontOfSize:17 wght:500];
-        f.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 18, 1)];
+        f.font = [t menuFontOfSize:16 weight:UIFontWeightRegular];
+        f.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 16, 1)];
         f.leftViewMode = UITextFieldViewModeAlways;
         f.keyboardAppearance = keys;
         NSString *hint = f.attributedPlaceholder.string ?: f.placeholder;
@@ -81,7 +133,7 @@ void CLDM3DressField(UIView *field, CGFloat height) {
             attributes:@{ NSForegroundColorAttributeName: Role(CLDRoleSecondaryText), NSFontAttributeName: f.font }];
     } else if ([field isKindOfClass:UITextView.class]) {
         UITextView *v = (UITextView *)field;
-        v.font = [t m3FontOfSize:16 wght:450];
+        v.font = [t menuFontOfSize:16 weight:UIFontWeightRegular];
         v.keyboardAppearance = keys;
     }
     for (NSLayoutConstraint *c in field.constraints)
@@ -108,15 +160,13 @@ UIColor *CLDM3Danger(void) { return [CLDTheme colorFromHex:CLDTheme.shared.menuL
     __weak UIView *_dim, *_card;
     __weak UIScrollView *_scroll;
     UIPanGestureRecognizer *_pan;
-    UIViewPropertyAnimator *_run;
+    UIViewPropertyAnimator *_run, *_fade;
     void (^_close)(void);
     CFTimeInterval _moved;
+    CGFloat _from, _flung;   // where the finger took it, how fast it let it go
     BOOL _leaving;
 }
-static void Shade(UIView *dim) {
-    dim.backgroundColor = CLDTheme.shared.menuLight ? [[CLDTheme colorFromHex:0x13294A] colorWithAlphaComponent:0.34]
-                                                    : [[CLDTheme colorFromHex:0x000615] colorWithAlphaComponent:0.56];
-}
+static void Shade(UIView *dim) { dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.32]; }
 - (instancetype)initWithDim:(UIView *)dim card:(UIView *)card scroll:(UIScrollView *)scroll close:(void (^)(void))close {
     if (!(self = [super init])) return nil;
     _dim = dim; _card = card; _scroll = scroll; _close = [close copy];
@@ -132,33 +182,32 @@ static void Shade(UIView *dim) {
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
 - (void)themed { if (_dim) Shade(_dim); }
 - (CGFloat)own { return MAX(1, _card.bounds.size.height); }
-- (void)to:(CGFloat)y dim:(CGFloat)d alpha:(CGFloat)a seconds:(CFTimeInterval)s curve:(CLDCurve)curve done:(void (^)(void))done {
+// On its springs from wherever it is, with the finger's own speed: a panel caught on its way turns round there.
+- (void)to:(CGFloat)y dim:(CGFloat)d spring:(CLDSpringKind)kind done:(void (^)(void))done {
     UIView *dim = _dim, *card = _card;
-    void (^set)(void) = ^{
-        dim.alpha = d;
-        card.alpha = a;
-        card.transform = y == 0 ? CGAffineTransformIdentity : CGAffineTransformMakeTranslation(0, y);
-    };
     [_run stopAnimation:YES];
-    _run = nil;
-    if (CLDMenuCalm()) { set(); if (done) done(); return; }
-    UIViewPropertyAnimator *r = [[UIViewPropertyAnimator alloc] initWithDuration:s timingParameters:CLDCurveTiming(curve)];
-    r.userInteractionEnabled = YES;
-    [r addAnimations:set];
-    if (done) [r addCompletion:^(__unused UIViewAnimatingPosition p) { done(); }];
-    _run = r;
-    [r startAnimation];
+    [_fade stopAnimation:YES];
+    _run = _fade = nil;
+    CGFloat way = y - card.transform.ty, speed = fabs(way) > 1 ? MAX(-30, MIN(30, _flung / way)) : 0;
+    _flung = 0;
+    void (^move)(void) = ^{ card.transform = y == 0 ? CGAffineTransformIdentity : CGAffineTransformMakeTranslation(0, y); };
+    if (CLDMenuCalm()) { dim.alpha = d; move(); if (done) done(); return; }
+    _run = [[UIViewPropertyAnimator alloc] initWithDuration:0 timingParameters:CLDSpringTiming(kind, CGVectorMake(speed, 0))];
+    _run.userInteractionEnabled = YES;
+    [_run addAnimations:move];
+    if (done) [_run addCompletion:^(__unused UIViewAnimatingPosition p) { done(); }];
+    [_run startAnimation];
+    _fade = CLDSpringRun(d > 0 ? CLDSpringSlowEffect : CLDSpringEffect, ^{ dim.alpha = d; }, nil);
 }
 - (void)hide {
     _dim.alpha = 0;
-    _card.alpha = 0;
     _card.transform = CGAffineTransformMakeTranslation(0, [self own]);
 }
-- (void)rise:(void (^)(void))done { [self hide]; [self to:0 dim:1 alpha:1 seconds:0.28 curve:CLDCurveE done:done]; }
+- (void)rise:(void (^)(void))done { [self hide]; [self to:0 dim:1 spring:CLDSpringDefault done:done]; }
 - (void)leave:(void (^)(void))done {
     _leaving = YES;
     _pan.enabled = NO;
-    [self to:[self own] dim:0 alpha:0 seconds:0.18 curve:CLDCurveExit done:done];
+    [self to:[self own] dim:0 spring:CLDSpringEffect done:done];
 }
 // Down only, and only from where the panel's own list begins.
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
@@ -181,30 +230,26 @@ static void Shade(UIView *dim) {
 }
 - (void)drag:(UIPanGestureRecognizer *)g {
     if (_leaving) return;
-    CGFloat dy = MAX(0, [g translationInView:_card.superview].y), H = [self own];
-    if (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) {
+    if (g.state == UIGestureRecognizerStateBegan) {
         [_run stopAnimation:YES];
-        _run = nil;
+        [_fade stopAnimation:YES];
+        _run = _fade = nil;
+        _from = _card.transform.ty;
+    }
+    CGFloat dy = MAX(0, _from + [g translationInView:_card.superview].y), H = [self own], v = [g velocityInView:_card.superview].y;
+    if (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) {
         _moved = CACurrentMediaTime();
-        _card.alpha = 1;
         _card.transform = CGAffineTransformMakeTranslation(0, dy);
         _dim.alpha = 1 - 0.6 * MIN(1, dy / H);
         return;
     }
-    BOOL flick = CACurrentMediaTime() - _moved < 0.1 && dy > 24 && [g velocityInView:_card.superview].y > 900;
+    BOOL flick = CACurrentMediaTime() - _moved < 0.1 && dy > 24 && v > 900;
+    _flung = CACurrentMediaTime() - _moved < 0.1 ? v : 0;
     if (g.state == UIGestureRecognizerStateEnded && (dy >= MAX(64, 0.28 * H) || flick) && _close) { _close(); return; }
-    [self to:0 dim:1 alpha:1 seconds:0.22 curve:CLDCurveE done:nil];
+    [self to:0 dim:1 spring:CLDSpringDefault done:nil];
 }
 @end
 
-static void Run(CFTimeInterval s, CLDCurve c, void (^set)(void), void (^done)(void)) {
-    if (CLDMenuCalm()) { set(); if (done) done(); return; }
-    UIViewPropertyAnimator *r = [[UIViewPropertyAnimator alloc] initWithDuration:s timingParameters:CLDCurveTiming(c)];
-    r.userInteractionEnabled = YES;
-    [r addAnimations:set];
-    if (done) [r addCompletion:^(__unused UIViewAnimatingPosition p) { done(); }];
-    [r startAnimation];
-}
 void CLDM3DialogIn(UIView *dim, UIView *card) {
     Shade(dim);
     dim.alpha = card.alpha = 0;
@@ -212,12 +257,49 @@ void CLDM3DialogIn(UIView *dim, UIView *card) {
     // 24.12 (owner: «почему когда нажимаешь на бейдж, резко открывается менюшка»): the emphasized curve goes 70 % of the way
     // in its first frames; the card comes up on Material's slow spring instead, its opacity on the slow effects one
     if (CLDMenuCalm()) { dim.alpha = card.alpha = 1; card.transform = CGAffineTransformIdentity; return; }
-    Run(0.3, CLDCurveBoth, ^{ dim.alpha = 1; }, nil);
-    CLDSpringRun(CLDSpringSlowEffect, ^{ card.alpha = 1; }, nil);
+    CLDSpringRun(CLDSpringSlowEffect, ^{ dim.alpha = card.alpha = 1; }, nil);
     CLDSpringRun(CLDSpringSlow, ^{ card.transform = CGAffineTransformIdentity; }, nil);
 }
 void CLDM3DialogOut(UIView *dim, UIView *card, void (^done)(void)) {
-    Run(0.2, CLDCurveBoth, ^{ dim.alpha = 0; card.alpha = 0; card.transform = CGAffineTransformMakeScale(0.94, 0.94); }, done);
+    CLDSpringRun(CLDSpringEffect, ^{ dim.alpha = 0; card.alpha = 0; card.transform = CGAffineTransformMakeScale(0.94, 0.94); }, done);
+}
+
+static const UIViewAnimationOptions kTouchable = UIViewAnimationOptionAllowUserInteraction;
+void CLDCardOpen(UIView *dim, UIView *card, NSArray<UIView *> *pictures) {
+    if (CLDTheme.shared.design == CLDDesignMaterial) Shade(dim);
+    BOOL calm = UIAccessibilityIsReduceMotionEnabled();
+    dim.alpha = card.alpha = 0;
+    if (!calm) {
+        card.transform = CGAffineTransformMakeScale(0.86, 0.86);
+        for (UIView *v in pictures) v.transform = CGAffineTransformMakeScale(0.4, 0.4);
+    }
+    // the card's drawing goes to the screen first: its cost would otherwise eat the first frames of the way
+    [CATransaction flush];
+    [UIView animateWithDuration:0.25 delay:0 options:kTouchable animations:^{ dim.alpha = 1; if (calm) card.alpha = 1; } completion:nil];
+    if (calm) return;
+    [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0.5 options:kTouchable
+                     animations:^{ card.alpha = 1; card.transform = CGAffineTransformIdentity; } completion:nil];
+    [UIView animateWithDuration:0.6 delay:0.08 usingSpringWithDamping:0.55 initialSpringVelocity:0.8 options:kTouchable
+                     animations:^{ for (UIView *v in pictures) v.transform = CGAffineTransformIdentity; } completion:nil];
+}
+void CLDCardClose(UIView *dim, UIView *card, void (^done)(void)) {
+    BOOL calm = UIAccessibilityIsReduceMotionEnabled();
+    [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        dim.alpha = card.alpha = 0;
+        if (!calm) card.transform = CGAffineTransformMakeScale(0.92, 0.92);
+    } completion:^(__unused BOOL f) { if (done) done(); }];
+}
+void CLDCardTurn(UIView *page, BOOL forward, void (^fill)(void)) {
+    CGFloat dx = UIAccessibilityIsReduceMotionEnabled() ? 0 : forward ? -24 : 24;
+    [UIView animateWithDuration:0.12 delay:0 options:kTouchable | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        page.alpha = 0;
+        page.transform = CGAffineTransformMakeTranslation(dx, 0);
+    } completion:^(__unused BOOL f) {
+        page.transform = CGAffineTransformMakeTranslation(-dx, 0);
+        fill();
+        [UIView animateWithDuration:0.32 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.4 options:kTouchable
+                         animations:^{ page.alpha = 1; page.transform = CGAffineTransformIdentity; } completion:nil];
+    }];
 }
 
 #pragma mark - choice
@@ -228,14 +310,19 @@ void CLDM3DialogOut(UIView *dim, UIView *card, void (^done)(void)) {
     UILabel *_detail;
     UIView *_lead;
     UIImageView *_tick;
+    CAShapeLayer *_shape;
+    CGFloat _top, _bottom, _lit;   // the corners as they are drawn; how far it is chosen, 0…1
 }
-- (instancetype)initWithTitle:(NSString *)title detail:(NSString *)detail lead:(UIView *)lead {
+- (instancetype)initWithTitle:(NSString *)title detail:(NSString *)detail lead:(UIView *)lead { return [self initWithTitle:title detail:detail lead:lead middle:NO]; }
+- (instancetype)initInMiddle:(NSString *)title { return [self initWithTitle:title detail:nil lead:nil middle:YES]; }
+- (instancetype)initWithTitle:(NSString *)title detail:(NSString *)detail lead:(UIView *)lead middle:(BOOL)middle {
     if (!(self = [super initWithFrame:CGRectZero])) return nil;
     _lead = lead;
     _size = 16;
-    self.layer.cornerRadius = 19;
-    self.layer.cornerCurve = kCACornerCurveContinuous;
-    self.clipsToBounds = YES;
+    _first = _last = YES;
+    _top = _bottom = 20;
+    _shape = [CAShapeLayer layer];
+    self.layer.mask = _shape;
     _name = [UILabel new];
     _name.text = title;
     _name.numberOfLines = 0;
@@ -243,7 +330,6 @@ void CLDM3DialogOut(UIView *dim, UIView *card, void (^done)(void)) {
     _detail.text = detail;
     _detail.numberOfLines = 0;
     _tick = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:@"checkmark" box:24]];
-    _tick.alpha = 0;
     UIStackView *words = [[UIStackView alloc] initWithArrangedSubviews:_detail ? @[_name, _detail] : @[_name]];
     words.axis = UILayoutConstraintAxisVertical;
     words.spacing = 2;
@@ -253,28 +339,30 @@ void CLDM3DialogOut(UIView *dim, UIView *card, void (^done)(void)) {
         [self addSubview:v];
     }
     [NSLayoutConstraint activateConstraints:@[
-        [self.heightAnchor constraintGreaterThanOrEqualToConstant:_detail ? 68 : 58],
+        [self.heightAnchor constraintGreaterThanOrEqualToConstant:_detail ? 72 : 56],
         [words.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-        [words.topAnchor constraintGreaterThanOrEqualToAnchor:self.topAnchor constant:11],
-        [words.bottomAnchor constraintLessThanOrEqualToAnchor:self.bottomAnchor constant:-11],
+        [words.topAnchor constraintGreaterThanOrEqualToAnchor:self.topAnchor constant:10],
+        [words.bottomAnchor constraintLessThanOrEqualToAnchor:self.bottomAnchor constant:-10],
         [_tick.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
         [_tick.widthAnchor constraintEqualToConstant:24],
         [_tick.heightAnchor constraintEqualToConstant:24],
     ]];
-    if (lead) {
-        [NSLayoutConstraint activateConstraints:@[
-            [lead.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:15],
-            [lead.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-            [words.leadingAnchor constraintEqualToAnchor:lead.trailingAnchor constant:13],
-            [words.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-46],
-            [_tick.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
-        ]];
-    } else {
-        _name.textAlignment = _detail.textAlignment = NSTextAlignmentCenter;
+    if (middle) {
+        _name.textAlignment = NSTextAlignmentCenter;
         [NSLayoutConstraint activateConstraints:@[
             [words.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:44],
             [words.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-44],
             [_tick.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
+        ]];
+    } else {
+        if (lead) [NSLayoutConstraint activateConstraints:@[
+            [lead.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16],
+            [lead.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        ]];
+        [NSLayoutConstraint activateConstraints:@[
+            lead ? [words.leadingAnchor constraintEqualToAnchor:lead.trailingAnchor constant:14] : [words.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:20],
+            [words.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-52],
+            [_tick.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-16],
         ]];
     }
     self.isAccessibilityElement = YES;
@@ -287,25 +375,47 @@ void CLDM3DialogOut(UIView *dim, UIView *card, void (^done)(void)) {
 - (void)tapped { if (self.onTap) self.onTap(); }
 - (void)setSize:(CGFloat)size { _size = size; [self cldRetheme]; }
 - (void)setDanger:(BOOL)danger { _danger = danger; [self cldRetheme]; }
+- (CGFloat)restTop { return _chosen ? 28 : _first ? 20 : 4; }
+- (CGFloat)restBottom { return _chosen ? 28 : _last ? 20 : 4; }
+- (void)setFirst:(BOOL)first { if (_first == first) return; _first = first; _top = [self restTop]; [self shape]; }
+- (void)setLast:(BOOL)last { if (_last == last) return; _last = last; _bottom = [self restBottom]; [self shape]; }
+- (void)shape {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CGFloat most = self.bounds.size.height / 2;
+    const CGFloat c[4] = { MIN(most, _top), MIN(most, _top), MIN(most, _bottom), MIN(most, _bottom) };
+    _shape.path = CLDFourCorners(self.bounds, c).CGPath;
+    [CATransaction commit];
+}
+- (void)layoutSubviews { [super layoutSubviews]; [self shape]; }
 - (void)setChosen:(BOOL)chosen { [self setChosen:chosen animated:NO]; }
 - (void)setChosen:(BOOL)chosen animated:(BOOL)animated {
     _chosen = chosen;
     self.accessibilityTraits = UIAccessibilityTraitButton | (chosen ? UIAccessibilityTraitSelected : 0);
-    if (!animated || CLDMenuCalm()) { [self cldRetheme]; return; }
-    [UIView transitionWithView:self duration:0.18 options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
-                    animations:^{ [self cldRetheme]; } completion:nil];
+    if (!animated || !self.window) {
+        for (NSString *k in @[@"top", @"bottom", @"lit"]) CLDMotionStop(self, k);
+        _lit = chosen; _top = [self restTop]; _bottom = [self restBottom];
+        [self shape];
+        [self cldRetheme];
+        return;
+    }
+    __weak CLDM3Choice *ws = self;
+    CLDSpringTo(self, @"top", CLDSpringFast, _top, [self restTop], ^(CGFloat v) { CLDM3Choice *me = ws; if (me) { me->_top = MAX(0, v); [me shape]; } }, nil);
+    CLDSpringTo(self, @"bottom", CLDSpringFast, _bottom, [self restBottom], ^(CGFloat v) { CLDM3Choice *me = ws; if (me) { me->_bottom = MAX(0, v); [me shape]; } }, nil);
+    CLDSpringTo(self, @"lit", CLDSpringEffect, _lit, chosen, ^(CGFloat v) { CLDM3Choice *me = ws; if (me) { me->_lit = MAX(0, MIN(1, v)); [me cldRetheme]; } }, nil);
 }
 - (void)cldRetheme {
     CLDTheme *t = CLDTheme.shared;
-    _name.font = [t m3FontOfSize:_size wght:650];
-    _detail.font = [t m3FontOfSize:13 wght:400];
-    UIColor *ink = _chosen ? Role(CLDRoleOnPrimary) : _danger ? CLDM3Danger() : Role(CLDRoleOnSurface);
-    self.backgroundColor = Role(_chosen ? CLDRolePrimary : CLDRoleSurface);
-    _name.textColor = self.waveInk = ink;
-    _detail.textColor = _chosen ? ink : Role(CLDRoleOnSurfaceVariant);
-    _tick.tintColor = ink;
-    _tick.alpha = _chosen ? 1 : 0;
+    _name.font = [t menuFontOfSize:_size weight:_chosen ? UIFontWeightMedium : UIFontWeightRegular];
+    _detail.font = [t menuFontOfSize:14 weight:UIFontWeightRegular];
+    UIColor *on = Role(CLDRoleOnContainer);
+    self.backgroundColor = CLDBentoMix(Role(CLDRoleSheetRow), Role(CLDRolePrimaryContainer), _lit);
+    _name.textColor = CLDBentoMix(_danger ? CLDM3Danger() : Role(CLDRoleOnSurface), on, _lit);
+    _detail.textColor = CLDBentoMix(Role(CLDRoleOnSurfaceVariant), on, _lit);
+    self.waveInk = _danger ? CLDM3Danger() : Role(CLDRolePrimary);
+    _tick.tintColor = on;
+    _tick.alpha = _lit;
     if ([_lead isKindOfClass:UIImageView.class] && ((UIImageView *)_lead).image.renderingMode == UIImageRenderingModeAlwaysTemplate)
-        _lead.tintColor = _chosen || _danger ? ink : Role(CLDRolePrimary);
+        _lead.tintColor = CLDBentoMix(_danger ? CLDM3Danger() : Role(CLDRolePrimary), on, _lit);
 }
 @end

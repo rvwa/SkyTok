@@ -18,7 +18,10 @@
 @property (nonatomic, assign) BOOL busy;
 @property (nonatomic, copy)   NSString *audioFileName;   // non-nil = this download is the sound
 @property (nonatomic, strong) NSMutableArray<NSString *> *audioNext;   // 24.12: where else the sound is, the video itself last
-@property (nonatomic, strong) NSMutableArray<NSString *> *videoFallbacks;   // 2.1.1: next URLs if a file has no sound
+@property (nonatomic, strong) NSMutableArray<NSString *> *videoFallbacks;   // 2.1.1: next URLs if a file has no sound or does not open
+@property (nonatomic, assign) NSInteger videoTries;                         // files of this video that have come so far
+@property (nonatomic, strong) NSURL *mutePicture, *soundFile;               // 24.12: a picture without sound, a sound whose picture does not open
+@property (nonatomic, copy)   NSString *markedURL;                          // TikTok's file with its watermark: the last one asked for
 @property (nonatomic, strong) NSArray<NSString *> *soundStreams;   // 2.1.126: the post's own sound, to put under a silent picture
 @end
 
@@ -44,6 +47,12 @@ static NSMutableSet *gSavers;
 }
 @end
 
+// What a quality is coded with, as TikTok's model says it (-[AWEVideoModel isVideoH266] compares the same number with 2):
+// 0 H.264, 1 ByteVC1 (H.265), 2 ByteVC2 (H.266), which no iPhone opens.
+static NSInteger CLDCodec(id m) {
+    @try { return [m respondsToSelector:NSSelectorFromString(@"isBytevc1")] ? [[m valueForKey:@"isBytevc1"] integerValue] : 0; } @catch (__unused NSException *e) { return 0; }
+}
+
 @implementation CLDDownloader
 
 + (instancetype)shared {
@@ -65,6 +74,7 @@ static NSMutableSet *gSavers;
             NSArray *models = [(id)v valueForKey:@"bitrateModels"];
             id best = nil; double bestRate = -1;
             for (id m in [models isKindOfClass:NSArray.class] ? models : @[]) {
+                if (CLDCodec(m) == 2) continue;
                 double rate = [[m valueForKey:@"bitrate"] doubleValue];
                 id addr = [m valueForKey:@"playAddr"];
                 NSArray *list = [addr valueForKey:@"URLList"];
@@ -115,9 +125,9 @@ static NSInteger CLDGearHeight(NSString *gear) {
 // 18.12 (owner, Saved 330677: «галерея часто не принимает видео»; device reports: PHPhotosErrorDomain 3302 ×500, «incompatible»,
 // the re-making «Операция остановлена»): TikTok's ByteVC1 qualities are files Photos refuses and AVFoundation cannot re-make.
 // The H.264 qualities go first now; a ByteVC1 one is taken only when the post has nothing else.
-static BOOL CLDIsBVC1(id m) {
-    @try { return [m respondsToSelector:NSSelectorFromString(@"isBytevc1")] && [[m valueForKey:@"isBytevc1"] boolValue]; } @catch (__unused NSException *e) { return NO; }
-}
+// 24.12 (Saved 338082, 338086: «видео не скачиваются, галерея их не принимает», «только звук»): ByteVC2 stood among them as if it
+// were ByteVC1. Its file has a sound and a picture the phone cannot open: Photos refused it, and «Файлы» played the sound
+// alone. It is left out; every other file is looked at before it is saved (-videoArrived:).
 + (NSArray<NSString *> *)videoURLCandidatesForAweme:(AWEAwemeModel *)aweme {
     NSMutableOrderedSet<NSString *> *out = [NSMutableOrderedSet orderedSet];
     NSInteger res = [CLDSettings.shared integerForKey:@"download.res"], fpsPick = [CLDSettings.shared integerForKey:@"download.fps"];
@@ -130,11 +140,11 @@ static BOOL CLDIsBVC1(id m) {
             NSArray *models = [v respondsToSelector:NSSelectorFromString(@"bitrateModels")] ? [(id)v valueForKey:@"bitrateModels"] : nil;
             for (id m in [models isKindOfClass:NSArray.class] ? models : @[]) {
                 NSArray *list = [[m valueForKey:@"playAddr"] valueForKey:@"URLList"];
-                if (![list isKindOfClass:NSArray.class]) continue;
+                if (![list isKindOfClass:NSArray.class] || CLDCodec(m) == 2) continue;
                 NSString *gear = [m respondsToSelector:NSSelectorFromString(@"gearName")] ? [m valueForKey:@"gearName"] : nil;
                 NSInteger fps = [m respondsToSelector:NSSelectorFromString(@"fps")] ? [[m valueForKey:@"fps"] integerValue] : 0;
                 for (id u in list) if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"]) {
-                    [rated addObject:@{ @"r": @([[m valueForKey:@"bitrate"] doubleValue]), @"u": u, @"h": @(CLDGearHeight(gear)), @"f": @(fps), @"b": @(CLDIsBVC1(m)) }];
+                    [rated addObject:@{ @"r": @([[m valueForKey:@"bitrate"] doubleValue]), @"u": u, @"h": @(CLDGearHeight(gear)), @"f": @(fps), @"b": @(CLDCodec(m) == 1) }];
                     break;
                 }
             }
@@ -191,6 +201,7 @@ static NSInteger CLDNum(id o, NSString *k) {
         NSUInteger n = 0;
         for (id m in [models isKindOfClass:NSArray.class] ? models : @[]) {
             if (n++ >= 64) break;
+            if (CLDCodec(m) == 2) continue;
             id addr = [m respondsToSelector:NSSelectorFromString(@"playAddr")] ? [m valueForKey:@"playAddr"] : nil;
             NSArray *list = [addr respondsToSelector:NSSelectorFromString(@"URLList")] ? [addr valueForKey:@"URLList"] : nil;
             NSString *u = nil;
@@ -202,7 +213,7 @@ static NSInteger CLDNum(id o, NSString *k) {
             if (h <= 0) h = CLDGearHeight([m respondsToSelector:NSSelectorFromString(@"gearName")] ? [m valueForKey:@"gearName"] : nil);
             double r = [m respondsToSelector:NSSelectorFromString(@"bitrate")] ? [[m valueForKey:@"bitrate"] doubleValue] : 0;
             NSDictionary *have = byH[@(h)];
-            BOOL bvc = CLDIsBVC1(m), haveBvc = [have[@"b"] boolValue];
+            BOOL bvc = CLDCodec(m) == 1, haveBvc = [have[@"b"] boolValue];
             // 18.12: per size an H.264 file wins over a ByteVC1 one whatever their bitrates (Photos refuses ByteVC1)
             if (!have || (haveBvc && !bvc) || (haveBvc == bvc && r > [have[@"r"] doubleValue])) byH[@(h)] = @{ @"h": @(h), @"r": @(r), @"u": u, @"b": @(bvc) };
         }
@@ -236,7 +247,15 @@ static NSInteger CLDNum(id o, NSString *k) {
             for (NSString *u in m.URLList) if ([u hasPrefix:@"http"] && ![u isEqualToString:urlStr]) { [next addObject:u]; break; }
         }
     } @catch (__unused NSException *e) {}
+    // 24.12: then everything else the post has, and TikTok's own file with the watermark when nothing else opens
+    for (NSString *u in all) [next addObject:u];
+    self.markedURL = nil;
+    @try {
+        for (NSString *u in aweme.video.downloadURL.URLList)
+            if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"] && ![u isEqualToString:urlStr] && ![next containsObject:u]) { self.markedURL = u; [next addObject:u]; break; }
+    } @catch (__unused NSException *e) {}
     self.videoFallbacks = [next.array mutableCopy];
+    self.videoTries = 0;
     self.audioNext = nil;
     self.soundStreams = [CLDDownloader soundStreamsForAweme:aweme];
     self.audioFileName = nil;
@@ -299,7 +318,28 @@ static NSInteger CLDNum(id o, NSString *k) {
     CLDLog(@"download started: %@", url.host);
 }
 
-- (void)finishBusy { self.busy = NO; self.hud = nil; self.videoFallbacks = nil; self.soundStreams = nil; self.audioNext = nil; }
+- (void)finishBusy {
+    self.busy = NO; self.hud = nil; self.videoFallbacks = nil; self.soundStreams = nil; self.audioNext = nil; self.markedURL = nil;
+    for (NSURL *f in @[self.mutePicture ?: (id)NSNull.null, self.soundFile ?: (id)NSNull.null])
+        if ([f isKindOfClass:NSURL.class]) [NSFileManager.defaultManager removeItemAtURL:f error:nil];
+    self.mutePicture = self.soundFile = nil;
+}
+
+// The next file of the video; NO = none left. With a picture in hand and only its sound missing, five files are enough.
+- (BOOL)nextVideo:(NSString *)why {
+    while (!self.audioFileName && self.videoFallbacks.count && !(self.mutePicture && self.videoTries >= 5)) {
+        NSString *s = self.videoFallbacks.firstObject;
+        [self.videoFallbacks removeObjectAtIndex:0];
+        NSURL *u = [NSURL URLWithString:s];
+        if (!u || (self.mutePicture && [s isEqualToString:self.markedURL])) continue;
+        CLDLog(@"download: %@, trying %@ (%lu left)", why, u.host, (unsigned long)self.videoFallbacks.count);
+        if ([s isEqualToString:self.markedURL])
+            dispatch_async(dispatch_get_main_queue(), ^{ [self.hud setTitle:CLDL(@"Видео") subtitle:CLDL(@"с водяным знаком: другого файла нет")]; });
+        [[self.session downloadTaskWithURL:u] resume];
+        return YES;
+    }
+    return NO;
+}
 
 // The next place the sound may be in; NO = none left.
 - (BOOL)nextAudio:(NSString *)why {
@@ -391,6 +431,85 @@ static NSInteger CLDNum(id o, NSString *k) {
     return out.array;
 }
 
+// 24.12: does this phone open the picture of a downloaded file. ByteVC1 is H.265 under two names of its own: with the usual
+// name (hvc1) and the decoder's settings where iOS looks for them (hvcC) it is an ordinary file, so the four letters are
+// put right in place; nothing is re-coded.
+static BOOL CLDPictureOpens(NSURL *file, NSString **tag) {
+    AVAssetTrack *t = [[AVURLAsset URLAssetWithURL:file options:nil] tracksWithMediaType:AVMediaTypeVideo].firstObject;
+    CMFormatDescriptionRef d = (__bridge CMFormatDescriptionRef)t.formatDescriptions.firstObject;
+    uint32_t c = d ? CMFormatDescriptionGetMediaSubType(d) : 0;
+    if (tag) *tag = c ? [NSString stringWithFormat:@"%c%c%c%c", (char)(c >> 24), (char)(c >> 16), (char)(c >> 8), (char)c] : @"none";
+    return t && t.isPlayable && t.isDecodable;
+}
+static BOOL CLDNameHEVC(NSURL *file) {
+    NSData *d = [NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:nil];
+    const uint8_t *b = d.bytes;
+    unsigned long long at = 0;
+    static const char *way[] = {"moov", "trak", "mdia", "minf", "stbl", "stsd"};
+    // the boxes on the way to the picture's entry; trak: the one whose entry carries H.265 settings
+    __block unsigned long long found = 0;
+    __block __weak void (^weak)(unsigned long long, unsigned long long, int);
+    void (^walk)(unsigned long long, unsigned long long, int) = ^(unsigned long long from, unsigned long long to, int k) {
+        while (!found && from + 8 <= to) {
+            unsigned long long size = CFSwapInt32BigToHost(*(const uint32_t *)(b + from)), head = 8;
+            if (size == 1 && from + 16 <= to) { size = CFSwapInt64BigToHost(*(const uint64_t *)(b + from + 8)); head = 16; }
+            if (size == 0) size = to - from;
+            if (size < head || size > to - from) return;
+            if (!memcmp(b + from + 4, way[k], 4)) {
+                if (k < 5) weak(from + head, from + size, k + 1);
+                else if (size > head + 16 + 86) {
+                    unsigned long long e = from + head + 8;   // version, count, then the first entry
+                    BOOL own = !memcmp(b + e + 4, "hev1", 4) || !memcmp(b + e + 4, "bvc1", 4);
+                    if (own && memmem(b + e, (size_t)(from + size - e), "hvcC", 4)) found = e + 4;
+                }
+            }
+            from += size;
+        }
+    };
+    weak = walk;
+    if (d.length > 16) walk(at, d.length, 0);
+    if (!found) return NO;
+    NSFileHandle *h = [NSFileHandle fileHandleForUpdatingURL:file error:nil];
+    @try { [h seekToFileOffset:found]; [h writeData:[NSData dataWithBytes:"hvc1" length:4]]; [h closeFile]; } @catch (__unused NSException *e) { return NO; }
+    return h != nil;
+}
+// A file of the video as it came: picture and sound go to Photos; one that lacks either is kept, and the next file is asked for.
+- (void)videoArrived:(NSURL *)file {
+    self.videoTries++;
+    NSString *tag = nil;
+    BOOL opens = CLDPictureOpens(file, &tag);
+    if (!opens && CLDNameHEVC(file)) { opens = CLDPictureOpens(file, NULL); CLDLog(@"download: %@ named hvc1 (%@)", tag, opens ? @"opens" : @"still does not open"); }
+    BOOL sound = [[AVURLAsset URLAssetWithURL:file options:nil] tracksWithMediaType:AVMediaTypeAudio].count > 0;
+    if (opens && sound) { [self saveVideoToPhotos:file]; return; }
+    if (opens && !self.mutePicture) self.mutePicture = file;
+    else if (!opens && sound && !self.soundFile) self.soundFile = file;
+    else [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+    if ([self nextVideo:opens ? @"the file has no sound" : [NSString stringWithFormat:@"the picture does not open (%@)", tag]]) return;
+    [self settleVideo:nil];
+}
+// No file is left: the silent picture gets the post's sound, or the sound of the file whose picture did not open.
+- (void)settleVideo:(NSString *)why {
+    NSURL *pic = self.mutePicture, *snd = self.soundFile;
+    if (!pic) {
+        CLDLog(@"photos: no file of this video opens on the phone (%ld came%@)", (long)self.videoTries, why.length ? [@"; " stringByAppendingString:why] : @"");
+        BOOL came = self.videoTries > 0;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self.hud failWithTitle:came ? CLDL(@"Устройство не открывает файлы этого видео") : why ?: CLDL(@"Ошибка загрузки")];
+            [self finishBusy];
+        });
+        return;
+    }
+    self.mutePicture = nil;
+    if (self.soundStreams.count) {
+        CLDLog(@"download: no quality had sound — adding the post's sound stream");
+        [self mixSoundInto:pic then:^(NSURL *result) { [self saveVideoToPhotos:result]; }];
+    } else if (snd) {
+        self.soundFile = nil;
+        CLDLog(@"download: the sound of the file that does not open goes under the silent picture");
+        [self putSound:snd under:pic then:^(NSURL *result) { [self saveVideoToPhotos:result]; }];
+    } else [self saveVideoToPhotos:pic];
+}
+
 // 2.1.126: a silent picture and the post's sound in one file (no re-encoding)
 - (void)mixSoundInto:(NSURL *)picture then:(void (^)(NSURL *result))done {
     NSArray<NSString *> *streams = self.soundStreams;
@@ -402,34 +521,37 @@ static NSInteger CLDNum(id o, NSString *k) {
         NSURL *snd = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"skytok_snd_%.0f.m4a", NSDate.date.timeIntervalSince1970 * 1000]]];
         [NSFileManager.defaultManager removeItemAtURL:snd error:nil];
         if (![NSFileManager.defaultManager moveItemAtURL:loc toURL:snd error:nil]) { done(picture); return; }
-        AVURLAsset *va = [AVURLAsset URLAssetWithURL:picture options:nil], *aa = [AVURLAsset URLAssetWithURL:snd options:nil];
-        AVAssetTrack *vt = [va tracksWithMediaType:AVMediaTypeVideo].firstObject, *at = [aa tracksWithMediaType:AVMediaTypeAudio].firstObject;
-        if (!vt || !at) { CLDLog(@"download: sound stream has no track (%d/%d)", vt != nil, at != nil); [NSFileManager.defaultManager removeItemAtURL:snd error:nil]; done(picture); return; }
-        AVMutableComposition *mix = [AVMutableComposition composition];
-        CMTimeRange span = CMTimeRangeMake(kCMTimeZero, va.duration);
-        AVMutableCompositionTrack *cv = [mix addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:kCMPersistentTrackID_Invalid];
-        AVMutableCompositionTrack *ca = [mix addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:kCMPersistentTrackID_Invalid];
-        NSError *e1 = nil, *e2 = nil;
-        [cv insertTimeRange:span ofTrack:vt atTime:kCMTimeZero error:&e1];
-        cv.preferredTransform = vt.preferredTransform;
-        CMTime sndLen = CMTimeMinimum(aa.duration, va.duration);
-        [ca insertTimeRange:CMTimeRangeMake(kCMTimeZero, sndLen) ofTrack:at atTime:kCMTimeZero error:&e2];
-        if (e1 || e2) { CLDLog(@"download: mixing failed (%@)", (e1 ?: e2).localizedDescription); [NSFileManager.defaultManager removeItemAtURL:snd error:nil]; done(picture); return; }
-        NSURL *out = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"skytok_%.0f_snd.mp4", NSDate.date.timeIntervalSince1970]]];
-        [NSFileManager.defaultManager removeItemAtURL:out error:nil];
-        AVAssetExportSession *ex = [AVAssetExportSession exportSessionWithAsset:mix presetName:AVAssetExportPresetPassthrough];
-        ex.outputURL = out;
-        ex.outputFileType = AVFileTypeMPEG4;
-        [ex exportAsynchronouslyWithCompletionHandler:^{
-            [NSFileManager.defaultManager removeItemAtURL:snd error:nil];
-            if (ex.status == AVAssetExportSessionStatusCompleted) {
-                CLDLog(@"download: the post's sound put under the silent picture");
-                [NSFileManager.defaultManager removeItemAtURL:picture error:nil];
-                done(out);
-            } else { CLDLog(@"download: export failed (%@)", ex.error.localizedDescription); done(picture); }
-        }];
+        [self putSound:snd under:picture then:done];
     }];
     [t resume];
+}
+- (void)putSound:(NSURL *)snd under:(NSURL *)picture then:(void (^)(NSURL *result))done {
+    AVURLAsset *va = [AVURLAsset URLAssetWithURL:picture options:nil], *aa = [AVURLAsset URLAssetWithURL:snd options:nil];
+    AVAssetTrack *vt = [va tracksWithMediaType:AVMediaTypeVideo].firstObject, *at = [aa tracksWithMediaType:AVMediaTypeAudio].firstObject;
+    if (!vt || !at) { CLDLog(@"download: sound stream has no track (%d/%d)", vt != nil, at != nil); [NSFileManager.defaultManager removeItemAtURL:snd error:nil]; done(picture); return; }
+    AVMutableComposition *mix = [AVMutableComposition composition];
+    CMTimeRange span = CMTimeRangeMake(kCMTimeZero, va.duration);
+    AVMutableCompositionTrack *cv = [mix addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:kCMPersistentTrackID_Invalid];
+    AVMutableCompositionTrack *ca = [mix addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:kCMPersistentTrackID_Invalid];
+    NSError *e1 = nil, *e2 = nil;
+    [cv insertTimeRange:span ofTrack:vt atTime:kCMTimeZero error:&e1];
+    cv.preferredTransform = vt.preferredTransform;
+    CMTime sndLen = CMTimeMinimum(aa.duration, va.duration);
+    [ca insertTimeRange:CMTimeRangeMake(kCMTimeZero, sndLen) ofTrack:at atTime:kCMTimeZero error:&e2];
+    if (e1 || e2) { CLDLog(@"download: mixing failed (%@)", (e1 ?: e2).localizedDescription); [NSFileManager.defaultManager removeItemAtURL:snd error:nil]; done(picture); return; }
+    NSURL *out = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"skytok_%.0f_snd.mp4", NSDate.date.timeIntervalSince1970]]];
+    [NSFileManager.defaultManager removeItemAtURL:out error:nil];
+    AVAssetExportSession *ex = [AVAssetExportSession exportSessionWithAsset:mix presetName:AVAssetExportPresetPassthrough];
+    ex.outputURL = out;
+    ex.outputFileType = AVFileTypeMPEG4;
+    [ex exportAsynchronouslyWithCompletionHandler:^{
+        [NSFileManager.defaultManager removeItemAtURL:snd error:nil];
+        if (ex.status == AVAssetExportSessionStatusCompleted) {
+            CLDLog(@"download: the post's sound put under the silent picture");
+            [NSFileManager.defaultManager removeItemAtURL:picture error:nil];
+            done(out);
+        } else { CLDLog(@"download: export failed (%@)", ex.error.localizedDescription); done(picture); }
+    }];
 }
 
 #pragma mark - Photo posts
@@ -574,12 +696,15 @@ static NSData *CLDPhotoFileData(NSData *d, UIImage *img) {
     NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)task.response).statusCode : 200;
     if (status >= 400) {
         CLDLog(@"download http %ld", (long)status);
-        if ([self nextAudio:[NSString stringWithFormat:@"the server answered %ld", (long)status]]) return;
-        dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:[NSString stringWithFormat:CLDL(@"Сервер ответил %ld"), (long)status]]; [self finishBusy]; });
+        NSString *why = [NSString stringWithFormat:@"the server answered %ld", (long)status];
+        if ([self nextAudio:why] || [self nextVideo:why]) return;
+        NSString *said = [NSString stringWithFormat:CLDL(@"Сервер ответил %ld"), (long)status];
+        if (!self.audioFileName) { [self settleVideo:said]; return; }
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:said]; [self finishBusy]; });
         return;
     }
     // Move into tmp under a real extension (location is deleted when this returns).
-    NSString *name = self.audioFileName ?: [NSString stringWithFormat:@"skytok_%.0f.mp4", NSDate.date.timeIntervalSince1970];
+    NSString *name = self.audioFileName ?: [NSString stringWithFormat:@"skytok_%.0f.mp4", NSDate.date.timeIntervalSince1970 * 1000];
     NSURL *dst = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:name]];
     [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
     NSError *moveErr = nil;
@@ -589,29 +714,14 @@ static NSData *CLDPhotoFileData(NSData *d, UIImage *img) {
         return;
     }
     if (self.audioFileName) { [self audioArrived:dst]; return; }
-    // 2.1.1: a picture-only stream → the next URL (the HUD stays; the user just sees it take a little longer).
-    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:dst options:nil];
-    BOOL hasAudio = [asset tracksWithMediaType:AVMediaTypeAudio].count > 0;
-    if (!hasAudio && self.videoFallbacks.count) {
-        NSString *next = self.videoFallbacks.firstObject;
-        [self.videoFallbacks removeObjectAtIndex:0];
-        [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
-        CLDLog(@"download: the file has no sound — trying the next quality (%lu left)", (unsigned long)self.videoFallbacks.count);
-        NSURL *u = [NSURL URLWithString:next];
-        if (u) { [[self.session downloadTaskWithURL:u] resume]; return; }
-    }
-    if (!hasAudio && self.soundStreams.count) {
-        CLDLog(@"download: no quality had sound — adding the post's sound stream");
-        [self mixSoundInto:dst then:^(NSURL *result) { [self saveVideoToPhotos:result]; }];
-        return;
-    }
-    [self saveVideoToPhotos:dst];
+    [self videoArrived:dst];
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     if (error) {
         CLDLog(@"download failed: %@", error.localizedDescription);
-        if ([self nextAudio:error.localizedDescription]) return;
+        if ([self nextAudio:error.localizedDescription] || [self nextVideo:error.localizedDescription]) return;
+        if (!self.audioFileName) { [self settleVideo:nil]; return; }
         dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:CLDL(@"Ошибка загрузки")]; [self finishBusy]; });
     }
 }

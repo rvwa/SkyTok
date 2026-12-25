@@ -29,7 +29,7 @@ NSBundle *CLDResBundle(void) {
         if (!CLDResInApp()) {
             NSString *own = CLDOwnPath();
             NSMutableArray<NSString *> *roots = [NSMutableArray array];
-            for (NSString *mark in @[@"/Library/MobileSubstrate/", @"/usr/lib/TweakInject/"]) {   // the jailbreak's own root, wherever it is
+            for (NSString *mark in @[@"/usr/lib/skytok/", @"/Library/MobileSubstrate/", @"/usr/lib/TweakInject/"]) {   // the jailbreak's own root, wherever it is
                 NSRange r = [own rangeOfString:mark options:NSBackwardsSearch];
                 if (r.location != NSNotFound) [roots addObject:[own substringToIndex:r.location]];
             }

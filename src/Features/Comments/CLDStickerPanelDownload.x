@@ -22,6 +22,7 @@ void CLDStickerWordButtonGone(UIView *panel);  // CLDDownloadHook.x: the word bu
 @property (nonatomic, copy) NSURL *url;
 @property (nonatomic, weak) UIView *source;   // 22.12: the sheet whose picture is the sticker (looked at on the tap)
 @property (nonatomic, weak) id owner;         // its controller, when it names the sticker's file itself
+@property (nonatomic, weak) UIView *like;     // the button whose colours it wears
 @end
 @implementation CLDStickerDownloadButton
 @end
@@ -160,18 +161,48 @@ static void CLDSPSaveTapped(CLDStickerDownloadButton *x) {
     NSString *ext = url.pathExtension.lowercaseString;
     CLDStickerSave(url, [ext isEqualToString:@"mp4"] || [ext isEqualToString:@"mov"], finish);
 }
+static NSString *CLDSPTitle(UIView *b) { return CLDSPLabelOf(b).text ?: @""; }
+static UIColor *CLDSPIconInk(UIView *button);
+static CGFloat CLDSPLight(UIColor *c, UIColor *under) {   // the relative luminance of a colour, over what is under it
+    CGFloat a[4] = { 0, 0, 0, 1 }, b[4] = { 0, 0, 0, 1 }, sum = 0;
+    static const CGFloat k[3] = { 0.2126, 0.7152, 0.0722 };
+    if (![c getRed:&a[0] green:&a[1] blue:&a[2] alpha:&a[3]]) return -1;
+    if (a[3] < 0.99 && ![under getRed:&b[0] green:&b[1] blue:&b[2] alpha:&b[3]]) return -1;
+    for (int i = 0; i < 3; i++) {
+        CGFloat x = MAX(0, MIN(1, a[i] * a[3] + b[i] * (1 - a[3])));
+        sum += k[i] * (x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4));
+    }
+    return sum;
+}
+// 24.12 (Saved 338122: a white arrow on a pale circle): the colours were read once, on the sheet's first pass, before TikTok had
+// made its button a quiet one. They are read on every pass now and set only when they changed; an arrow that would not be
+// seen on the circle (under 3 : 1) is black or white instead.
+static void CLDSPDress(CLDStickerDownloadButton *b) {
+    UIView *like = b.like;
+    if (!like) return;
+    UITraitCollection *tc = b.window ? b.traitCollection : like.traitCollection;
+    UIColor *ink = (CLDSPTitle(like).length ? nil : CLDSPIconInk(like)) ?: CLDSPLabelOf(like).textColor ?: UIColor.labelColor;
+    CGFloat r = 0;
+    UIColor *ground = CLDSPGround(like, &r) ?: [ink colorWithAlphaComponent:0.12];
+    ink = [ink resolvedColorWithTraitCollection:tc];
+    ground = [ground resolvedColorWithTraitCollection:tc];
+    UIColor *sheet = [UIColor.systemBackgroundColor resolvedColorWithTraitCollection:tc];
+    CGFloat g = CLDSPLight(ground, sheet), i = CLDSPLight(ink, sheet);
+    if (g >= 0 && i >= 0 && (MAX(g, i) + 0.05) / (MIN(g, i) + 0.05) < 3) ink = g > 0.18 ? UIColor.blackColor : UIColor.whiteColor;
+    if (![b.backgroundColor isEqual:ground]) b.backgroundColor = ground;
+    if (![b.tintColor isEqual:ink]) b.tintColor = ink;
+}
 static CLDStickerDownloadButton *CLDSPRound(UIView *like, CGFloat tall, NSURL *url) {
     CLDStickerDownloadButton *b = [CLDStickerDownloadButton buttonWithType:UIButtonTypeCustom];
     b.url = url;
-    UIColor *ink = CLDSPLabelOf(like).textColor ?: UIColor.labelColor;
+    b.like = like;
     CGFloat r = 0;
     UIColor *ground = CLDSPGround(like, &r);
-    b.backgroundColor = ground ?: [ink colorWithAlphaComponent:0.12];
     b.layer.cornerRadius = ground && r > 0 ? MIN(r, tall / 2) : tall / 2;
     b.layer.cornerCurve = like.layer.cornerCurve;
     b.clipsToBounds = YES;
     [b setImage:CLDSPGlyph() forState:UIControlStateNormal];
-    b.tintColor = ink;
+    CLDSPDress(b);
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     b.adjustsImageWhenHighlighted = NO;   // no configuration here, so it still counts: the arrow is not dimmed under the finger
@@ -242,7 +273,7 @@ static void CLDSPRefit(CLDStickerDownloadButton *b);
         CLDStickerDownloadButton *b = objc_getAssociatedObject(vc, kDLKey);
         // 21.12 (the chat hang on stickers): once the button is in and TikTok's pill hidden, nothing is left to do here
         static const void *kDoneKey = &kDoneKey;
-        if (b && b.superview && objc_getAssociatedObject(vc, kDoneKey)) { CLDSPRefit(b); return; }
+        if (b && b.superview && objc_getAssociatedObject(vc, kDoneKey)) { CLDSPDress(b); CLDSPRefit(b); return; }
         if (!b) {
             static int said;
             if (said++ < 3) CLDLog(@"sticker sheet: row %@, share %@, fav %@", row ? NSStringFromClass(row.class) : @"-",
@@ -320,6 +351,7 @@ static UIButton *CLDSPQuiet(NSArray<UIView *> *row) {
 @property (nonatomic, strong) NSLayoutConstraint *end, *firstMid, *lastMid;
 @property (nonatomic) CGFloat endWas, firstWas, lastWas, gap, tall;
 @property (nonatomic, copy) NSString *seen;
+@property (nonatomic) BOOL icons;   // round buttons without words at the ends, a wide one between them
 @end
 @implementation CLDStickerPlainRow
 @end
@@ -337,7 +369,6 @@ static void CLDSPSetValue(NSLayoutConstraint *c, UIView *button, CGFloat v) {
     CGFloat k = c.firstItem == button ? v : -v;
     if (fabs(c.constant - k) > 0.25) c.constant = k;
 }
-static NSString *CLDSPTitle(UIView *b) { return CLDSPLabelOf(b).text ?: @""; }
 static CGFloat CLDSPNeeds(UIView *b) { return ceil(CLDSPLabelOf(b).intrinsicContentSize.width) + 28; }
 
 static CLDStickerPlainRow *CLDSPFindPlain(UIView *root) {
@@ -377,10 +408,66 @@ static CLDStickerPlainRow *CLDSPFindPlain(UIView *root) {
     }
     return nil;
 }
+// 24.12 (owner, Saved 337975: «в лс кнопка скачать старая»): the sheet of a sticker that can be remixed. A star, the wide «Ремикс»
+// and an arrow lie in a plain view; the star and the arrow are circles without a word, so the search above passed them by and the
+// old word button came over the sheet's top. TikTok ties the arrow to the view's edge and the wide one to the arrow, so moving
+// the arrow's constraint makes room for a circle after it.
+static CLDStickerPlainRow *CLDSPFindIcons(UIView *root) {
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
+    for (NSUInteger n = 0; n < q.count && n < 400; n++) {
+        UIView *v = q[n];
+        if (v.hidden) continue;
+        [q addObjectsFromArray:v.subviews];
+        if ([v isKindOfClass:UIStackView.class] || v.subviews.count < 2 || v.subviews.count > 8 || v.bounds.size.width < MAX(200, root.bounds.size.width * 0.5)) continue;
+        for (UIView *last in v.subviews) {
+            if (![last isKindOfClass:UIButton.class] || last.hidden || last.alpha < 0.05 || last.translatesAutoresizingMaskIntoConstraints || CLDSPTitle(last).length) continue;
+            if (last.bounds.size.height < 20) [v layoutIfNeeded];
+            CGSize s = last.bounds.size;
+            if (s.height < 34 || s.height > 64 || fabs(s.width - s.height) > 6) continue;
+            NSLayoutConstraint *end = nil;
+            NSLayoutAttribute e = 0, side = 0;
+            for (NSLayoutConstraint *c in v.constraints)
+                if (CLDSPTie(c, last, v, &e, &side) && e == side && (e == NSLayoutAttributeTrailing || e == NSLayoutAttributeRight)) end = c;
+            if (!end) continue;
+            UIView *wide = nil;
+            for (UIView *w in v.subviews)
+                if (w != last && !w.hidden && w.alpha > 0.05 && w.bounds.size.width >= 120 && fabs(CGRectGetMidY(w.frame) - CGRectGetMidY(last.frame)) <= 3 &&
+                    fabs(w.bounds.size.height - s.height) <= 12 && !CGRectIntersectsRect(w.frame, last.frame)) wide = w;
+            if (!wide) continue;
+            CLDStickerPlainRow *p = [CLDStickerPlainRow new];
+            p.icons = YES;
+            p.holder = v; p.first = wide; p.last = last; p.end = end; p.tall = s.height;
+            p.endWas = CLDSPValue(end, last);
+            CGFloat between = CGRectGetMinX(last.frame) > CGRectGetMinX(wide.frame) ? CGRectGetMinX(last.frame) - CGRectGetMaxX(wide.frame) : CGRectGetMinX(wide.frame) - CGRectGetMaxX(last.frame);
+            p.gap = MAX(6, MIN(16, between));
+            return p;
+        }
+    }
+    return nil;
+}
+// the colour a button without a word draws its picture in
+static UIColor *CLDSPIconInk(UIView *button) {
+    UIImage *img = [button isKindOfClass:UIButton.class] ? ((UIButton *)button).currentImage : nil;
+    if (!img) return nil;
+    if (img.renderingMode == UIImageRenderingModeAlwaysTemplate) return button.tintColor;
+    if (!img.CGImage) return nil;
+    uint8_t px[16 * 16 * 4] = {0};
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef c = CGBitmapContextCreate(px, 16, 16, 8, 64, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    if (!c) return nil;
+    CGContextDrawImage(c, CGRectMake(0, 0, 16, 16), img.CGImage);
+    CGContextRelease(c);
+    double r = 0, g = 0, b = 0, a = 0;
+    for (int i = 0; i < 16 * 16; i++) { r += px[i * 4]; g += px[i * 4 + 1]; b += px[i * 4 + 2]; a += px[i * 4 + 3]; }
+    if (a < 255 * 4) return nil;
+    return [UIColor colorWithRed:MIN(1, r / a) green:MIN(1, g / a) blue:MIN(1, b / a) alpha:1];
+}
 // again when the view's width or a title has changed («Сохранить» turns into «Отменить сохранение»)
 static void CLDSPFit(CLDStickerPlainRow *p) {
     UIView *v = p.holder, *a = p.first, *b = p.last;
     if (!v || !a || !b) return;
+    if (p.icons) { CLDSPSetValue(p.end, b, p.endWas - p.tall - p.gap); return; }
     CGFloat W = v.bounds.size.width, room = W - p.tall - 2 * p.gap;
     NSString *now = [NSString stringWithFormat:@"%.1f|%@|%@", W, CLDSPTitle(a), CLDSPTitle(b)];
     if (room < 140 || [now isEqualToString:p.seen]) return;
@@ -408,15 +495,16 @@ static BOOL CLDSPPlacePlain(CLDStickerPlainRow *p, CLDStickerDownloadButton *b) 
     CLDSPFit(p);
     [v layoutIfNeeded];
     CGRect one = p.first.frame, two = p.last.frame, own = b.frame;
-    if (one.size.width >= 60 && two.size.width >= 60 && !CGRectIntersectsRect(one, two) && !CGRectIntersectsRect(two, own) && !CGRectIntersectsRect(one, own)) {
+    CGFloat least = p.icons ? 34 : 60;
+    if (one.size.width >= (p.icons ? 90 : 60) && two.size.width >= least && !CGRectIntersectsRect(one, two) && !CGRectIntersectsRect(two, own) && !CGRectIntersectsRect(one, own)) {
         objc_setAssociatedObject(b, kPlainKey, p, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        CLDLog(@"sticker sheet: three in a plain row, %.0f + %.0f + %.0f of %.0f", one.size.width, two.size.width, own.size.width, v.bounds.size.width);
+        CLDLog(@"sticker sheet: %@ in a plain row, %.0f + %.0f + %.0f of %.0f", p.icons ? @"one more circle" : @"three", one.size.width, two.size.width, own.size.width, v.bounds.size.width);
         return YES;
     }
     CLDLog(@"sticker sheet: a plain row did not take the button (%@ %@ %@)", NSStringFromCGRect(one), NSStringFromCGRect(two), NSStringFromCGRect(own));
     [b removeFromSuperview];
-    CLDSPSetValue(p.firstMid, p.first, p.firstWas);
-    CLDSPSetValue(p.lastMid, p.last, p.lastWas);
+    if (p.firstMid) CLDSPSetValue(p.firstMid, p.first, p.firstWas);
+    if (p.lastMid) CLDSPSetValue(p.lastMid, p.last, p.lastWas);
     CLDSPSetValue(p.end, p.last, p.endWas);
     [v layoutIfNeeded];
     return NO;
@@ -425,10 +513,22 @@ static void CLDSPRefit(CLDStickerDownloadButton *b) {
     CLDStickerPlainRow *p = b ? objc_getAssociatedObject(b, kPlainKey) : nil;
     if (p) CLDSPFit(p);
 }
+// the quiet one of the row it is in, as the row looks now
+static UIView *CLDSPQuietNow(CLDStickerDownloadButton *b) {
+    CLDStickerPlainRow *p = objc_getAssociatedObject(b, kPlainKey);
+    if (p) return p.icons || !p.first || !p.last ? nil : CLDSPQuiet(@[p.first, p.last]);
+    return [b.superview isKindOfClass:UIStackView.class] ? CLDSPQuiet(((UIStackView *)b.superview).arrangedSubviews) : nil;
+}
 static void CLDSPAddToRow(UIView *panel, UIView *pictures, id owner, UIStackView *known) {
     if (![CLDSettings.shared boolForKey:@"feature.downloads"] || !panel) return;
     CLDStickerDownloadButton *have = objc_getAssociatedObject(panel, kDLKey);
-    if (have.superview) { CLDSPRefit(have); return; }
+    if (have.superview) {
+        UIView *quiet = CLDSPQuietNow(have);
+        if (quiet && quiet != have.like) have.like = quiet;
+        CLDSPDress(have);
+        CLDSPRefit(have);
+        return;
+    }
     // 21.12 (owner: «при нажатии на стикеры мгновенно зависает»): every layout of a chat sheet (it lays out all the time
     // while its sticker moves) looked the sheet over and encoded the picture to a new PNG. 22.12 (owner, Saved 335782:
     // «должна быть вшита качественно … и не появляться там по времени, только после нажатия на стикер»): the tries were
@@ -440,8 +540,8 @@ static void CLDSPAddToRow(UIView *panel, UIView *pictures, id owner, UIStackView
     if (n >= 12) return;
     objc_setAssociatedObject(panel, kTriesKey, @(n + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UIStackView *row = known ?: (panel.bounds.size.width > 0 ? CLDSPButtonRow(panel) : nil);
-    CLDStickerPlainRow *flat = row || panel.bounds.size.width <= 0 ? nil : CLDSPFindPlain(panel);
-    UIButton *like = row ? CLDSPQuiet(row.arrangedSubviews) : flat ? CLDSPQuiet(@[flat.first, flat.last]) : nil;
+    CLDStickerPlainRow *flat = row || panel.bounds.size.width <= 0 ? nil : (CLDSPFindPlain(panel) ?: CLDSPFindIcons(panel));
+    UIButton *like = row ? CLDSPQuiet(row.arrangedSubviews) : flat.icons ? (UIButton *)flat.last : flat ? CLDSPQuiet(@[flat.first, flat.last]) : nil;
     if (!like || like.bounds.size.height < 20) {
         if (n == 11) CLDLog(@"sticker sheet: no button row in %@", NSStringFromClass(panel.class));
         if (objc_getAssociatedObject(panel, kLaterKey)) return;
@@ -499,6 +599,70 @@ BOOL CLDStickerRoundButton(UIView *panel) {
 %end
 %end
 
+// 24.12 (Saved 338122: «это че такое», a hand's height of nothing under the buttons): TikTok makes this sheet 480 pt high instead
+// of 380 for the stickers it means to show under the buttons (the sticker's set, the ones like it), and keeps that height
+// when there are none. With nothing there the sheet is as high as TikTok's own plain one; when they come it grows again.
+static BOOL CLDSPUnder(UIView *root, CGFloat y) {
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:root.subviews];
+    for (NSUInteger n = 0; n < q.count && n < 500; n++) {
+        UIView *v = q[n];
+        if (v.hidden || v.alpha < 0.05 || [v isKindOfClass:CLDStickerDownloadButton.class]) continue;
+        CGRect r = [v convertRect:v.bounds toView:root];
+        if (CGRectGetMaxY(r) <= y + 2) continue;
+        [q addObjectsFromArray:v.subviews];
+        if (CGRectGetMinY(r) < y - 2 || r.size.width < 4 || r.size.height < 4) continue;
+        if ([v isKindOfClass:UILabel.class]) { if (((UILabel *)v).text.length) return YES; continue; }
+        if ([v isKindOfClass:UIImageView.class]) { if (((UIImageView *)v).image) return YES; continue; }
+        NSString *name = NSStringFromClass(v.class);
+        if ([v isKindOfClass:UIActivityIndicatorView.class] || [name containsString:@"Hosting"] || [name containsString:@"Spinner"]
+            || [name containsString:@"Skeleton"] || [name containsString:@"Shimmer"]) return YES;
+        CGColorRef bg = v.layer.backgroundColor;
+        if (!v.subviews.count && bg && CGColorGetAlpha(bg) > 0.02 && r.size.width < root.bounds.size.width - 8) return YES;
+    }
+    return NO;
+}
+static CGFloat CLDSPSheetHigh(UIViewController *vc, CGFloat theirs) {
+    if (theirs < 381 || !vc.isViewLoaded) return theirs;
+    UIView *root = vc.view;
+    UIStackView *row = CLDSPButtonRow(root);
+    if (row.bounds.size.height < 20) return theirs;   // not laid out yet
+    CGFloat y = CGRectGetMaxY([row convertRect:row.bounds toView:root]);
+    if (y < 120 || CLDSPUnder(root, y)) return theirs;
+    return MIN(theirs, MAX(380, ceil(y + root.window.safeAreaInsets.bottom + 11)));   // 380: what TikTok gives a sheet without them
+}
+static const void *kSheetHighKey = &kSheetHighKey, *kSheetAsksKey = &kSheetAsksKey;
+static void CLDSPSheetFit(UIViewController *vc) {
+    NSNumber *was = objc_getAssociatedObject(vc, kSheetHighKey);
+    if (!was) return;   // not on the screen yet: the presentation asks for the size itself
+    CGSize s = vc.preferredContentSize;
+    NSInteger asks = [objc_getAssociatedObject(vc, kSheetAsksKey) integerValue];
+    if (s.height < 200 || fabs(s.height - was.doubleValue) < 2 || asks >= 8) return;
+    objc_setAssociatedObject(vc, kSheetHighKey, @(s.height), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(vc, kSheetAsksKey, @(asks + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CLDLog(@"sticker sheet: %.0f high (was %.0f)", s.height, was.doubleValue);
+    __weak UIViewController *w = vc;
+    dispatch_async(dispatch_get_main_queue(), ^{ UIViewController *x = w; x.preferredContentSize = x.preferredContentSize; });   // TikTok's own way
+}
+%group CommentSheetHeight
+%hook TTKCommentStickerPreviewPanelController
+- (CGSize)preferredContentSize {
+    CGSize s = %orig;
+    @try { s.height = CLDSPSheetHigh((UIViewController *)self, s.height); } @catch (__unused NSException *e) {}
+    return s;
+}
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    UIViewController *vc = (UIViewController *)self;
+    if (!objc_getAssociatedObject(vc, kSheetHighKey)) objc_setAssociatedObject(vc, kSheetHighKey, @(vc.view.bounds.size.height), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CLDSPSheetFit(vc);
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    CLDSPSheetFit((UIViewController *)self);
+}
+%end
+%end
+
 %group ChatSheet
 %hook _TtC17TikTokIMImplSwift40IMStickerDetailPanelActionViewController
 - (void)viewDidLayoutSubviews {
@@ -516,5 +680,11 @@ BOOL CLDStickerRoundButton(UIView *panel) {
     if (CLDModDisabled()) return;
     if (objc_getClass("AWEIMStickerPreviewPanelViewController")) %init(IMPanel);
     if (objc_getClass("_TtC17TikTokCommentImpl30CommentStickerPreviewPanelView")) %init(CommentSheet);
+    {
+        Class c = objc_getClass("TTKCommentStickerPreviewPanelController");
+        Method m = c ? class_getInstanceMethod(c, @selector(preferredContentSize)) : NULL;
+        const char *t = m ? method_getTypeEncoding(m) : NULL;
+        if (t && !strncmp(t, "{CGSize=dd}", 11)) %init(CommentSheetHeight);
+    }
     if (objc_getClass("_TtC17TikTokIMImplSwift40IMStickerDetailPanelActionViewController")) %init(ChatSheet);
 }

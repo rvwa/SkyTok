@@ -1557,7 +1557,7 @@ static void CLDCommentCount(UILabel *l, BOOL liked) {
 - (UILabel *)countLabel;
 @end
 %hook AWECommentPanelBaseCell
-- (void)updateLikeUI:(BOOL)liked count:(NSInteger)count animated:(BOOL)animated {
+- (void)updateLikeUI:(BOOL)liked count:(id)count animated:(BOOL)animated {
     %orig;
     CLDCommentCount([self likesLabel], liked);
 }

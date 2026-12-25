@@ -13,7 +13,6 @@
 #import "CLDTheme.h"
 #import "CLDRegistry.h"
 #import "CLDLoc.h"
-#import "CLDHostTheme.h"
 UIColor *CLDRoleColor(NSString *role, BOOL dark);   // CLDAccentTint.x
 // 21.12 («Небо 02», 3.5 Д): «Акцент профиля» (ui.colors role profile) leads the profile's accent while set
 static UIColor *CLDProfileAccentNow(void) {
@@ -30,76 +29,15 @@ static UIColor *CLDTabTone(CGFloat alpha) {
     return [CLDProfileAccentNow() colorWithAlphaComponent:alpha];
 }
 
-// 23.12 (owner, Saved 336668: «вкладки … по гайдлайнам Google»): under Material 3 the tabs are the reference's primary tabs:
-// a 1 pt divider along the foot of the bar and a 3 pt indicator with a round top on it, as wide as TikTok's own line, in the
-// primary colour. It goes with TikTok's line, so it follows the finger on a swipe.
-static const void *kLineKey = &kLineKey, *kRuleKey = &kRuleKey, *kVeiledKey = &kVeiledKey;
+// 24.12 (Saved 338110: «пропала наша старая обводка-капсула тут»): the capsule and its pill are for every look again; the
+// line Material 3 had here from 2.1.183 is gone.
+static const void *kVeiledKey = &kVeiledKey;
 static BOOL gInTabs = NO;   // our own moves come back through the frame hook below
-
-@interface CLDTabMark : UIView
-@end
-@implementation CLDTabMark
-+ (Class)layerClass { return CAShapeLayer.class; }
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    ((CAShapeLayer *)self.layer).path = [UIBezierPath bezierPathWithRoundedRect:self.bounds byRoundingCorners:UIRectCornerTopLeft | UIRectCornerTopRight
-                                                                    cornerRadii:CGSizeMake(3, 3)].CGPath;
-}
-@end
-
-static UIView *CLDTabsOwnView(UIView *bar, const char *name) {   // read from the ivar: TikTok's getters make the view
-    Ivar iv = class_getInstanceVariable(bar.class, name);
-    id v = iv ? object_getIvar(bar, iv) : nil;
-    return [v isKindOfClass:UIView.class] ? v : nil;
-}
 static void CLDVeil(UIView *v, BOOL on) {
     if (!v || (!on && !objc_getAssociatedObject(v, kVeiledKey))) return;
     objc_setAssociatedObject(v, kVeiledKey, on ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CGFloat a = on ? 0 : 1;
     if (v.alpha != a) v.alpha = a;
-}
-
-static void CLDProfileTabMark(UIView *bar, UIScrollView *sv, UIView *own, CGRect tab, BOOL jumped) {
-    CLDTabMark *mark = objc_getAssociatedObject(bar, kLineKey);
-    UIView *rule = objc_getAssociatedObject(bar, kRuleKey);
-    if (!mark) {
-        mark = [CLDTabMark new];
-        mark.userInteractionEnabled = NO;
-        mark.layer.name = @"cld.tabMark";
-        objc_setAssociatedObject(bar, kLineKey, mark, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        rule = [UIView new];
-        rule.userInteractionEnabled = NO;
-        rule.layer.name = @"cld.tabRule";
-        objc_setAssociatedObject(bar, kRuleKey, rule, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    BOOL dark = !CLDHostThemeLight();
-    UIColor *seed = [CLDTheme m3Seed];
-    UIColor *ink = CLDRoleColor(@"profile", dark) ?: (dark ? [CLDTheme m3Tone:seed chroma:42 turn:0 tone:80] : [CLDTheme m3Tone:seed chroma:46 turn:0 tone:38]);
-    ((CAShapeLayer *)mark.layer).fillColor = ink.CGColor;
-    rule.backgroundColor = [CLDTheme m3Tone:seed chroma:8 turn:0 tone:dark ? 30 : 80];
-    CGSize b = bar.bounds.size;
-    if (rule.superview != bar) [bar insertSubview:rule belowSubview:sv];
-    rule.frame = CGRectMake(0, b.height - 1, b.width, 1);
-    CGFloat w = own.bounds.size.width >= 20 ? own.bounds.size.width : 48;
-    w = MIN(w, MAX(20, tab.size.width - 8));
-    CGPoint at = CGPointMake(CGRectGetMidX(tab), [bar convertPoint:CGPointMake(0, b.height) toView:sv].y - 1.5);
-    CGPoint was = mark.center;
-    BOOL fresh = mark.superview != sv;
-    if (fresh) [sv addSubview:mark];
-    [UIView performWithoutAnimation:^{
-        if (!CGSizeEqualToSize(mark.bounds.size, CGSizeMake(w, 3))) { mark.bounds = CGRectMake(0, 0, w, 3); [mark layoutIfNeeded]; }
-        if (fresh) mark.center = at;
-    }];
-    if (fresh || CGPointEqualToPoint(was, at)) return;
-    if (!jumped || CLDMenuCalm()) { [mark.layer removeAllAnimations]; mark.center = at; return; }
-    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0
-                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{ mark.center = at; } completion:nil];
-}
-static void CLDDropTabMark(UIView *bar) {
-    [(UIView *)objc_getAssociatedObject(bar, kLineKey) removeFromSuperview];
-    [(UIView *)objc_getAssociatedObject(bar, kRuleKey) removeFromSuperview];
-    CLDVeil(CLDTabsOwnView(bar, "_bottomLineView"), NO);
 }
 
 static void CLDStyleProfileTabs(UIView *bar) {
@@ -110,28 +48,23 @@ static void CLDStyleProfileTabs(UIView *bar) {
     // 2.1.79 (owner: «таббар с вкладками в профиле сдвинь вниз чуть»): back to TikTok's own place (it was 4 pt up)
     CGAffineTransform lift = CGAffineTransformIdentity;
     if (!CGAffineTransformEqualToTransform(bar.transform, lift)) bar.transform = lift;
-    UIView *mark = objc_getAssociatedObject(bar, kLineKey);
     if (!sv || !CLDProfileTabsOn()) {
         [capsule removeFromSuperview]; [pill removeFromSuperview];
-        CLDDropTabMark(bar);
         for (UIView *v in sv.subviews) CLDVeil(v, NO);   // TikTok's own line back
         return;
     }
     NSMutableArray<UIView *> *buttons = [NSMutableArray array];
     UIView *underline = nil;
     for (UIView *v in sv.subviews) {
-        if (v == capsule || v == pill || v == mark) continue;
+        if (v == capsule || v == pill) continue;
         NSString *n = NSStringFromClass(v.class);
         if ([n hasPrefix:@"TTKProfileTab"] && [n hasSuffix:@"Button"]) [buttons addObject:v];
         else if (v.bounds.size.height <= 3 && v.bounds.size.width >= 20) underline = v;
     }
     if (buttons.count < 2) return;
-    BOOL lines = CLDTheme.shared.design == CLDDesignMaterial;
     CGRect all = CGRectNull;
     for (UIView *b in buttons) all = CGRectUnion(all, b.frame);
-    if (lines) { [capsule removeFromSuperview]; [pill removeFromSuperview]; }
-    else CLDDropTabMark(bar);
-    if (!capsule && !lines) {
+    if (!capsule) {
         capsule = [UIView new];
         capsule.userInteractionEnabled = NO;
         capsule.layer.cornerCurve = kCACornerCurveContinuous;
@@ -142,14 +75,12 @@ static void CLDStyleProfileTabs(UIView *bar) {
         objc_setAssociatedObject(bar, kPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     CGFloat h = MIN(all.size.height, 40);
-    if (!lines) {
-        if (capsule.superview != sv) [sv insertSubview:capsule atIndex:0];
-        if (pill.superview != sv) [sv insertSubview:pill aboveSubview:capsule];
-        capsule.frame = CGRectMake(CGRectGetMinX(all) - 6, CGRectGetMidY(all) - h / 2, all.size.width + 12, h);
-        capsule.layer.cornerRadius = h / 2;
-        capsule.backgroundColor = CLDTabTone(0.10);
-        pill.backgroundColor = CLDTabTone(0.26);
-    }
+    if (capsule.superview != sv) [sv insertSubview:capsule atIndex:0];
+    if (pill.superview != sv) [sv insertSubview:pill aboveSubview:capsule];
+    capsule.frame = CGRectMake(CGRectGetMinX(all) - 6, CGRectGetMidY(all) - h / 2, all.size.width + 12, h);
+    capsule.layer.cornerRadius = h / 2;
+    capsule.backgroundColor = CLDTabTone(0.10);
+    pill.backgroundColor = CLDTabTone(0.26);
     CLDVeil(underline, YES);
     // The selected tab: the button under TikTok's (now invisible) underline. 2.1.67 (owner: swipes on a profile jerk): while
     // a swipe drags the underline between two tabs, the pill follows it there, part way between the two buttons, instead
@@ -168,12 +99,6 @@ static void CLDStyleProfileTabs(UIView *bar) {
         CGRect l = left.frame, r = right.frame;
         selRect = CGRectMake(l.origin.x + (r.origin.x - l.origin.x) * t, l.origin.y, l.size.width + (r.size.width - l.size.width) * t, l.size.height);
     }
-    if (lines) {
-        CLDVeil(CLDTabsOwnView(bar, "_bottomLineView"), YES);
-        BOOL jumped = mark.superview == sv && fabs(mark.center.x - CGRectGetMidX(selRect)) > selRect.size.width * 0.6 && UIView.inheritedAnimationDuration <= 0;
-        CLDProfileTabMark(bar, sv, underline, selRect, jumped);
-        return;
-    }
     CGRect target = CGRectInset(CGRectMake(selRect.origin.x, CGRectGetMinY(capsule.frame), selRect.size.width, h), -2, 3);
     pill.layer.cornerRadius = target.size.height / 2;
     if (CGRectIsEmpty(pill.frame)) { pill.frame = target; return; }
@@ -181,7 +106,7 @@ static void CLDStyleProfileTabs(UIView *bar) {
     // A jump of a tab or more with no animation of TikTok's around it (a tap): the pill flows there by itself.
     // Anything else (a drag, or TikTok's own animated move, which the pill joins) follows the underline as it is.
     BOOL jump = fabs(CGRectGetMidX(pill.frame) - CGRectGetMidX(target)) > selRect.size.width * 0.6 && UIView.inheritedAnimationDuration <= 0;
-    if (!jump) { [pill.layer removeAllAnimations]; pill.frame = target; return; }
+    if (!jump || CLDMenuCalm()) { [pill.layer removeAllAnimations]; pill.frame = target; return; }
     CGRect from = pill.frame, span = CGRectUnion(from, target);
     [UIView animateKeyframesWithDuration:0.42 delay:0 options:UIViewKeyframeAnimationOptionBeginFromCurrentState animations:^{
         [UIView addKeyframeWithRelativeStartTime:0 relativeDuration:0.45 animations:^{ pill.frame = span; }];
@@ -214,7 +139,7 @@ static void CLDProfileTabsLook(UIView *bar) {
     if (frame.size.height > 3 || frame.size.height <= 0) return;
     UIView *sv = ((UIView *)self).superview;
     UIView *bar = sv.superview;
-    if (![sv isKindOfClass:UIScrollView.class] || (!objc_getAssociatedObject(bar, kPillKey) && !objc_getAssociatedObject(bar, kLineKey))) return;
+    if (![sv isKindOfClass:UIScrollView.class] || !objc_getAssociatedObject(bar, kPillKey)) return;
     CLDProfileTabsLook(bar);
 }
 %end

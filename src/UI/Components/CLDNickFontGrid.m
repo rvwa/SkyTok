@@ -32,6 +32,7 @@ static CGFloat Tall(CGFloat h) { return round(h * MAX(1, CLDMenuTextScale())); }
     self.layer.cornerRadius = 22;
     self.layer.cornerCurve = kCACornerCurveContinuous;
     self.clipsToBounds = YES;
+    self.heldRadius = 14;
     _sample = [UILabel new];
     _sample.text = name;
     UIFont *own = fid.length ? CLDNickFont(fid, 19 * CLDNickFontScale(fid)) : nil;
@@ -167,17 +168,17 @@ static UIFont *CLDFontOrUsual(NSString *fid, CGFloat size) {
         __weak typeof(self) ws = self;
         __weak UIControl *wc = c;
         [c addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
-            [UIView animateWithDuration:0.12 animations:^{ wc.transform = CGAffineTransformIdentity; }];
+            CLDMove(CLDSpringFast, 0.12, 1, ^{ wc.transform = CGAffineTransformIdentity; }, nil);
             if (!have) { if (ws.onLocked) ws.onLocked(fid); return; }
             if (on) return;
             CLDHapticSelect();
             if (ws.onPick) ws.onPick(fid);
         }] forControlEvents:UIControlEventTouchUpInside];
         [c addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
-            [UIView animateWithDuration:0.12 animations:^{ wc.transform = CGAffineTransformMakeScale(0.97, 0.97); }];
+            CLDMove(CLDSpringFast, 0.12, 1, ^{ CGFloat k = CLDTheme.shared.design == CLDDesignMaterial ? 0.985 : 0.97; wc.transform = CGAffineTransformMakeScale(k, k); }, nil);
         }] forControlEvents:UIControlEventTouchDown];
         [c addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
-            [UIView animateWithDuration:0.18 animations:^{ wc.transform = CGAffineTransformIdentity; }];
+            CLDMove(CLDSpringFast, 0.18, 1, ^{ wc.transform = CGAffineTransformIdentity; }, nil);
         }] forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
         [self addSubview:c];
         [cells addObject:c];

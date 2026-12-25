@@ -27,6 +27,10 @@
 // Texts in several languages are {main, ru, uk, en, be}: "main" as written, the rest translations.
 // 24.12 (owner, Saved 337276: «убери из скайстора не проверенные приложения, во вкладке «все» только проверенные»): an app
 // waiting for review is seen and downloaded by its author and the moderators only.
+// 25.12 (owner, Saved 338503: «появляются приложения во вкладке «все» только после проверки мною, приложения без версий,
+// доступных на проверку, мне даже не приходят»): only the owner approves an app; a request joins the queue (and the owner
+// hears of it) when its first IPA is uploaded; approving the app publishes the versions that came with it; an app is in the
+// catalog once a version of it is out. «Выпуски» holds the versions of apps that are approved already.
 
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -212,7 +216,7 @@ export function createStore({ kv, serialized, json, event = () => {}, now = () =
     const media = await readDoc("store/media");
     const out = base.map((p) => ({ ...p, official: true }));
     for (const a of Object.values(apps)) {
-      if (a.status !== "approved" || a.test || out.some((p) => p.id === a.id)) continue;
+      if (a.status !== "approved" || !a.released || a.test || out.some((p) => p.id === a.id)) continue;
       out.push(entry(a));
     }
     for (const p of out) {
@@ -234,6 +238,12 @@ export function createStore({ kv, serialized, json, event = () => {}, now = () =
   /// The release's notes for app-release.py: ru/en/uk/be with the main text where there is no translation.
   const feedNotes = (n) => { const l = localized(n); return Object.keys(l).length ? l : null; };
 
+  /// The versions of an app with an uploaded file that wait for a decision, the oldest first.
+  const waitingOf = (rels, id) => Object.values(rels).filter((r) => r.app === id && r.status === "pending")
+    .sort((x, y) => String(x.created).localeCompare(String(y.created)));
+  /// A request with something to look at.
+  const ready = (a, rels) => a.status === "pending" && (!!a.released || waitingOf(rels, a.id).length > 0);
+
   /// Approve: the IPA goes to the app's feed (public, or beta for a beta release) and its upload is removed.
   async function release(r, a) {
     if (!publish) throw err(503, "publish_unavailable");
@@ -242,6 +252,7 @@ export function createStore({ kv, serialized, json, event = () => {}, now = () =
     r.status = "approved";
     r.build = entry.build;
     r.published = iso();
+    a.released = r.published;
     await fsp.rm(fileOf(r.id), { force: true });
   }
 
@@ -270,6 +281,7 @@ export function createStore({ kv, serialized, json, event = () => {}, now = () =
       if (a.bundle && meta.bundle_id !== a.bundle) { await fsp.rm(tmp, { force: true }); return json({ error: "bundle_mismatch", bundle: meta.bundle_id }, 400); }
       if (!a.bundle) a.bundle = meta.bundle_id;
       await fsp.rename(tmp, fileOf(rid));
+      const first = a.status === "pending" && !ready(a, rels);
       Object.assign(r, { status: "pending", size, sha256: sha, ipa_version: meta.version, ipa_build: meta.build, note: "", uploaded: iso() });
       if (role === "owner") {
         try { await release(r, a); } catch (e) { r.status = "pending"; r.note = e.error || e.message; }
@@ -278,7 +290,11 @@ export function createStore({ kv, serialized, json, event = () => {}, now = () =
       await saveRels(rels);
       await saveApps(apps);
       invalidate();
-      if (r.status === "pending") event("store", `store:rel:${rid}`, `🧩 Новый выпуск на проверке: «${a.name}» ${r.version} (${(size / 1048576).toFixed(1)} МБ). SkyStore → Настройки → Модерация.`);
+      const what = `«${a.name}» ${r.version} (${(size / 1048576).toFixed(1)} МБ)`;
+      if (r.status === "pending" && a.status === "pending") {
+        if (first) event("store", `store:${a.id}`, `🧩 Заявка в SkyStore${a.test ? " (тестовая)" : ""}: ${what}, ${a.bundle}, от ${a.author_name || a.uid}. ` +
+          "SkyStore → Настройки → Модерация.");
+      } else if (r.status === "pending") event("store", `store:rel:${rid}`, `🧩 Новый выпуск на проверке: ${what}. SkyStore → Настройки → Модерация.`);
       return json({ ok: true, status: r.status, sha256: sha, size, version: meta.version, build: meta.build });
     });
   }
@@ -376,8 +392,6 @@ export function createStore({ kv, serialized, json, event = () => {}, now = () =
         if (icon) apps[id].icon = await saveMedia(`a${id}`, icon, null);
         if (banner) apps[id].banner = await saveMedia(`a${id}b`, banner, null);
         await saveApps(apps);
-        event("store", `store:${id}`, `🧩 Заявка в SkyStore${apps[id].test ? " (тестовая)" : ""}: «${name}» (${bundle}) от @${s.user.handle}. ` +
-          "SkyStore → Настройки → Модерация.");
         return json({ ok: true, id });
       });
     }
@@ -442,10 +456,11 @@ export function createStore({ kv, serialized, json, event = () => {}, now = () =
     if (p === "/store/queue.json" && m === "GET") {
       if (!role) throw err(403, "forbidden");
       const apps = await appsDoc(), rels = await relsDoc();
-      const reqs = Object.values(apps).filter((a) => a.status === "pending").sort((a, b) => String(a.created).localeCompare(String(b.created)));
-      const waitingRels = Object.values(rels).filter((r) => r.status === "pending" && apps[r.app])
+      const reqs = Object.values(apps).filter((a) => ready(a, rels)).sort((a, b) => String(a.created).localeCompare(String(b.created)));
+      const waitingRels = Object.values(rels).filter((r) => r.status === "pending" && apps[r.app]?.status === "approved")
         .sort((a, b) => String(a.uploaded || a.created).localeCompare(String(b.uploaded || b.created)));
       return json({
+        moderator: role,
         apps: reqs.map((a) => full(a, rels, true)),
         releases: waitingRels.map(({ by, ...r }) => ({ ...r, app: { id: apps[r.app].id, name: apps[r.app].name, icon: apps[r.app].icon,
           status: apps[r.app].status, author_name: apps[r.app].author_name } })),
@@ -498,6 +513,16 @@ export function createStore({ kv, serialized, json, event = () => {}, now = () =
         if (!a) throw err(404, "not_found");
         if (states[action]) {
           if (a.uid === me && role !== "owner") throw err(403, "own_submission");
+          if (action === "approve") {
+            if (role !== "owner") throw err(403, "owner_only");
+            const rels = await relsDoc();
+            let failed = null;
+            for (const r of waitingOf(rels, a.id)) {
+              try { await release(r, a); r.reviewed_by = me; } catch (e) { failed = e; }
+            }
+            await saveRels(rels);
+            if (!a.released) throw failed || err(409, "no_release");
+          }
           a.status = states[action];
           a.note = action === "approve" ? "" : note;
           a.reviewed_by = me;
@@ -525,6 +550,7 @@ export function createStore({ kv, serialized, json, event = () => {}, now = () =
         if (!r || !a) throw err(404, "not_found");
         if (r.status !== "pending") throw err(409, "not_pending");
         if (a.uid === me && role !== "owner") throw err(403, "own_submission");
+        if (action === "approve" && a.status !== "approved") throw err(409, "app_first");
         if (action === "reject") {
           r.status = "rejected";
           r.note = note;
@@ -534,6 +560,7 @@ export function createStore({ kv, serialized, json, event = () => {}, now = () =
         }
         r.reviewed_by = me;
         await saveRels(rels);
+        if (action === "approve") await saveApps(apps);
         invalidate();
         return json({ ok: true, release: r });
       });
@@ -589,7 +616,8 @@ export function createStore({ kv, serialized, json, event = () => {}, now = () =
   }
 
   async function waiting(apps, rels) {
-    return Object.values(apps).filter((a) => a.status === "pending").length + Object.values(rels).filter((r) => r.status === "pending").length;
+    return Object.values(apps).filter((a) => ready(a, rels)).length +
+      Object.values(rels).filter((r) => r.status === "pending" && apps[r.app]?.status === "approved").length;
   }
 
   return { handle, products, invalidate, canUpload, uploaded, downloadable };

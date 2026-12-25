@@ -271,6 +271,7 @@ hand.thumbsdown thumb_down
 hand.thumbsup thumb_up
 music.note music_note
 music.note.list queue_music
+music.note.house library_music
 pause.fill pause
 play.fill play_arrow
 repeat repeat
@@ -293,6 +294,29 @@ rectangle.3.group view_compact
 asterisk emergency
 arrow.up.and.down.and.arrow.left.and.right open_with
 4k.tv hd
+animation animation
+play_arrow_fill play_arrow_fill
+play_arrow play_arrow
+pause_fill pause_fill
+skip_next_fill skip_next_fill
+skip_previous_fill skip_previous_fill
+swap_horiz swap_horiz
+repeat_one repeat_one
+favorite favorite
+favorite_fill favorite_fill
+keyboard_arrow_down keyboard_arrow_down
+account_circle account_circle
+share share
+lyrics lyrics
+queue_music queue_music
+graphic_eq graphic_eq
+download download
+add add
+settings settings
+library_music library_music
+library_music_fill library_music_fill
+search search
+arrow_back arrow_back
 '''
 
 

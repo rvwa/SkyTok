@@ -249,12 +249,26 @@ static CIContext *CLDAmbientCI(void) {
 // 2.1.47 (owner: «мод нагревает телефон»): the frame was scaled down by Core Image (a Lanczos pass over the whole
 // 1080p picture on the GPU) twice a second. Now 24×N points are read straight from the decoded frame (BGRA, or the
 // video's own Y + CbCr planes), with no copy and no GPU work; Core Image stays for any other pixel format.
+// SMPTE ST 2084 to what an ordinary screen shows, 0…255 both: white at 203 cd/m², the lights above it cut
+static double CLDFromPQ(double v) {
+    double e = pow(MAX(0, MIN(1, v / 255)), 1 / 78.84375), l = pow(MAX(0, e - 0.8359375) / (18.8515625 - 18.6875 * e), 1 / 0.1593017578125);
+    return 255 * pow(MIN(1, l * 10000 / 203), 1 / 2.2);
+}
 static UIImage *CLDSampledFrame(CVPixelBufferRef pb, size_t W, size_t H) {
     OSType fmt = CVPixelBufferGetPixelFormatType(pb);
     BOOL bgra = fmt == kCVPixelFormatType_32BGRA;
     BOOL yuv = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
-    if (!bgra && !yuv) return nil;
-    BOOL full = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+    // 25.12 (server, 2.1.198: the main thread stood 18 s at a lock of Core Image): an HDR video has ten bits a channel and was
+    // still scaled by Core Image, three times a second for as long as it played. It is read here, too.
+    BOOL ten = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
+    if (!bgra && !yuv && !ten) return nil;
+    BOOL full = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
+    BOOL pq = NO;
+    if (ten) {
+        CFTypeRef curve = CVBufferCopyAttachment(pb, kCVImageBufferTransferFunctionKey, NULL);
+        pq = curve && CFEqual(curve, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ);
+        if (curve) CFRelease(curve);
+    }
     const size_t ow = 24, oh = MAX((size_t)6, (size_t)llround(24.0 * H / W));
     if (oh > 96) return nil;
     uint8_t *px = calloc(ow * oh * 4, 1);
@@ -277,11 +291,22 @@ static UIImage *CLDSampledFrame(CVPixelBufferRef pb, size_t W, size_t H) {
         if (!Y || !C || cw < 2 || ch < 2) ok = NO;
         for (size_t y = 0; ok && y < oh; y++) for (size_t x = 0; x < ow; x++) {
             size_t sx = (x * 2 + 1) * W / (ow * 2), sy = (y * 2 + 1) * H / (oh * 2);
-            double l = Y[sy * yr + sx];
             size_t cx = MIN(cw - 1, sx / 2), cy = MIN(ch - 1, sy / 2);
-            double cb = C[cy * cr + cx * 2] - 128.0, crr = C[cy * cr + cx * 2 + 1] - 128.0;
+            double l, cb, crr;
+            if (ten) {   // the ten bits lie at the top of sixteen
+                const uint16_t *c = (const uint16_t *)(C + cy * cr) + cx * 2;
+                l = ((const uint16_t *)(Y + sy * yr))[sx] / 256.0;
+                cb = c[0] / 256.0 - 128.0; crr = c[1] / 256.0 - 128.0;
+            } else {
+                l = Y[sy * yr + sx];
+                cb = C[cy * cr + cx * 2] - 128.0; crr = C[cy * cr + cx * 2 + 1] - 128.0;
+            }
             if (!full) { l = (l - 16) * (255.0 / 219.0); cb *= 255.0 / 224.0; crr *= 255.0 / 224.0; }
             double r = l + 1.5748 * crr, g = l - 0.1873 * cb - 0.4681 * crr, b = l + 1.8556 * cb;   // BT.709
+            if (ten) {
+                r = l + 1.4746 * crr; g = l - 0.1646 * cb - 0.5714 * crr; b = l + 1.8814 * cb;      // BT.2020
+                if (pq) { r = CLDFromPQ(r); g = CLDFromPQ(g); b = CLDFromPQ(b); }                   // HLG looks right as it is
+            }
             uint8_t *d = px + (y * ow + x) * 4;
             d[0] = (uint8_t)MAX(0, MIN(255, r)); d[1] = (uint8_t)MAX(0, MIN(255, g)); d[2] = (uint8_t)MAX(0, MIN(255, b)); d[3] = 255;
         }
@@ -429,8 +454,8 @@ static CGRect CLDDrawingRect(UIView *pv) {
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:pv];
     for (int n = 0; q.count && n < 60; n++) {
         UIView *v = q.firstObject; [q removeObjectAtIndex:0];
-        NSString *cn = NSStringFromClass(v.class);
-        if (v != pv && !v.hidden && ([cn containsString:@"MetalView"] || [cn isEqualToString:@"MTKView"] || [v.layer isKindOfClass:AVPlayerLayer.class] || [cn containsString:@"RenderView"]))
+        Class c = v.class;
+        if (v != pv && !v.hidden && (CLDClassHas(c, @"MetalView") || CLDClassHas(c, @"RenderView") || [v.layer isKindOfClass:AVPlayerLayer.class] || [NSStringFromClass(c) isEqualToString:@"MTKView"]))
             return [v convertRect:v.bounds toView:pv];
         [q addObjectsFromArray:v.subviews];
     }
@@ -602,8 +627,37 @@ BOOL CLDVideoFilled(id engine, UIView *pv) { return CLDNumberFrom(engine, NSSele
 @interface AWEPlayPhotoAlbumViewCell : UICollectionViewCell
 - (UIImageView *)imageView;
 - (BOOL)isInHalfPanel;
+- (id)delegate;
 @end
 static NSHashTable<UICollectionViewCell *> *gPhotoCells;
+// 24.12 (Saved 337973: «под описанием баг, серый блок какой то»): the room round a photo is painted with a colour TikTok names
+// ConstBGInverse, a dark plate, and a theme gave it a page's grey: a strip over the tab bar and one at the top. Round a photo in
+// the feed it is black, as round a video. Everything between the photo and the feed's own cell is looked at.
+static BOOL CLDDarkPlate(CGColorRef c) {
+    if (!c || CGColorSpaceGetModel(CGColorGetColorSpace(c)) != kCGColorSpaceModelRGB || CGColorGetNumberOfComponents(c) < 4) return NO;
+    const CGFloat *p = CGColorGetComponents(c);
+    CGFloat top = MAX(p[0], MAX(p[1], p[2]));
+    return p[3] > 0.5 && top > 0.004 && top <= 0.34;
+}
+static void CLDPhotoFrame(AWEPlayPhotoAlbumViewCell *cell) {
+    if (!cell.window) return;
+    if ([cell respondsToSelector:@selector(isInHalfPanel)] && [cell isInHalfPanel]) return;
+    id owner = [cell respondsToSelector:@selector(delegate)] ? [cell delegate] : nil;
+    SEL page = NSSelectorFromString(@"isPresentedInFullPage");
+    if ([owner respondsToSelector:page] && ((BOOL (*)(id, SEL))objc_msgSend)(owner, page)) return;   // on a page with words
+    UIView *feed = cell.superview;
+    int n = 0;
+    while (feed && n++ < 16 && ![feed isKindOfClass:UITableViewCell.class] && ![feed isKindOfClass:UICollectionViewCell.class]) feed = feed.superview;
+    if (!feed || n > 16 || feed.bounds.size.height < 400) return;
+    for (UIView *v = cell.contentView; v; v = v.superview) {
+        if (CLDDarkPlate(v.layer.backgroundColor)) {
+            static int told;
+            if (told++ < 4) CLDLog(@"photo post: %@ round the photo was a page's grey, black now", NSStringFromClass(v.class));
+            v.backgroundColor = UIColor.blackColor;
+        }
+        if (v == feed) break;
+    }
+}
 static void CLDPhotoGlow(AWEPlayPhotoAlbumViewCell *cell) {
     CLDAmbientGlow *g = objc_getAssociatedObject(cell, kGlowKey);
     UIImageView *iv = [cell respondsToSelector:@selector(imageView)] ? [cell imageView] : nil;
@@ -649,7 +703,11 @@ static void CLDPhotoGlow(AWEPlayPhotoAlbumViewCell *cell) {
     %orig;
     if (!gPhotoCells) gPhotoCells = [NSHashTable weakObjectsHashTable];
     [gPhotoCells addObject:(UICollectionViewCell *)self];
-    @try { CLDPhotoGlow((AWEPlayPhotoAlbumViewCell *)self); } @catch (__unused NSException *e) {}
+    @try { CLDPhotoFrame((AWEPlayPhotoAlbumViewCell *)self); CLDPhotoGlow((AWEPlayPhotoAlbumViewCell *)self); } @catch (__unused NSException *e) {}
+}
+- (void)updateBackgroundColorWithColorName:(id)name {
+    %orig;
+    @try { CLDPhotoFrame((AWEPlayPhotoAlbumViewCell *)self); } @catch (__unused NSException *e) {}
 }
 - (void)prepareForReuse {
     %orig;

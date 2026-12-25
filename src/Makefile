@@ -35,7 +35,7 @@ SkyTok_FILES = Tweak.x \
                   Features/Guard/CLDIntegrity.m \
                   Features/Guard/CLDVersionGate.m \
                   Theme/CLDTheme.m \
-                  Theme/CLDHostTheme.m Theme/CLDMenuFont.m UI/Components/CLDM3Motion.m UI/Components/CLDPlayMorph.m UI/Components/CLDM3Home.m UI/Components/CLDM3Pictures.m UI/Components/CLDM3Foot.m UI/Components/CLDM3Table.m \
+                  Theme/CLDHostTheme.m Theme/CLDMenuFont.m UI/Components/CLDM3Motion.m UI/Components/CLDNeeds.m UI/Components/CLDPageFlow.m UI/Components/CLDPlayMorph.m UI/Components/CLDMenuTurn.m UI/Components/CLDSpringButton.m Features/Music/CLDPlayerKit.m Features/Music/CLDTune.m Features/Music/CLDSoundHero.m Features/Music/CLDSoundTurn.m UI/Components/CLDM3Home.m UI/Components/CLDM3Pictures.m UI/Components/CLDM3Foot.m UI/Components/CLDM3Clock.m UI/Components/CLDM3Table.m \
                   Features/Badges/CLDLiftSubject.m \
                   Theme/CLDShapes.m \
                   Theme/CLDDotFont.m \
@@ -60,6 +60,7 @@ SkyTok_FILES = Tweak.x \
                   Features/OLED/CLDBurnInGuard.x \
                   Features/Fonts/CLDFontHook.x \
                   Features/Avatar/CLDAvatarHook.x \
+                  Features/Avatar/CLDThoughts.x \
                   Features/Video/CLDFillHook.x \
                   Features/Video/CLDSeekWave.x \
                   Features/Theme/CLDAccentTint.x \
@@ -67,11 +68,13 @@ SkyTok_FILES = Tweak.x \
                   Features/Like/CLDLikeMorph.x \
                   Features/M3/CLDM3Hook.x \
                   Features/M3/CLDBarStill.x \
+                  Features/M3/CLDBarLive.x \
                   Features/Loader/CLDMorphLoader.m \
                   Features/Loader/CLDLoaderHook.x \
                   Features/Badges/CLDRegistry.m \
                   Features/Badges/CLDBadgeView.m Features/Badges/CLDNickFX.m \
                   Features/Badges/CLDBadgeHook.x \
+                  Features/Badges/CLDWhose.m Features/Badges/CLDNameTail.m \
                   Features/Brand/CLDBrandHook.x Features/Music/CLDSoundPage.x \
                   Features/Region/CLDRegionHook.x \
                   Features/Privacy/CLDPrivacy.x \
@@ -117,7 +120,7 @@ SkyTok_FILES = Tweak.x \
                   UI/Components/CLDField.m UI/Components/CLDPanel.m \
                   Features/Video/CLDVideoMeta.x \
                   Features/Video/CLDVideoStats.m \
-                  Features/Video/CLDRoundCovers.x \
+                  Features/Video/CLDCoverCount.x Features/Video/CLDFeedColumn.x Features/Video/CLDRoundCovers.x \
                   Features/Inbox/CLDReadAll.x \
                   Features/Comments/CLDStickerSaver.m Features/Comments/CLDStickerPanelDownload.x \
                   Features/Inbox/CLDChatGlow.x \
@@ -137,7 +140,7 @@ SkyTok_FILES = Tweak.x \
                   Features/M3/CLDHideUI.x \
                   Features/Fun/CLDMotionFX.x
 
-SkyTok_CFLAGS = -fobjc-arc -include Core/CLDFast.h -I. -ICore -ITheme -IUI -IUI/Components -IFeatures/Download -IFeatures/OLED -IFeatures/Fonts -IFeatures/Avatar -IFeatures/Badges -IFeatures/Region -IFeatures/Streak -IFeatures/Auth -IFeatures/Loader -IFeatures/Fun -IFeatures/Guard -Wno-deprecated-declarations -fvisibility=hidden -Os
+SkyTok_CFLAGS = -fobjc-arc -include Core/CLDFast.h -I. -ICore -ITheme -IUI -IUI/Components -IFeatures/Download -IFeatures/OLED -IFeatures/Fonts -IFeatures/Avatar -IFeatures/Badges -IFeatures/Region -IFeatures/Streak -IFeatures/Auth -IFeatures/Loader -IFeatures/Fun -IFeatures/Guard -IFeatures/Music -Wno-deprecated-declarations -fvisibility=hidden -Os
 SkyTok_LDFLAGS = -Wl,-dead_strip
 SkyTok_LIBRARIES = z
 SkyTok_FRAMEWORKS = MetricKit Network CoreHaptics UIKit Foundation Metal UserNotifications QuartzCore Photos CoreTelephony Security AVFoundation CoreText UniformTypeIdentifiers PhotosUI CoreMotion ImageIO CoreVideo CoreMedia AVKit Vision CoreImage AudioToolbox Accelerate Speech LocalAuthentication MediaPlayer StoreKit

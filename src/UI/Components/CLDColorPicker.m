@@ -217,11 +217,11 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
 - (void)layoutMd {
     UIEdgeInsets sa = self.safeAreaInsets;
     CGSize S = self.bounds.size;
-    CGFloat W = MIN(640, S.width), pad = 22, inner = W - pad * 2, y = 36, foot = MAX(sa.bottom, 2) + 14;
-    CGFloat btn = _ok.titleLabel.font.lineHeight > 30 ? 66 : 50;
+    CGFloat W = MIN(640, S.width), pad = 24, inner = W - pad * 2, y = 36, foot = sa.bottom + 16;
+    CGFloat btn = CLDM3ButtonHigh();
     CGFloat th = ceil([_title sizeThatFits:CGSizeMake(inner, CGFLOAT_MAX)].height);
     CGFloat dsz = MIN(40, (inner - 6 * 6) / 7);
-    CGFloat rest = y + th + 16 + 32 + 16 + 16 + 24 + 18 + dsz + 24 + btn * 2 + 9 + foot;
+    CGFloat rest = y + th + 16 + 32 + 16 + 16 + 24 + 18 + dsz + 24 + btn * 2 + 8 + foot;
     CGFloat sq = MAX(110, MIN(200, S.height - sa.top - 16 - rest));   // a short screen: a lower field
     _title.frame = CGRectMake(pad, y, inner, th); y += th + 16;
     _sample.frame = CGRectMake(pad, y, 64, 32);
@@ -236,8 +236,8 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
     CGFloat gap = (inner - dsz * 7) / 6;
     for (UIView *d in _dots) d.frame = CGRectMake(pad + d.tag * (dsz + gap), y, dsz, dsz);
     y += dsz + 24;
-    _ok.frame = CGRectMake(15, y, W - 30, btn); y += btn + 9;
-    _cancel.frame = CGRectMake(15, y, W - 30, btn); y += btn + foot;
+    _ok.frame = CGRectMake(16, y, W - 32, btn); y += btn + 8;
+    _cancel.frame = CGRectMake(16, y, W - 32, btn); y += btn + foot;
     _ok.layer.cornerRadius = _cancel.layer.cornerRadius = btn / 2;
     _card.bounds = CGRectMake(0, 0, W, y);
     _card.center = CGPointMake(S.width / 2, S.height - y / 2);

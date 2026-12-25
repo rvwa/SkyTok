@@ -1,10 +1,10 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 #import "CLDPlayMorph.h"
-#import "CLDM3Motion.h"
+#import "CLDSpringButton.h"
 
 @implementation CLDPlayMorph {
     CAShapeLayer *_sign;
-    CGFloat _at;   // 0 the triangle … 1 the bars
+    CLDWay _at;   // 0 the triangle … 1 the bars
 }
 - (instancetype)initWithFrame:(CGRect)f {
     if ((self = [super initWithFrame:f])) {
@@ -49,26 +49,19 @@
     [CATransaction setDisableActions:YES];
     _sign.frame = self.bounds;
     _sign.lineWidth = MIN(self.bounds.size.width, self.bounds.size.height) / 24 * 2;
-    _sign.path = [self pathAt:_at].CGPath;
+    _sign.path = [self pathAt:CLDWayAt(&_at, CLDWayEnd)].CGPath;
     [CATransaction commit];
 }
 - (void)layoutSubviews { [super layoutSubviews]; [self draw]; }
 - (void)setPlaying:(BOOL)playing animated:(BOOL)animated {
     if (playing == _playing) return;
     _playing = playing;
-    CGFloat to = playing ? 1 : 0, from = _at;
-    if (!animated || !self.window || UIAccessibilityIsReduceMotionEnabled()) {
-        CLDMotionStop(self, @"sign");
-        _at = to;
-        [self draw];
-        return;
-    }
-    __weak CLDPlayMorph *ws = self;
-    CLDMotionRun(self, @"sign", 0.3, ^(CGFloat x) {
-        CLDPlayMorph *me = ws;
-        if (!me) return;
-        me->_at = from + (to - from) * CLDSpatial(x);
-        [me draw];
-    }, nil);
+    if (animated && self.window && self.bounds.size.width > 1 && !UIAccessibilityIsReduceMotionEnabled()) CLDWayAim(&_at, CLDSpringDefault, playing, 0);
+    else CLDWayPut(&_at, playing);
+    [self draw];
+    CFTimeInterval secs = CLDWayLeft(&_at);
+    if (secs < 0.02) { [_sign removeAnimationForKey:@"cld.sign"]; return; }
+    // 25.12: worked out at once and left to Core Animation, so that a busy main thread does not make it jump
+    [_sign addAnimation:CLDWayKeys(@"path", secs, ^id(CFTimeInterval t) { return (id)[self pathAt:CLDWayAt(&self->_at, t)].CGPath; }) forKey:@"cld.sign"];
 }
 @end

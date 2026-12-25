@@ -14,7 +14,8 @@
 // the video (the "doubled" feed frame, and the blurred patch under the comment / sticker
 // panel), so they are hidden while this element fills — and shown again if it stops.
 //
-// 24.12: a switch again («Видео на весь экран» in «Лента и видео», on by default), and never where the picture would lose more
+// 24.12: a switch again («Видео на весь экран» in «Лента и видео», off by default: a tenth of the picture's width goes, and
+// words at its edge with it; without it a video is shown as TikTok shows it), and never where the picture would lose more
 // than a fifth of itself: an iPad, a phone on its side, a folded window.
 // VERIFY ON DEVICE: the enum numbering (an unexpected value is passed through
 // untouched), and the band right under the status bar — if TikTok places the
@@ -50,15 +51,20 @@ static CGFloat CLDCutBy(CGSize video) {
     return 1 - MIN(a / b, b / a);
 }
 
+// Is a video of this size made to fill the page (CLDTikTokGlass.x asks, too).
+BOOL CLDFillsTall(CGSize s) {
+    return s.width > 1 && s.height / s.width >= 1.6 && [CLDSettings.shared boolForKey:@"feature.fillVideo"] && CLDCutBy(s) <= 0.2;
+}
+
 %hook TTKFeedInteractionPlayerContainerElement
 - (NSInteger)p_effectivePlayerScalingMode {
     NSInteger mode = %orig;
     BOOL fill = NO;
-    if (mode == kAspectFit && [CLDSettings.shared boolForKey:@"feature.fillVideo"]) {
+    if (mode == kAspectFit) {
         @try {
             id v = [(id)self valueForKey:@"videoSize"];
             CGSize s = [v isKindOfClass:NSValue.class] ? [v CGSizeValue] : CGSizeZero;
-            fill = s.width > 1 && s.height / s.width >= 1.6 && CLDCutBy(s) <= 0.2;
+            fill = CLDFillsTall(s);
         } @catch (__unused NSException *e) {}
     }
     CLDBandViews(self, fill);

@@ -43,15 +43,12 @@
 - (void)setSoft:(BOOL)soft { _soft = soft; [self applyTheme]; }
 - (void)setSquircle:(BOOL)s { if (_squircle == s) return; _squircle = s; [self applyTheme]; }
 - (void)setBare:(BOOL)b { if (_bare == b) return; _bare = b; [self applyTheme]; }
-- (void)setBlock:(BOOL)b { if (_block == b) return; _block = b; [self applyTheme]; }
-- (void)setCorner:(NSString *)c { _corner = [c copy]; [self applyTheme]; }
 - (void)setDimmed:(BOOL)d { [self setDimmed:d animated:NO]; }
 - (void)setDimmed:(BOOL)d animated:(BOOL)animated {
     if (_dimmed == d) return;
     _dimmed = d;
     if (!animated || CLDMenuCalm()) { [self applyTheme]; return; }
-    [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{ [self applyTheme]; } completion:nil];
+    CLDMove(CLDSpringSlowEffect, 0.28, 1, ^{ [self applyTheme]; }, nil);
 }
 - (void)setShapeKind:(NSInteger)k { _shapeKind = k; [self setNeedsLayout]; }
 
@@ -79,19 +76,13 @@
                 self.backgroundColor = _dimmed ? [t.textPrimary colorWithAlphaComponent:0.09] : t.accentPillBg;
                 _glyph.tintColor = _dimmed ? t.textMuted : [t inkOn:t.accentPillBg];
             }
-            if (_block) {   // 23.12 (the design package): a 40 pt block of the container tone, the picture 26 in the primary one
-                self.backgroundColor = [t role:CLDRolePrimaryContainer];
-                _glyph.tintColor = [t role:CLDRolePrimary];
-                UIImage *whole = _corner ? [UIImage cld_block:_symbol corner:_corner] : [UIImage cld_glyph:_symbol box:26];
-                if (whole) _glyph.image = whole;
-            }
             _ring.lineWidth = 0;
             _ring.strokeColor = UIColor.clearColor.CGColor;
             break;
     }
-    if (_bare && !(_block && t.design == CLDDesignMaterial) && t.design != CLDDesignNothing) {   // 21.12: the reference's row icon — the picture alone, in the accent
+    if (_bare && t.design != CLDDesignNothing) {   // 21.12: the reference's row icon — the picture alone, in the accent
         self.backgroundColor = UIColor.clearColor;
-        _glyph.tintColor = t.design == CLDDesignGlass ? t.listTint : (_dimmed ? t.textMuted : t.menuAccent);   // 23.12: Liquid Glass — a SwiftUI Label's tinted icon
+        _glyph.tintColor = t.design == CLDDesignGlass ? t.listTint : t.menuAccent;   // the switch alone says whether it is on
         _ring.lineWidth = 0;
         _ring.strokeColor = UIColor.clearColor.CGColor;
     }
@@ -115,14 +106,6 @@
         NSInteger k = _shapeKind >= 0 && _shapeKind <= 5 ? _shapeKind : 0;
         CGRect r = CGRectInset(self.bounds, 1.5, 1.5);
         shape = k == 0 ? [CLDShapes chipSparkInRect:r] : [CLDShapes sparkPathInRect:r lobes:lobes[k] amplitude:amps[k]];
-        if (_block) {
-            self.layer.mask = nil;
-            self.layer.cornerRadius = self.bounds.size.width * 13 / 40;
-            CGFloat g = _corner && _glyph.image.size.width >= 40 ? self.bounds.size.width : self.bounds.size.width * 26 / 40;
-            _ring.path = nil;
-            _glyph.frame = CGRectMake((self.bounds.size.width - g) / 2, (self.bounds.size.height - g) / 2, g, g);
-            return;
-        }
         if (_squircle) shape = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:self.bounds.size.width * 0.29];
     }
     // 22.12: the bare picture needs no mask — a mask is an off-screen pass for every row on screen

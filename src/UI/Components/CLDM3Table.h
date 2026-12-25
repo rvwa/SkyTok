@@ -12,7 +12,10 @@ BOOL CLDM3TableOn(void);
 @interface CLDM3Round : CLDReachButton
 + (instancetype)glyph:(NSString *)symbol label:(NSString *)label tap:(void (^)(void))tap;
 - (void)setGlyph:(NSString *)symbol label:(NSString *)label;
+- (void)setPicture:(UIImage *)picture label:(NSString *)label;   // fades over the one it had
 @property (nonatomic) BOOL filled;     // the page's main action: the primary colour
+@property (nonatomic) BOOL onCard;     // stands on a row's plate: one tone up from it
+@property (nonatomic) CGFloat side;    // 40 unless told
 @end
 
 @interface CLDM3Search : UIView
@@ -32,6 +35,7 @@ BOOL CLDM3TableOn(void);
 @property (nonatomic, copy) NSString *symbol;      // the picture on its block
 @property (nonatomic) BOOL face;                   // imageView's picture is a person: 40 round
 @property (nonatomic, copy) NSString *value;       // before the chevron, in the primary colour
+@property (nonatomic, copy) NSArray<NSArray *> *chips;   // under the name in place of detailTextLabel: @[words, @(in the accent)]
 @property (nonatomic) BOOL danger;
 @property (nonatomic) BOOL strong;                 // the row that adds something: its name in the primary colour
 @property (nonatomic) BOOL quiet;                  // only words: nothing found, loading
@@ -56,6 +60,7 @@ void CLDListDanger(UITableViewCell *cell);
 - (UIView *)pageBar;                               // at the foot over the rows; nil — none
 - (void)pageBack;                                  // the button on the left: back, or closes what was presented
 - (NSString *)pageBackGlyph;
+- (BOOL)pageLoudHeads;                             // the headings of the groups in capitals
 - (void)pageChanged;
 @end
 

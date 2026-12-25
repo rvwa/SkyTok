@@ -11,8 +11,6 @@
 + (UIImage *)cld_symbol:(NSString *)name;
 // The Material picture itself in a square of `side` pt, whatever the design; nil when there is none by that name.
 + (UIImage *)cld_glyph:(NSString *)name box:(CGFloat)side;
-// The whole 40 pt block of an admin row: the picture 30 in its middle and a small sign cut into its corner (frame 31)
-+ (UIImage *)cld_block:(NSString *)name corner:(NSString *)corner;
 // The same with a top-to-bottom fade of its own (the reference's watermarks).
 + (UIImage *)cld_glyph:(NSString *)name box:(CGFloat)side top:(UIColor *)top bottom:(UIColor *)bottom;
 @end

@@ -11,12 +11,12 @@ extern "C" {
 NSString *CLDClassName(Class c);
 // is `part` (a literal) in the class's name: one comparison per class and word
 BOOL CLDClassHas(Class c, NSString *part);
+// is any of `parts` in it: one comparison per class and list. The list must be a static one, it is told by its address.
+BOOL CLDClassHasAny(Class c, NSArray<NSString *> *parts);
 // a picture or font cache that cannot grow without end (NSCache alone has no limit until the system asks for memory)
 NSCache *CLDCacheOf(NSUInteger most);
 #ifdef __cplusplus
 }
 #endif
-#ifndef CLD_FAST_IMPL
-#define NSStringFromClass(c) CLDClassName(c)
-#endif
+#define NSStringFromClass(c) CLDClassName(c)   // CLDFast.m takes it back (#undef): there the system's own is meant
 #endif

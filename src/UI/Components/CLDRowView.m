@@ -1,4 +1,5 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+#import "CLDNeeds.h"
 #import "CLDTouch.h"
 #import "CLDGlyph.h"
 #import "CLDRowView.h"
@@ -47,7 +48,7 @@ static UIImage *CLDTick(void) {
     NSInteger _builtFor;
     UIColor *_onTrack, *_onKnob;
     // 23.12: Material 3 draws the whole switch from one progress (0 off … 1 on), see m3Draw
-    CAShapeLayer *_thumb, *_tick, *_cross;
+    CAShapeLayer *_thumb, *_tick;
     CGFloat _p, _held, _dragFrom;
     BOOL _dragging;
     UIPanGestureRecognizer *_drag;
@@ -76,26 +77,20 @@ static UIImage *CLDTick(void) {
     return self;
 }
 // The Material 3 switch by the design package and the reference's M3Switch (23.12): a 52 × 32 track with a 2 pt outline
-// that goes as it turns on, a 24 pt thumb (28 under the finger) with × off and ✓ on. Colour, place and signs follow one
+// that goes as it turns on, a thumb of 16 off, 24 with ✓ on, 28 under the finger. Colour, place and size follow one
 // progress, so a drag, a tap and a change from outside look the same and can take over from each other midway.
 - (void)m3Layers {
     if (_thumb) return;
     _thumb = [CAShapeLayer layer];
     _tick = [CAShapeLayer layer];
-    _cross = [CAShapeLayer layer];
-    const CGFloat k = 18.0 / 24;
+    const CGFloat k = 16.0 / 24;
     UIBezierPath *v = [UIBezierPath bezierPath];
     [v moveToPoint:CGPointMake(-6.5 * k, 0.5 * k)];
     [v addLineToPoint:CGPointMake(-2 * k, 5 * k)];
     [v addLineToPoint:CGPointMake(7 * k, -4.5 * k)];
-    UIBezierPath *x = [UIBezierPath bezierPath];
-    [x moveToPoint:CGPointMake(-5 * k, -5 * k)]; [x addLineToPoint:CGPointMake(5 * k, 5 * k)];
-    [x moveToPoint:CGPointMake(5 * k, -5 * k)]; [x addLineToPoint:CGPointMake(-5 * k, 5 * k)];
-    _tick.path = v.CGPath; _cross.path = x.CGPath;
-    for (CAShapeLayer *l in @[_tick, _cross]) {
-        l.fillColor = nil; l.lineWidth = 2; l.lineCap = kCALineCapRound; l.lineJoin = kCALineJoinRound;
-    }
-    for (CAShapeLayer *l in @[_thumb, _tick, _cross]) [self.layer addSublayer:l];
+    _tick.path = v.CGPath;
+    _tick.fillColor = nil; _tick.lineWidth = 2; _tick.lineCap = kCALineCapRound; _tick.lineJoin = kCALineJoinRound;
+    for (CAShapeLayer *l in @[_thumb, _tick]) [self.layer addSublayer:l];
     _drag = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragged:)];
     _drag.delegate = (id<UIGestureRecognizerDelegate>)self;
     _drag.maximumNumberOfTouches = 1;
@@ -107,49 +102,34 @@ static UIImage *CLDTick(void) {
     CGRect tr = [self trackRect];
     CGFloat q = MAX(0, MIN(1, _p)), e = q * q * (3 - 2 * q);
     BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-    CGFloat x = CGRectGetMinX(tr) + 16 + 20 * (rtl ? 1 - _p : _p), y = CGRectGetMidY(tr), d = 24 + 4 * _held;
+    CGFloat x = CGRectGetMinX(tr) + 16 + 20 * (rtl ? 1 - _p : _p), y = CGRectGetMidY(tr), rest = 16 + 8 * q, d = rest + (28 - rest) * _held;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _track.frame = self.bounds;
     _track.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(tr, 1 - e, 1 - e) cornerRadius:16 - (1 - e)].CGPath;
-    _track.fillColor = CLDMixColor([t role:CLDRoleTrackOff], [t role:CLDRoleTrackOn], e).CGColor;
+    _track.fillColor = CLDMixColor([t role:CLDRoleContainerHigh], [t role:CLDRolePrimary], e).CGColor;
     _track.strokeColor = [[t role:CLDRoleOutline] colorWithAlphaComponent:1 - e].CGColor;
     _track.lineWidth = 2;
     _thumb.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(x - d / 2, y - d / 2, d, d)].CGPath;
-    _thumb.fillColor = CLDMixColor([t role:CLDRoleThumbOff], [t role:CLDRoleThumb], e).CGColor;
-    _tick.position = _cross.position = CGPointMake(x, y);
-    _tick.strokeColor = [t role:CLDRoleThumbIcon].CGColor;
-    _cross.strokeColor = [t role:CLDRoleThumbOffIcon].CGColor;
-    _tick.opacity = MAX(0, MIN(1, 2 * e - 1));
-    _cross.opacity = MAX(0, MIN(1, 1 - 2 * e));
+    _thumb.fillColor = CLDMixColor([t role:CLDRoleOutline], [t role:CLDRoleOnPrimary], e).CGColor;
+    _tick.position = CGPointMake(x, y);
+    _tick.strokeColor = [t role:CLDRolePrimary].CGColor;
+    CGFloat drawn = MAX(0, MIN(1, 2 * e - 1));   // the check is written as the thumb arrives
+    _tick.strokeEnd = drawn;
+    _tick.opacity = MIN(1, drawn * 4);
     [CATransaction commit];
 }
-- (void)m3GoTo:(CGFloat)to animated:(BOOL)animated {
-    if (!animated || !self.window || CLDMenuCalm()) {
-        CLDMotionStop(self, @"on");
-        _p = to;
-        [self m3Draw];
-        return;
-    }
-    CGFloat from = _p;
+- (void)m3GoTo:(CGFloat)to animated:(BOOL)animated { [self m3GoTo:to speed:CLDSpringOwnSpeed animated:animated]; }
+- (void)m3GoTo:(CGFloat)to speed:(CGFloat)speed animated:(BOOL)animated {
+    if (!animated || !self.window) { CLDMotionStop(self, @"on"); _p = to; [self m3Draw]; return; }
     __weak CLDSealToggle *ws = self;
-    CLDMotionRun(self, @"on", 0.4, ^(CGFloat x) {   // 24.12 (owner: «плавное переключение ползунков»): 0.3 snapped over
-        CLDSealToggle *me = ws;
-        if (!me) return;
-        me->_p = from + (to - from) * CLDSpatial(x);
-        [me m3Draw];
-    }, nil);
+    // 25.12: on Google's own spring for a switch (fast spatial): the thumb runs a hair past its end and settles
+    CLDSpringToAt(self, @"on", CLDSpringFast, _p, to, speed, ^(CGFloat p) { CLDSealToggle *me = ws; if (me) { me->_p = p; [me m3Draw]; } }, nil);
 }
 - (void)m3Hold:(BOOL)held {
-    CGFloat from = _held, to = held ? 1 : 0;
-    if (!self.window || CLDMenuCalm()) { CLDMotionStop(self, @"held"); _held = to; [self m3Draw]; return; }
+    if (!self.window) { CLDMotionStop(self, @"held"); _held = held; [self m3Draw]; return; }
     __weak CLDSealToggle *ws = self;
-    CLDMotionRun(self, @"held", 0.15, ^(CGFloat x) {
-        CLDSealToggle *me = ws;
-        if (!me) return;
-        me->_held = from + (to - from) * CLDCurveValue(CLDCurveE, x);
-        [me m3Draw];
-    }, nil);
+    CLDSpringTo(self, @"held", CLDSpringFast, _held, held ? 1 : 0, ^(CGFloat h) { CLDSealToggle *me = ws; if (me) { me->_held = h; [me m3Draw]; } }, nil);
 }
 - (void)dragged:(UIPanGestureRecognizer *)g {
     CGFloat way = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? -1 : 1;
@@ -166,7 +146,7 @@ static UIImage *CLDTick(void) {
         [self setPressedLook:NO];
         BOOL on = g.state == UIGestureRecognizerStateEnded ? _p >= 0.5 : _on, changed = on != _on;
         _on = on;
-        [self m3GoTo:on ? 1 : 0 animated:YES];
+        [self m3GoTo:on ? 1 : 0 speed:[g velocityInView:self].x * way / 20 animated:YES];   // on with the finger's own speed
         if (changed) [self sendActionsForControlEvents:UIControlEventValueChanged];
     }
 }
@@ -223,7 +203,7 @@ static UIImage *CLDTick(void) {
     _track.hidden = NO;
     BOOL m3 = d == CLDDesignMaterial;
     _knob.hidden = m3;
-    _thumb.hidden = _tick.hidden = _cross.hidden = !m3;
+    _thumb.hidden = _tick.hidden = !m3;
     if (m3) { _builtFor = d; [self m3Draw]; return; }
     _m3Check.hidden = d != CLDDesignMaterial && d != CLDDesignNothing;
     _builtFor = d;
@@ -375,6 +355,7 @@ static UIImage *CLDTick(void) {
                          animations:^{ self->_knob.transform = p ? CGAffineTransformMakeScale(0.82, 0.82) : CGAffineTransformIdentity; } completion:nil];
     }
 }
+- (void)lean:(BOOL)held { if (!_dragging) [self setPressedLook:held]; }
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     [self setPressedLook:YES];
     return [super beginTrackingWithTouch:touch withEvent:event];
@@ -461,6 +442,8 @@ static UIColor *CLDMixColor(UIColor *a, UIColor *b, CGFloat t) {
 }
 
 @implementation CLDRowView {
+    NSMutableArray<NSArray *> *_needs;   // {key, block or null}
+    CGFloat _offs[3], _off;      // how far each of them, and the row, stands back (0 … 1)
     CLDRowTrailing _trailing;
     NSString *_titleWords, *_subWords;
     BOOL _built, _onState;
@@ -472,6 +455,7 @@ static UIColor *CLDMixColor(UIColor *a, UIColor *b, CGFloat t) {
     CALayer *_ripple;            // 19.12: the wave from the finger, kept inside the tile's shape
     CGPoint _touchAt;
     UILabel *_title, *_subtitle, *_valueLabel;
+    UIFont *_titleFont;          // the name's font before it was fitted
     UIView *_markDot;
     CLDSealToggle *_toggle;
     UIImageView *_chevron, *_pictureView, *_faceView;
@@ -511,7 +495,6 @@ static UIColor *CLDMixColor(UIColor *a, UIColor *b, CGFloat t) {
     [self addSubview:_highlight];
     if (_symbolName.length) {
         _chip = [[CLDSparkChip alloc] initWithSymbol:_symbolName soft:NO];
-        if (_corner) _chip.corner = _corner;
         [self addSubview:_chip];
     }
     _tile = [CAShapeLayer layer];
@@ -557,10 +540,43 @@ static UIColor *CLDMixColor(UIColor *a, UIColor *b, CGFloat t) {
     if (_disclosure) [self makeDisc];
     if (_opensPage && _toggle) [self makeSplit];
     if (_below) [self addSubview:_below];
+    for (NSUInteger i = 0; i < _needs.count; i++) [self tie:i];
     [self addTarget:self action:@selector(touchDown) forControlEvents:UIControlEventTouchDown];
     [self addTarget:self action:@selector(touchUp)   forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     [self addTarget:self action:@selector(fire)      forControlEvents:UIControlEventTouchUpInside];
     [self applyTheme];
+}
+
+- (BOOL)dependent { return _needs.count > 0; }
+- (void)needs:(NSString *)key { [self needs:key when:nil]; }
+- (void)needs:(NSString *)key when:(BOOL (^)(void))on {
+    if (!key.length || _needs.count >= sizeof(_offs) / sizeof(_offs[0])) return;
+    for (NSArray *n in _needs) if ([n[0] isEqual:key]) return;
+    if (!_needs) _needs = [NSMutableArray array];
+    [_needs addObject:@[[key copy], on ? (id)[on copy] : NSNull.null]];
+    if (_built) [self tie:_needs.count - 1];
+}
+- (void)tie:(NSUInteger)i {
+    id on = _needs[i][1];
+    __weak CLDRowView *ws = self;
+    // one key per row here: the same key of two rows is one number, a row with two keys has two
+    [CLDNeeds tie:self to:_needs[i][0] when:on == NSNull.null ? nil : on step:^(CGFloat off) {
+        CLDRowView *me = ws;
+        if (!me) return;
+        me->_offs[i] = off;
+        me->_off = MAX(me->_offs[0], MAX(me->_offs[1], me->_offs[2]));
+        [me standBack];
+    }];
+}
+- (UIColor *)fillNow { return _off > 0 && _tileFill ? CLDMixColor(_tileFill, CLDTheme.shared.bg, 0.62 * _off) : _tileFill; }
+- (void)standBack {
+    CGFloat ink = 1 - (1 - CLDOffInk) * _off;
+    for (UIView *v in self.subviews) if (v != _highlight && v != _separator) v.alpha = ink;
+    if (_tile.hidden || _held || !_tileFill) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _tile.fillColor = [self fillNow].CGColor;
+    [CATransaction commit];
 }
 
 - (void)cldEnsureInfo {
@@ -596,7 +612,7 @@ static UIColor *CLDMixColor(UIColor *a, UIColor *b, CGFloat t) {
 }
 // a person's row: the name of the row stays whole, the nick takes what is left (its picture 24, 3 before it, 8 after the words)
 - (CGFloat)faceValueWidthIn:(CGFloat)room {
-    CGFloat words = ceil([_valueLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, 24)].width), name = ceil([_title sizeThatFits:CGSizeMake(CGFLOAT_MAX, 24)].width);
+    CGFloat words = ceil([_valueLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, 24)].width), name = [self nameWide];
     return MIN(words, MAX(56, room - name - 24 - 3 - 8));
 }
 - (void)setMark:(UIColor *)mark {
@@ -634,9 +650,7 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
 // ON + a subtitle: the subtitle folds into ⓘ. Material 3 (2.1.24): a switch's words always live behind its (i).
 // 22.12 (owner: «посмотри дизайн маргита, его кнопок, переключателей»; the reference 2.5.2 rows): a switch row is its name,
 // an (i) and the switch — the words about it live behind the (i), on or off, in every design.
-- (void)setM3Tall:(CGFloat)h { _m3Tall = h; [self setNeedsLayout]; }
-- (void)setM3Quiet:(BOOL)q { _m3Quiet = q; [self setNeedsLayout]; }
-- (BOOL)folded { return ((_info && _toggle) || (_m3Quiet && CLDMd())) && !_subtitleOverride.length; }   // a live status line stays in sight   // 15.12: Material 3 shows the words under the name   // only a switch's words fold into its (i)
+- (BOOL)folded { return _info && _toggle && !_subtitleOverride.length; }   // a live status line stays in sight   // 15.12: Material 3 shows the words under the name   // only a switch's words fold into its (i)
 - (void)setTileFill:(UIColor *)f { _tileFill = f; [self setNeedsLayout]; }
 - (void)setDisclosure:(BOOL)d {
     _disclosure = d;
@@ -667,19 +681,15 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
     [self addSubview:_disc];
 }
 // 16.12 (owner: «физику и вид того как раскрываются настройки как в эталоне сделай, из сурсов прямо»): the reference's
-// arrow — a thin chevron in the muted colour, no plate; it turns half a circle in 180 ms on the emphasized curve
-// (0.2, 0, 0, 1) as the row opens (the row's own height moves on the same clock, toggleDisclosure).
+// arrow — a thin chevron in the muted colour, no plate; it turns half a circle as the row opens.
 - (void)setExpanded:(BOOL)e {
     BOOL was = _expanded;
     _expanded = e;
     CGAffineTransform up = CGAffineTransformMakeRotation(M_PI);
-    if (was == e || !self.window || CLDMenuCalm()) { _disc.transform = e ? up : CGAffineTransformIdentity; return; }
-    CGFloat from = [[_disc.layer valueForKeyPath:@"transform.rotation.z"] doubleValue], to = e ? M_PI : 0;
-    CLDCurve curve = e ? CLDCurveE : CLDCurveExit;
+    if (was == e || !self.window) { _disc.transform = e ? up : CGAffineTransformIdentity; return; }
     __weak UIImageView *d = _disc;
-    CLDMotionRun(self, @"turn", 0.18, ^(CGFloat x) {
-        d.transform = CGAffineTransformMakeRotation(fabs(from) + (to - fabs(from)) * CLDCurveValue(curve, x));
-    }, nil);
+    CLDSpringTo(self, @"turn", CLDSpringDefault, fabs([[_disc.layer valueForKeyPath:@"transform.rotation.z"] doubleValue]), e ? M_PI : 0,
+                ^(CGFloat a) { d.transform = CGAffineTransformMakeRotation(a); }, nil);
 }
 - (void)setPlace:(NSString *)place { _place = [place copy]; self.subtitleOverride = place; }
 - (void)setSubtitleOverride:(NSString *)text {
@@ -710,17 +720,14 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
 // of the page). 20.12 (owner, Saved 332788 / 332786: «текст выходит за рамки», «в меню мода не выходил текст за рамки
 // никуда»): the height is measured with the labels themselves at the width -layoutM3 gives them — it used to take a font of
 // its own and a width without the (i) and the value, so a long name and its words came out taller than the card.
-// 23.12 (the design package: no frame has an (i)): in Material 3 the words about a function are on its page and in «Что
-// это» of a long press, VoiceOver reads them as the row's hint
-- (BOOL)needsInfo { return !CLDMd() && (self.onInfo || [self folded] || (_detail.length && ![_detail isEqualToString:_subtitle.text ?: @""])); }
+- (BOOL)needsInfo { return self.onInfo || [self folded] || (_detail.length && ![_detail isEqualToString:_subtitle.text ?: @""]); }
 - (CGFloat)m3TextWidthIn:(CGFloat)W {
-    BOOL md = CLDMd();
     BOOL lg = CLDLg();
-    CGFloat textX = _symbolName.length ? (md ? 62 : lg ? 60 : 16 + 40 + 20) : 16, rightX = W - (md ? 13 : 16);   // 21.12: as layoutM3
-    if (_toggle) rightX -= lg ? 63 + 2 : 52 + (md ? 8 : 4);
+    CGFloat textX = _symbolName.length ? (lg ? 60 : 16 + 40 + 20) : 16, rightX = W - 16;   // 21.12: as layoutM3
+    if (_toggle) rightX -= lg ? 63 + 2 : 52 + 4;
     if (_split && !_split.hidden) rightX -= 21;
     if (_disc && !_disc.hidden) rightX -= 30;
-    if (_chevron) rightX -= md ? 22 : 20;
+    if (_chevron) rightX -= _trailing == CLDTrailingCheck ? 34 : 20;
     if (_info && [self needsInfo]) rightX -= 40 + 4;
     if (_preview) { CGFloat pw = _preview.bounds.size.width < 1 ? 44 : _preview.bounds.size.width; rightX -= pw + 8; }
     if (_face && _valueLabel.text.length) rightX -= [self faceValueWidthIn:rightX - textX] + 24 + 3 + 8;
@@ -731,11 +738,21 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
     if (_mark) rightX -= 22;
     return MAX(20, rightX - textX);
 }
+- (CGFloat)nameWide { return _titleFont && _title.text.length ? ceil([_title.text sizeWithAttributes:@{ NSFontAttributeName: _titleFont }].width) : 0; }
+// 25.12 (Saved 338630, with the text at 120 %: «Против / укачивания», «Камера 60/120 / к/с»): a name that misses its line by a
+// little is set up to an eighth smaller and stays on it; a longer one takes two lines at its full size.
+- (void)fitNameIn:(CGFloat)w {
+    if (!_titleFont || !CLDM3()) return;
+    CGFloat wide = [self nameWide];
+    UIFont *f = wide > w && wide * 0.875 <= w ? [CLDTheme font:_titleFont times:(w - 0.5) / wide] : _titleFont;
+    if (![_title.font isEqual:f]) _title.font = f;
+}
 // The name keeps at most two lines (whatever its font's line is).
 - (CGFloat)m3TitleCap { return MAX(44, ceil(_title.font.lineHeight * 2) + 2); }
 - (CGFloat)m3LineHeight {
     CGFloat W = self.bounds.size.width > 100 ? self.bounds.size.width : UIScreen.mainScreen.bounds.size.width - 32;
     CGFloat textW = [self m3TextWidthIn:W];
+    [self fitNameIn:textW];
     _title.numberOfLines = 2;
     _subtitle.numberOfLines = 0;
     CGFloat th = _title.text.length ? MIN([self m3TitleCap], ceil([_title sizeThatFits:CGSizeMake(textW, CGFLOAT_MAX)].height)) : 0;
@@ -744,8 +761,7 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
         sh = 2 + ceil([_subtitle sizeThatFits:CGSizeMake(textW, CGFLOAT_MAX)].height);
     // 21.12 (the reference: 56 a plain row, 60 with the icon area, 72 with words under the name; 10 above and under the text)
     BOOL icon = _symbolName.length > 0;
-    CGFloat base = CLDMd() ? (_m3Tall > 0 ? _m3Tall : _place.length ? 73 : sh > 0 ? 67 : 62)   // 73: the search (frame 29)
-                 : CLDLg() ? (sh > 0 ? 62 : 52)   // 23.12: a SwiftUI list's row
+    CGFloat base = CLDLg() ? (sh > 0 ? 62 : 52)   // 23.12: a SwiftUI list's row
                           : sh > 0 ? 72 : icon ? 60 : 56;
     return MAX(base, ceil(th + sh + (CLDLg() ? 22 : 20)));
 }
@@ -760,7 +776,8 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
     CLDHapticSelect();
     if (_info) {
         [self setNeedsLayout];
-        [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.4
+        if (CLDMd()) CLDSpringRun(CLDSpringDefault, ^{ [self layoutIfNeeded]; }, nil);
+        else [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.4
                             options:UIViewAnimationOptionBeginFromCurrentState animations:^{ [self layoutIfNeeded]; } completion:nil];
     }
     if (self.onToggle) self.onToggle(_toggle.isOn);
@@ -775,27 +792,28 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
 
 // Press (0.85): Material — a soft highlight; Liquid Glass — the row also gives a little under the finger
 // and springs back; Nothing — an exact, quick dip. The row's frame stays: only a transform.
-// 23.12 (MOTION.md, the reference's Expressive.Tile and Motion.press): the corners go to 16 in 260 ms with an overshoot of
-// 1.8 and back in 200, the tile gives to 0.985 in 110 ms and comes back in 140
+// 24.12: the corners go to 16 and the tile gives to 0.985 on Material's fast spatial spring, back the same way from wherever
+// the finger left them
 - (void)mdHold:(BOOL)held {
     if (held) [self rippleFrom:_touchAt]; else [self rippleAway];
-    if (CLDMenuCalm()) return;
-    CGFloat t0 = _cornerTop, b0 = _cornerBottom, t1 = held ? 16 : _tileTop, b1 = held ? 16 : _tileBottom;
+    CGFloat t1 = held ? 16 : _tileTop, b1 = held ? 16 : _tileBottom;
     __weak CLDRowView *ws = self;
     _cornersMoving = YES;
-    CLDMotionRun(self, @"corners", held ? 0.26 : 0.2, ^(CGFloat x) {
-        CLDRowView *me = ws;
-        if (!me) return;
-        CGFloat k = held ? CLDOver(1.8, x) : CLDCurveValue(CLDCurveOut, x);
-        me->_cornerTop = MAX(0, t0 + (t1 - t0) * k);
-        me->_cornerBottom = MAX(0, b0 + (b1 - b0) * k);
-        [me mdTile];
-    }, ^{ CLDRowView *me = ws; if (me) me->_cornersMoving = held; });
-    CGFloat s0 = sqrt(fabs(self.transform.a * self.transform.d)), s1 = held ? 0.985 : 1;
-    CLDMotionRun(self, @"press", held ? 0.11 : 0.14, ^(CGFloat x) {
-        CGFloat s = s0 + (s1 - s0) * CLDCurveValue(CLDCurveE, x);
-        ws.transform = s1 == 1 && x >= 1 ? CGAffineTransformIdentity : CGAffineTransformMakeScale(s, s);
-    }, nil);
+    CLDSpringTo(self, @"cornerTop", CLDSpringFast, _cornerTop, t1, ^(CGFloat r) { CLDRowView *me = ws; if (me) { me->_cornerTop = MAX(0, r); [me mdTile]; } }, nil);
+    CLDSpringTo(self, @"cornerBottom", CLDSpringFast, _cornerBottom, b1, ^(CGFloat r) { CLDRowView *me = ws; if (me) { me->_cornerBottom = MAX(0, r); [me mdTile]; } },
+                ^{ CLDRowView *me = ws; if (me) me->_cornersMoving = held; });
+    CLDSpringTo(self, @"press", CLDSpringFast, sqrt(fabs(self.transform.a * self.transform.d)), held ? 0.985 : 1,
+                ^(CGFloat s) { ws.transform = fabs(s - 1) < 1e-4 ? CGAffineTransformIdentity : CGAffineTransformMakeScale(s, s); }, nil);
+}
+- (void)cornersFrom:(CLDRowView *)old {
+    if (old == self || !CLDMd() || !_tileFill || !old->_tileFill) return;
+    CGFloat t0 = old->_cornerTop, b0 = old->_cornerBottom;
+    if (fabs(t0 - _tileTop) < 0.5 && fabs(b0 - _tileBottom) < 0.5) return;
+    __weak CLDRowView *ws = self;
+    _cornersMoving = YES;
+    CLDSpringTo(self, @"cornerTop", CLDSpringDefault, t0, _tileTop, ^(CGFloat r) { CLDRowView *me = ws; if (me) { me->_cornerTop = MAX(0, r); [me mdTile]; } }, nil);
+    CLDSpringTo(self, @"cornerBottom", CLDSpringDefault, b0, _tileBottom, ^(CGFloat r) { CLDRowView *me = ws; if (me) { me->_cornerBottom = MAX(0, r); [me mdTile]; } },
+                ^{ CLDRowView *me = ws; if (me) me->_cornersMoving = NO; });
 }
 - (void)mdTile {
     [CATransaction begin];
@@ -803,7 +821,7 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
     _tile.frame = self.bounds;
     UIBezierPath *p = CLDTilePath(self.bounds, _cornerTop, _cornerBottom);
     _tile.path = p.CGPath;
-    _tile.fillColor = _tileFill.CGColor;
+    _tile.fillColor = [self fillNow].CGColor;
     ((CAShapeLayer *)_ripple.mask).path = p.CGPath;
     [CATransaction commit];
 }
@@ -813,7 +831,7 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
     if (CLDMd()) { [self mdHold:held]; return; }
     CGPathRef to = (held ? CLDHeldPath(self.bounds) : CLDTilePath(self.bounds, _tileTop, _tileBottom)).CGPath;
     if (held) [self rippleFrom:_touchAt]; else [self rippleAway];
-    UIColor *fill = held ? CLDMixColor(_tileFill, CLDTheme.shared.textPrimary, 0.08) : _tileFill;
+    UIColor *fill = held ? CLDMixColor([self fillNow], CLDTheme.shared.textPrimary, 0.08) : [self fillNow];
     if (NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) { _tile.path = to; _tile.fillColor = fill.CGColor; return; }
     CASpringAnimation *a = [CASpringAnimation animationWithKeyPath:@"path"];
     a.fromValue = (__bridge id)(_tile.presentationLayer.path ?: _tile.path);
@@ -900,6 +918,7 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
 - (void)touchDown {
     if ([self still]) return;
     CLDHapticReady();
+    if (_toggle && !self.onTap) [_toggle lean:YES];
     CLDDesign d = CLDTheme.shared.design;
     BOOL reduce = NO /* 2.1.31: Reduce Motion does not change the mod (owner) */;
     if (!_tile.hidden) { [self holdTile:YES]; return; }
@@ -910,6 +929,7 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
     } completion:nil];
 }
 - (void)touchUp {
+    if (_toggle && !self.onTap) [_toggle lean:NO];
     CLDDesign d = CLDTheme.shared.design;
     if (!_tile.hidden) { [self holdTile:NO]; return; }
     if (d == CLDDesignGlass) {
@@ -961,25 +981,12 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
         _disc.backgroundColor = UIColor.clearColor;   // 16.12: the reference's bare chevron
         _disc.tintColor = t.textMuted;
         _disc.image = [UIImage cld_symbol:@"chevron.down" size:15 weight:UIImageSymbolWeightMedium];
-        if (t.design == CLDDesignMaterial) {   // 23.12 (the design package, frames 02–28)
-            _title.font = [t m3FontOfSize:15.7 wght:680];
-            _subtitle.font = [t m3FontOfSize:13 wght:400];
-            _subtitle.textColor = [t role:CLDRoleOnSurfaceVariant];
-            _valueLabel.font = [t m3FontOfSize:13.5 wght:500];
-            _valueLabel.textColor = [t role:CLDRolePrimary];
+        if (t.design == CLDDesignMaterial) {
             _markDot.layer.borderWidth = 1;   // a white or black dot shows on the row as well
             _markDot.layer.borderColor = [t role:CLDRoleOutline].CGColor;
-            _chevron.tintColor = [t role:CLDRoleOnSurfaceVariant];
-            _chevron.image = [UIImage cld_glyph:@"chevron.right" box:22] ?: _chevron.image;
-            if (_corner) {   // frame 31: the admin's rows
-                _subtitle.font = [t m3FontOfSize:12.4 wght:400];
-                _subtitle.textColor = _chevron.tintColor = [t role:CLDRoleOnSurface];
-            }
-            if (_face) {
-                _valueLabel.font = [t m3FontOfSize:12 wght:400];
-                _valueLabel.textColor = [t packageLight:0x425474 dark:0xA6AEC2];
-            }
-            self.accessibilityHint = _detail.length ? _detail : (_toggle || _m3Quiet ? _subWords : nil);
+            _chevron.tintColor = t.textMuted;
+            _chevron.image = [UIImage cld_symbol:@"chevron.right" size:15 weight:UIImageSymbolWeightMedium];
+            self.accessibilityHint = _detail.length ? _detail : (_toggle ? _subWords : nil);
         }
         if (t.design == CLDDesignGlass) {   // 23.12: SwiftUI's List — body, footnote, a secondary value, a small quiet chevron
             _title.font = [t menuFontOfSize:17 weight:UIFontWeightRegular];
@@ -1001,8 +1008,9 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
             _disc.tintColor = t.textPrimary;
         }
     }
+    _titleFont = _title.font;   // as the label wears it: the app-wide font may have made it bigger
     if (_trailing == CLDTrailingCheck) {
-        _chevron.image = [UIImage cld_glyph:@"checkmark.circle.fill" box:26];
+        _chevron.image = [UIImage cld_glyph:@"checkmark" box:24];
         _chevron.tintColor = [t role:CLDRolePrimary];
         _chevron.isAccessibilityElement = YES;
         _chevron.accessibilityLabel = CLDL(@"Выбрано");
@@ -1044,10 +1052,11 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
         if (fabs(drawn.size.height - self.bounds.size.height) > 0.5 || fabs(drawn.size.width - self.bounds.size.width) > 0.5)
             [_tile removeAnimationForKey:@"cld.corners"];
         if (![_tile animationForKey:@"cld.corners"]) _tile.path = (_held ? CLDHeldPath(self.bounds) : CLDTilePath(self.bounds, _tileTop, _tileBottom)).CGPath;
-        if (![_tile animationForKey:@"cld.fill"]) _tile.fillColor = (_held ? CLDMixColor(_tileFill, t.textPrimary, 0.08) : _tileFill).CGColor;
+        if (![_tile animationForKey:@"cld.fill"]) _tile.fillColor = (_held ? CLDMixColor([self fillNow], t.textPrimary, 0.08) : [self fillNow]).CGColor;
         [CATransaction commit];
     }
     [self layoutM3];
+    if (_needs) [self standBack];
 }
 // 2.1.24: the reference's list row — 16 pt in, a 24 pt icon, the name at 56 pt, then the (i) and the switch on the right;
 // a choice row holds its segments under the name.
@@ -1069,21 +1078,20 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
     // a switched-off function's square is grey.
     // 21.12 (the reference 2.5.2 SettingsActivity.row(): 16 in, a 40 pt icon area, the words 20 after it): the icon is the
     // picture alone in the accent, no square under it
-    BOOL md = CLDMd(), lg = CLDLg();
-    CGFloat chipS = lg ? 30 : 40, chipX = md ? 12 : pad;
+    BOOL lg = CLDLg();
+    CGFloat chipS = lg ? 30 : 40, chipX = pad;
     if (_chip) {
         if (!_chip.squircle) _chip.squircle = YES;
         if (!_chip.bare) _chip.bare = YES;
-        if (!_chip.block) _chip.block = YES;
         _chip.glyph.hidden = NO;
-        BOOL dim = !CLDMd() && _toggle && !_toggle.isOn;
+        BOOL dim = _toggle && !_toggle.isOn;
         if (_chip.dimmed != dim) [_chip setDimmed:dim animated:self.window != nil];
     }
     _highlight.frame = lg ? CGRectMake(0, 0, W, top) : self.bounds;
     _highlight.hidden = !_tile.hidden ? YES : NO;
     _separator.hidden = YES;
     _chip.frame = CGRectMake(chipX, (top - chipS) / 2, chipS, chipS);
-    CGFloat textX = _chip ? chipX + chipS + (md ? 10 : lg ? 14 : 20) : pad, rightX = W - (md ? 13 : pad);
+    CGFloat textX = _chip ? chipX + chipS + (lg ? 14 : 20) : pad, rightX = W - pad;
     if (lg && _showSeparator) {   // 23.12: a thin line from the words to the card's margin, as in a system list
         CGFloat px = 1.0 / UIScreen.mainScreen.scale;
         _separator.hidden = NO;
@@ -1091,12 +1099,11 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
     }
     // 23.12 (photo 3909: the (i) stuck to the switch): the glass switch is 63 wide, the row kept 52 for it
     CGFloat tw = lg ? 63 : 52;
-    if (_toggle) { _toggle.frame = CGRectMake(rightX - tw, (top - 32) / 2, tw, 32); rightX -= tw + (md ? 8 : lg ? 2 : 4); }
+    if (_toggle) { _toggle.frame = CGRectMake(rightX - tw, (top - 32) / 2, tw, 32); rightX -= tw + (lg ? 2 : 4); }
     if (_split && !_split.hidden) { _split.frame = CGRectMake(rightX - 9, (top - 28) / 2, 1, 28); rightX -= 21; }
     if (_disc && !_disc.hidden) { _disc.bounds = CGRectMake(0, 0, 24, 24); _disc.center = CGPointMake(rightX - 12, top / 2); rightX -= 30; }
     _pictureView.frame = _chip ? _chip.frame : CGRectMake(chipX, (top - chipS) / 2, chipS, chipS);
-    if (_chevron && _trailing == CLDTrailingCheck) { _chevron.frame = CGRectMake(W - 41, (top - 26) / 2, 26, 26); rightX = W - 49; }
-    else if (_chevron && md) { _chevron.frame = CGRectMake(W - 32, (top - 22) / 2, 22, 22); rightX = W - 35; }
+    if (_chevron && _trailing == CLDTrailingCheck) { _chevron.frame = CGRectMake(rightX - 24, (top - 24) / 2, 24, 24); rightX -= 34; }
     else if (_chevron) { _chevron.frame = CGRectMake(rightX - 10, (top - 16) / 2, 10, 16); rightX -= 20; }   // 2.1.48: the (i) left of it
     // 15.12: the (i) only where there is more to read than the words under the name
     BOOL needInfo = [self needsInfo];
@@ -1131,6 +1138,7 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
         }
     }
     CGFloat textW = MAX(20, rightX - textX);
+    [self fitNameIn:textW];
     BOOL sub = _subtitle.superview && ![self folded];
     _subtitle.transform = CGAffineTransformIdentity;
     _subtitle.hidden = !sub;
@@ -1214,7 +1222,8 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
     UIColor *_quiet, *_lit;
     NSMutableArray<CLDSegCell *> *_cells;   // Material 3 (22.12, the reference's look card): every part is a button of its own
     BOOL _picked;                        // the finger chose: the change moves
-    CGFloat _shapedFor;
+    NSInteger _heldPart, _wasHeld;       // the part under the finger, from 1
+    CGFloat _shapedFor, _cellShape, _cellInk;
 }
 // The chosen part's name with the reference's check before it (16 pt, 5 apart).
 - (NSAttributedString *)ticked:(NSString *)name font:(UIFont *)f color:(UIColor *)c {
@@ -1403,19 +1412,23 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
         }
         self.clipsToBounds = NO;
         self.backgroundColor = UIColor.clearColor;
-        _outline.hidden = _fill.hidden = YES;
+        _fill.hidden = YES;
+        // The look card's designs are the reference's: buttons of their own, the chosen one a pill of the base colour's light
+        // tone with a check, 13.5 bold. A row's choice and a page's tabs are Google's connected button group (it took the
+        // outlined segmented button's place): 2 apart, the chosen one a primary pill, labels 14 medium.
+        UIColor *lit = _apart ? [CLDTheme harmonicTurn:0 chroma:42 darkTone:83] : [t role:CLDRolePrimary];
+        UIColor *quiet = _apart ? CLDMixColor(t.surface, t.textPrimary, 0.08) : [t role:_tabs ? CLDRoleContainerHigh : CLDRoleControlFill];
+        _outline.hidden = YES;
         for (UIView *line in _lines) line.hidden = YES;
-        // 23.12 (the design package): the look card's — the selection tone with a check, 14 / 700, the others 14 / 600 on the
-        // high control tone; tabs — the primary pill among quiet parts, 14.5 / 650
-        UIColor *lit = [t role:_tabs ? CLDRolePrimary : CLDRoleSelection], *quiet = [t role:_tabs ? CLDRoleContainerHigh : CLDRoleControlHigh];
         for (NSUInteger i = 0; i < _parts.count; i++) {
             BOOL on = (NSInteger)i == _chosen;
-            UIColor *ink = [t role:on ? (_tabs ? CLDRoleOnPrimary : CLDRoleSelectionInk) : _tabs ? CLDRoleOnSurfaceVariant : CLDRoleOnSurface];
-            UIFont *f = _tabs ? [t m3FontOfSize:14.5 wght:650] : [t m3FontOfSize:14 wght:on ? 700 : 600];
+            UIColor *ink = on ? (_apart ? [t inkOn:lit] : [t role:CLDRoleOnPrimary]) : _apart ? t.textPrimary : t.textMuted;
+            UIFont *f = _apart ? [t menuFontOfSize:13.5 weight:on ? UIFontWeightBold : UIFontWeightMedium] : [t menuFontOfSize:14 weight:UIFontWeightMedium];
             _cells[i]->fillTo = on ? lit : quiet;
             _parts[i].font = f;
             _parts[i].textColor = ink;
-            if (on && !_tabs) _parts[i].attributedText = [self ticked:_labels[i] font:f color:ink];   // the tabs' chosen one shows by its shape
+            _parts[i].accessibilityTraits = UIAccessibilityTraitButton | (on ? UIAccessibilityTraitSelected : 0);
+            if (on && _apart) _parts[i].attributedText = [self ticked:_labels[i] font:f color:ink];   // a connected one shows by its shape
             else { _parts[i].attributedText = nil; _parts[i].text = _labels[i]; }
         }
         [self shapeCells];
@@ -1437,48 +1450,47 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
         else { _parts[i].attributedText = nil; _parts[i].text = _labels[i]; }
     }
 }
+- (void)setApart:(BOOL)apart { _apart = apart; _shapedFor = 0; [self paint]; [self setNeedsLayout]; }
 - (void)setTabs:(BOOL)tabs { _tabs = tabs; _shapedFor = 0; [self paint]; [self setNeedsLayout]; }
 - (void)setFoot:(BOOL)foot { _foot = foot; _shapedFor = 0; [self setNeedsLayout]; }
-// Where every part's corners belong. The look card's: 22 at the ends of the row, 12 at the end parts' inner corners, 10
-// between; the tabs': 24 and 4, the chosen one a whole pill.
+// Where every part's corners belong. The look card's: 14, the chosen one a pill. A connected group's: round at the ends, 8
+// between, 4 there while a part is held, the chosen one a pill.
 - (void)shapeCells {
     BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-    CGFloat H = self.bounds.size.height, outer = _tabs ? 24 : 22, inner = _tabs ? 4 : 10, side = _tabs ? 4 : 12;
+    CGFloat H = self.bounds.size.height, outer = _apart ? MIN(14, H / 2) : H / 2, inner = _apart ? outer : 8;
     NSInteger n = _parts.count;
-    BOOL move = _picked && self.window && !CLDMenuCalm();
+    BOOL move = (_picked || _wasHeld != _heldPart) && self.window && !CLDMenuCalm();
     _picked = NO;
+    _wasHeld = _heldPart;
     for (NSInteger i = 0; i < n; i++) {
         CLDSegCell *c = _cells[i];
         BOOL first = rtl ? i == n - 1 : i == 0, last = rtl ? i == 0 : i == n - 1;
-        CGFloat l = first ? outer : inner, r = last ? outer : inner;
-        if (first && !last) r = side;
-        if (last && !first) l = side;
-        if (!first && !last) l = r = inner;
+        CGFloat in = i == _heldPart - 1 && !_apart ? 4 : inner, l = first ? outer : in, r = last ? outer : in;
         CGFloat bl = l, br = r;
         if (_tabs) {   // large at the ends of the top edge only (the second line: of the bottom one); the chosen is a pill
-            if (_foot) { l = r = 4; } else { bl = br = 4; }
-            if (i == _chosen) l = r = bl = br = H / 2;
+            if (_foot) { l = r = in; } else { bl = br = in; }
         }
+        if (i == _chosen) l = r = bl = br = H / 2;
         const CGFloat want[4] = { l, r, br, bl };
         for (int k = 0; k < 4; k++) { c->from[k] = c->now[k]; c->to[k] = want[k]; }
         c->fillFrom = c->fill;
         if (!move) { [c at:1 colour:1]; }
     }
-    if (!move) { CLDMotionStop(self, @"cells"); return; }
+    CLDMotionStop(self, @"cells");   // the cells keep the shape and the colour they have got to and go on from there
+    CLDMotionStop(self, @"cellInk");
+    if (!move) return;
+    _cellShape = _cellInk = 0;
     __weak CLDSegments *ws = self;
-    CLDMotionRun(self, @"cells", 0.3, ^(CGFloat x) {
-        CLDSegments *me = ws;
-        if (!me) return;
-        CGFloat k = MIN(1, x * 0.3 / 0.22);
-        for (CLDSegCell *c in me->_cells) [c at:CLDOver(1.6, x) colour:1 - pow(1 - k, 2.8)];
-    }, nil);
+    void (^draw)(void) = ^{ CLDSegments *me = ws; if (me) for (CLDSegCell *c in me->_cells) [c at:me->_cellShape colour:me->_cellInk]; };
+    CLDSpringTo(self, @"cells", CLDSpringFast, 0, 1, ^(CGFloat v) { CLDSegments *me = ws; if (me) { me->_cellShape = v; draw(); } }, nil);
+    CLDSpringTo(self, @"cellInk", CLDSpringSlowEffect, 0, 1, ^(CGFloat v) { CLDSegments *me = ws; if (me) { me->_cellInk = MIN(1, v); draw(); } }, nil);
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat W = self.bounds.size.width, H = self.bounds.size.height, n = MAX(1, _parts.count), w = W / n;
     if (_cells) {
         BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-        CGFloat gap = _tabs ? 2 : 4, cw = (W - gap * (n - 1)) / n;
+        CGFloat gap = _apart ? 6 : 2, cw = (W - gap * (n - 1)) / n;
         for (NSUInteger i = 0; i < _parts.count; i++) {
             NSUInteger at = rtl ? _parts.count - 1 - i : i;
             CGRect c = CGRectMake(at * (cw + gap), 0, cw, H);
@@ -1505,10 +1517,25 @@ static BOOL CLDM3(void) { CLDDesign d = CLDTheme.shared.design; return d == CLDD
     if (_chosen >= 0 && _chosen < (NSInteger)_parts.count) _fill.frame = CGRectMake(_chosen * w, 0, w, H);
     _fill.hidden = _chosen < 0 || _chosen >= (NSInteger)_parts.count;
 }
-- (void)tapped:(UIControl *)c forEvent:(UIEvent *)e {
-    CGPoint p = [e.allTouches.anyObject locationInView:self];
+- (NSInteger)partAt:(CGPoint)p {
     NSInteger i = (NSInteger)floor(p.x / MAX(1, self.bounds.size.width / MAX(1, _parts.count)));
     if (_cells && self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft) i = (NSInteger)_parts.count - 1 - i;
+    return i;
+}
+- (void)holdPart:(NSInteger)i {   // counted from 1; 0: none
+    if (!_cells || _apart || _heldPart == i) return;
+    _heldPart = i;
+    [self shapeCells];
+}
+- (BOOL)beginTrackingWithTouch:(UITouch *)t withEvent:(UIEvent *)e {
+    NSInteger i = [self partAt:[t locationInView:self]];
+    if (i >= 0 && i < (NSInteger)_parts.count && i != _chosen) [self holdPart:i + 1];
+    return [super beginTrackingWithTouch:t withEvent:e];
+}
+- (void)endTrackingWithTouch:(UITouch *)t withEvent:(UIEvent *)e { [super endTrackingWithTouch:t withEvent:e]; [self holdPart:0]; }
+- (void)cancelTrackingWithEvent:(UIEvent *)e { [super cancelTrackingWithEvent:e]; [self holdPart:0]; }
+- (void)tapped:(UIControl *)c forEvent:(UIEvent *)e {
+    NSInteger i = [self partAt:[e.allTouches.anyObject locationInView:self]];
     if (i < 0 || i >= (NSInteger)_parts.count || i == _chosen) return;
     CLDHapticSelect();
     _chosen = i;
@@ -1542,15 +1569,8 @@ static char kHandleTurn;
     [self.slider setThumbImage:self.pictures[i] forState:UIControlStateHighlighted];
 }
 - (void)to:(CGFloat)to {
-    if (CLDMenuCalm()) { CLDMotionStop(self, @"held"); _held = to; [self draw]; return; }
-    CGFloat from = _held;
     __weak CLDHandleTurn *ws = self;
-    CLDMotionRun(self, @"held", 0.16, ^(CGFloat x) {
-        CLDHandleTurn *me = ws;
-        if (!me) return;
-        me->_held = from + (to - from) * CLDCurveValue(CLDCurveE, x);
-        [me draw];
-    }, nil);
+    CLDSpringTo(self, @"held", CLDSpringFast, _held, to, ^(CGFloat v) { CLDHandleTurn *me = ws; if (me) { me->_held = MAX(0, MIN(1, v)); [me draw]; } }, nil);
 }
 - (void)down { [self to:1]; }
 - (void)up { [self to:0]; }
@@ -1627,7 +1647,9 @@ static const NSInteger kTilePicTag = 0x71E1, kTileNameTag = 0x71E2;
         _tiles = [NSMutableArray array];
         NSUInteger n = MAX(images.count, labels.count);
         for (NSUInteger i = 0; i < n; i++) {
-            UIView *t = [UIView new];
+            CLDPressControl *t = [CLDPressControl new];   // 25.12: answers the finger like everything else
+            t.waveInk = CLDTheme.shared.menuAccent;
+            t.heldRadius = 14;
             t.tag = (NSInteger)i;
             UIImageView *iv = [[UIImageView alloc] initWithImage:i < images.count ? images[i] : nil];
             iv.contentMode = UIViewContentModeScaleAspectFit;
@@ -1644,7 +1666,9 @@ static const NSInteger kTilePicTag = 0x71E1, kTileNameTag = 0x71E2;
             l.adjustsFontSizeToFitWidth = YES;
             l.minimumScaleFactor = 0.85;
             [t addSubview:l];
-            [t addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)]];
+            [t addTarget:self action:@selector(tapped:) forControlEvents:UIControlEventTouchUpInside];
+            t.isAccessibilityElement = YES;
+            t.accessibilityLabel = l.text;
             [self addSubview:t];
             [_tiles addObject:t];
         }
@@ -1658,7 +1682,8 @@ static const NSInteger kTilePicTag = 0x71E1, kTileNameTag = 0x71E2;
     CGFloat x = 0, gap = _dots ? 6 : 6, H = self.bounds.size.height;
     for (UIView *tile in _tiles) {
         BOOL on = tile.tag == _chosen;
-        tile.frame = CGRectMake(x, 0, _tile.width, H);
+        tile.bounds = CGRectMake(0, 0, _tile.width, H);   // not the frame: it may be pressed in now
+        tile.center = CGPointMake(x + _tile.width / 2, H / 2);
         UIImageView *iv = [tile viewWithTag:kTilePicTag];
         UILabel *l = [tile viewWithTag:kTileNameTag];
         if (_dots) {
@@ -1666,13 +1691,14 @@ static const NSInteger kTilePicTag = 0x71E1, kTileNameTag = 0x71E2;
             iv.frame = CGRectInset(tile.bounds, on ? 5 : 2, on ? 5 : 2);
             iv.layer.cornerRadius = on ? 10 : iv.bounds.size.width / 2;
             iv.clipsToBounds = YES;
-            tile.layer.cornerRadius = 14;
+            [(CLDPressControl *)tile restAt:14];
             tile.layer.borderWidth = on ? 2 : 0;
             tile.layer.borderColor = t.textPrimary.CGColor;
             l.hidden = YES;
         } else {
             tile.backgroundColor = CLDMixColor(t.surface, t.textPrimary, 0.06);
-            tile.layer.cornerRadius = 20;
+            [(CLDPressControl *)tile restAt:on && CLDMd() ? 28 : 20];   // the chosen one is rounder
+            tile.accessibilityTraits = UIAccessibilityTraitButton | (on ? UIAccessibilityTraitSelected : 0);
             tile.layer.cornerCurve = kCACornerCurveContinuous;
             tile.layer.borderWidth = on ? 2 : 0;
             tile.layer.borderColor = t.menuAccent.CGColor;
@@ -1695,11 +1721,11 @@ static const NSInteger kTilePicTag = 0x71E1, kTileNameTag = 0x71E2;
     CGFloat maxX = MAX(0, self.contentSize.width - self.bounds.size.width);
     self.contentOffset = CGPointMake(MIN(maxX, MAX(0, CGRectGetMidX(f) - self.bounds.size.width / 2)), 0);
 }
-- (void)tapped:(UITapGestureRecognizer *)g {
-    NSInteger i = g.view.tag;
+- (void)tapped:(UIView *)tile {
+    NSInteger i = tile.tag;
     CLDHapticSelect();
     _chosen = i;
-    [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.3 options:0 animations:^{ [self layoutSubviews]; } completion:nil];
+    CLDMove(CLDSpringDefault, 0.3, 0.8, ^{ [self layoutSubviews]; }, nil);
     if (self.onPick) self.onPick(i);
 }
 @end

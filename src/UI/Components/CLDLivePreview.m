@@ -33,8 +33,7 @@ static UILabel *CLDTextLabel(CGFloat size, UIFontWeight w) {
 // Moves to the new layout on a spring; at once when not animated.
 static void CLDSpring(BOOL animated, double dur, CGFloat damping, void (^b)(void)) {
     if (!animated || CLDMenuCalm()) { [UIView performWithoutAnimation:b]; return; }   // «Уменьшение движения» in MD3: the end state at once
-    [UIView animateWithDuration:dur delay:0 usingSpringWithDamping:damping initialSpringVelocity:0
-                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:b completion:nil];
+    CLDMove(CLDSpringDefault, dur, damping, b, nil);
 }
 // A line drawn through a label's text, from left to right (and taken back the other way).
 static void CLDStrike(UILabel *l, BOOL on, BOOL animated) {
@@ -122,7 +121,7 @@ static void CLDPut(UIView *v, CGRect r) {
 
 static BOOL CLDMd(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 + (CGFloat)heightOf:(CLDLivePreviewKind)kind {
-    if (CLDMd() && kind == CLDLivePreviewProfile) return 230;   // 23.12 (the design package, frame 6): a card without a name over it
+    if (CLDMd() && kind == CLDLivePreviewProfile) return 152;   // no line over it: the list says what it is
     switch (kind) {
         case CLDLivePreviewLook: return 108;
         case CLDLivePreviewFeed: return 176;
@@ -548,7 +547,6 @@ static const NSInteger kClipCount = sizeof kClips / sizeof kClips[0];
     NSArray<UILabel *> *_values, *_captions;
     BOOL _newLook;
     NSInteger _side;
-    NSMutableArray<CAShapeLayer *> *_cookies;   // 23.12: Material 3, on the cover
 }
 - (void)build {
     _banner = [UIView new];
@@ -607,7 +605,8 @@ static const NSInteger kClipCount = sizeof kClips / sizeof kClips[0];
     _banner.backgroundColor = UIColor.clearColor;
     CGFloat W = S.size.width, H = S.size.height;
     _ava.image = self.avatar;
-    if (CLDMd()) { [self placeCard:W h:H]; [self maskAvatar]; return; }
+    if (self.nick.length) _name.text = self.nick;
+    if (self.handle.length) _handle.text = self.handle;
     _handle.textColor = t.textMuted;
     for (UILabel *l in _captions) l.textColor = t.textMuted;
     // the strong banner: the accent's hue, from a softer blue-violet side to a brighter one turned toward cyan
@@ -626,7 +625,7 @@ static const NSInteger kClipCount = sizeof kClips / sizeof kClips[0];
         CLDPut(_strip, CGRectMake(0, 0, W, bh));
         _strip.alpha = 1;
         CGFloat ax = right ? W - pad - a : pad, ay = bh - 22;
-        _ring.backgroundColor = CLDThemeTextIsLight() ? t.bg : UIColor.whiteColor;
+        _ring.backgroundColor = CLDMd() ? t.surface : CLDThemeTextIsLight() ? t.bg : UIColor.whiteColor;   // the ground it lies on
         _ring.frame = CGRectMake(ax - ring, ay - ring, a + ring * 2, a + ring * 2);
         _ring.alpha = 1;
         _ava.frame = CGRectMake(ax, ay, a, a);
@@ -672,79 +671,6 @@ static const NSInteger kClipCount = sizeof kClips / sizeof kClips[0];
         }
     }
     [self maskAvatar];
-}
-// 23.12 (the design package, frame 6; owner: «не меняй только анимацию переключения нового вида профиля»): the same two poses and
-// the same spring between them (apply:), in the package's look — a card, a cover 106 high with its two cookies, the avatar 80
-// in a rim of the card's colour over the cover's foot, the nick beside it, the three counters in columns.
-- (void)placeCard:(CGFloat)W h:(CGFloat)H {
-    CLDTheme *t = CLDTheme.shared;
-    UIColor *card = [t role:CLDRoleContainer];
-    _banner.layer.cornerRadius = 24;
-    _banner.backgroundColor = card;
-    if (!_cookies) {
-        _cookies = [NSMutableArray array];
-        for (int i = 0; i < 2; i++) {
-            CAShapeLayer *c = [CAShapeLayer layer];
-            c.path = CLDCookiePath(i ? 55 : 191, i ? 10 : 9).CGPath;
-            c.bounds = i ? CGRectMake(0, 0, 55, 55) : CGRectMake(0, 0, 191, 191);
-            [_strip.layer addSublayer:c];
-            [_cookies addObject:c];
-        }
-    }
-    _strip.clipsToBounds = YES;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    for (int i = 0; i < 2; i++) {
-        _cookies[i].position = i ? CGPointMake(91.5, 43.5) : CGPointMake(W - 66, 34);
-        _cookies[i].fillColor = [UIColor colorWithWhite:1 alpha:i ? 0.18 : 0.14].CGColor;
-    }
-    [CATransaction commit];
-    CGFloat k = MIN(1, 1.15 / MAX(0.01, CLDMenuTextScale()));   // the picture has one size
-    _name.font = [t m3FontOfSize:21 * k wght:760];
-    _handle.font = [t m3FontOfSize:13 * k wght:430];
-    _name.textColor = [t role:CLDRoleOnSurface];
-    _handle.textColor = [t role:CLDRoleOnSurfaceVariant];
-    _name.adjustsFontSizeToFitWidth = YES;
-    _name.minimumScaleFactor = 0.6;
-    if (self.nick.length) _name.text = self.nick;
-    if (self.handle.length) _handle.text = self.handle;
-    CGFloat cw = (W - 12) / 3;
-    for (NSUInteger i = 0; i < 3; i++) {
-        _plates[i].alpha = 0;
-        _values[i].font = [t m3FontOfSize:17 * k wght:700];
-        _captions[i].font = [t m3FontOfSize:12.5 * k wght:400];
-        _values[i].textColor = [t role:CLDRoleOnSurface];
-        _captions[i].textColor = [t role:CLDRoleOnSurfaceVariant];
-        _values[i].textAlignment = _captions[i].textAlignment = NSTextAlignmentCenter;
-        _values[i].adjustsFontSizeToFitWidth = _captions[i].adjustsFontSizeToFitWidth = YES;
-        _values[i].minimumScaleFactor = _captions[i].minimumScaleFactor = 0.7;
-        _values[i].frame = CGRectMake(6 + cw * i, 163, cw, 24);
-        _captions[i].frame = CGRectMake(6 + cw * i, 189, cw, 19);
-    }
-    _ring.backgroundColor = card;
-    if (_newLook) {
-        _fill.colors = @[(id)[t packageLight:0xB1D7FF dark:0x6799EA].CGColor, (id)[t packageLight:0x83B3F2 dark:0x3856A0].CGColor];
-        CLDPut(_strip, CGRectMake(0, 0, W, 106));
-        _strip.alpha = 1;
-        _ring.frame = CGRectMake(17, 62, 88, 88);
-        _ring.alpha = 1;
-        _ava.frame = CGRectMake(21, 66, 80, 80);
-        _name.textAlignment = _handle.textAlignment = NSTextAlignmentLeft;
-        _name.frame = CGRectMake(116, 110, W - 116 - 16, 28);
-        _handle.frame = CGRectMake(116, 136, W - 116 - 16, 18);
-    } else {
-        // TikTok's header: the avatar in the middle, the name under it
-        _fill.colors = @[(id)[t role:CLDRolePreviewStart].CGColor, (id)[t role:CLDRolePreviewEnd].CGColor];
-        CLDPut(_strip, CGRectMake(0, 0, W, H));
-        _ring.frame = CGRectMake((W - 88) / 2, 14, 88, 88);
-        _ring.alpha = 0;
-        _ava.frame = CGRectMake((W - 80) / 2, 18, 80, 80);
-        _name.textAlignment = _handle.textAlignment = NSTextAlignmentCenter;
-        _name.frame = CGRectMake(16, 106, W - 32, 28);
-        _handle.frame = CGRectMake(16, 134, W - 32, 18);
-        for (UILabel *l in _captions) l.textColor = [t role:CLDRoleOnContainer];
-        _handle.textColor = [t role:CLDRoleOnContainer];
-    }
 }
 - (void)maskAvatar {
     UIBezierPath *shape = [CLDShapes avatarPathForShape:[CLDSettings.shared integerForKey:@"avatar.shape"] inRect:(CGRect){CGPointZero, _ava.bounds.size}];

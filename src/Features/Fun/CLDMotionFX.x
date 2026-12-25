@@ -33,8 +33,13 @@ static void CLDFXRead(void) {
 static CGFloat CLDFXDepth(void) { return 0.13; }   // 2.1.6: a little deeper, so the jelly is felt (was 0.1)
 
 // Which controls: TikTok's buttons — not ours, not text input / sliders / switches, not huge areas.
+UIView *CLDBarKeyOver(UIView *stock);   // CLDM3Hook.x
 static BOOL CLDFXEligible(UIControl *c) {
-    if (!c.window || c.hidden || c.alpha < 0.05) return NO;
+    if (!c.window || c.hidden) return NO;
+    // 24.12 (Saved 337741): the tabs of the mod's Material 3 bar spring as TikTok's buttons do; its «+» is TikTok's own button,
+    // unseen, with ours drawn in its place
+    if (CLDBarKeyOver(c)) return YES;
+    if (c.alpha < 0.05) return NO;
     if ([c isKindOfClass:UITextField.class] || [c isKindOfClass:UISlider.class] || [c isKindOfClass:UISwitch.class]
         || [c isKindOfClass:UISegmentedControl.class] || [c isKindOfClass:UIDatePicker.class]) return NO;
     CGSize s = c.bounds.size;
@@ -130,16 +135,17 @@ static void CLDFXPop(CALayer *l) {
 
 static const void *kFXPressedKey = &kFXPressedKey;   // on a control: our press-in is on it
 static void CLDFXDown(UIControl *c) {
-    if (!gPress || objc_getAssociatedObject(c, kFXPressedKey) || !CLDFXEligible(c)) return;
+    if (!gPress || objc_getAssociatedObject(c, kFXPressedKey) || UIAccessibilityIsReduceMotionEnabled() || !CLDFXEligible(c)) return;
     objc_setAssociatedObject(c, kFXPressedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(c, kFXTouchKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    CLDFXPressIn(c.layer);
+    CLDFXPressIn((CLDBarKeyOver(c) ?: c).layer);
 }
 static void CLDFXUp(UIControl *c) {
     if (!objc_getAssociatedObject(c, kFXPressedKey)) return;
     objc_setAssociatedObject(c, kFXPressedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    CLDFXPressOut(c.layer, NO);
+    CLDFXPressOut((CLDBarKeyOver(c) ?: c).layer, NO);
 }
+void CLDFXLetGo(UIControl *c) { CLDFXUp(c); }
 
 %group FXPress
 %hook UIControl

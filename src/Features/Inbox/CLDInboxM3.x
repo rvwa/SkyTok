@@ -18,7 +18,9 @@
 #import "CLDGlyph.h"
 #import "CLDHomeParts.h"
 #import "CLDGlassPlate.h"
+#import "CLDFontHook.h"
 #import "CLDHostTheme.h"
+#import "CLDNameTail.h"
 #import <dlfcn.h>
 
 static BOOL CLDInboxM3On(void) {
@@ -48,25 +50,86 @@ static NSString *CLDTextOfLabel(UIView *v) {
 // size is now chosen for the box: as asked, or as much smaller as the whole name needs.
 // 23.12 (owner: «ники часто дёргаются, везде»): a name in the holder's own font is measured and compared in that font. The
 // row used to put the app's face on it and the nick code its own, in turns, at every layout.
-UIFont *CLDNickFontWorn(UILabel *l, UIFont *theirs);   // CLDBadgeHook.x
+UIFont *CLDNickFontWorn(UILabel *l, NSString *words, UIFont *theirs);   // CLDBadgeHook.x
+BOOL CLDNickFontIs(NSString *fontName);                // CLDNickFont.m
+void CLDNickFontBase(UIView *label, UIFont *theirs);   // CLDNickFont.m
 static BOOL gRowDressing;
 static const void *kPartKey = &kPartKey;   // on a row's label: 1 its name, 2 its time, 3 its message
-static void CLDFontToBox(UILabel *l, CGFloat size, UIFontWeight weight) {
-    UIFont *f = [UIFont systemFontOfSize:size weight:weight], *worn = CLDNickFontWorn(l, f);
-    NSString *words = CLDTextOfLabel(l);
-    CGFloat box = l.bounds.size.width;
-    if (box > 20 && words.length && l.numberOfLines == 1) {
-        CGFloat need = ceil([words sizeWithAttributes:@{ NSFontAttributeName: worn }].width);
-        if (need > box) {   // a longer name still ends in «…»
-            f = [UIFont systemFontOfSize:size * MAX(0.75, box / need) weight:weight];
-            worn = CLDNickFontWorn(l, f);
-        }
+
+// 25.12 (owner: «если перейти во вкладку входящие, всё зависнет»; his reports of 2.1.202: 5586 layouts of one row in one turn): a
+// long name was given its smaller size by the row, and the full size again by whoever wrote into it next (the nick's font, its
+// colours). Each of them asked for a new layout, and the row never settled. The size of a name is one answer now, worked out
+// from the name, its box and its face, and everyone who writes into the row's name gets that answer. The answer stays while the
+// name still fits: TikTok measures the smaller name, the box follows it, and a size counted anew from that box went down step by
+// step.
+@interface CLDNameFit : NSObject
+@property (nonatomic, copy) NSString *words, *face;
+@property (nonatomic) CGFloat width, full, bare, tail;   // the label's width, the size asked for, the name and one badge as fitted
+@property (nonatomic) BOOL small;
+@property (nonatomic, strong) UIFont *base, *worn;   // the app's face at the size that fits; the same as the label shows it
+@end
+@implementation CLDNameFit
+@end
+static const void *kFitKey = &kFitKey;
+static const CGFloat kNameSize = 16.5;
+static UIFont *CLDNameBase(CGFloat size) {
+    UIFont *f = [UIFont systemFontOfSize:size weight:UIFontWeightSemibold];
+    return CLDFontAdjusted(f) ?: f;
+}
+static CLDNameFit *CLDNameFitOf(UILabel *l, NSString *words) {
+    UIFont *full = CLDNameBase(kNameSize), *worn = CLDNickFontWorn(l, words, full);
+    CGFloat W = l.numberOfLines == 1 ? l.bounds.size.width : 0;
+    CLDNameFit *was = objc_getAssociatedObject(l, kFitKey);
+    if (was && [was.words isEqualToString:words ?: @""] && [was.face isEqualToString:worn.fontName] && fabs(was.full - worn.pointSize) < 0.01) {
+        CGFloat tail = CLDTailLeast(l, CLDLettersSize(was.worn));   // one of its badges at least stays with the name
+        if (W <= 20 || (fabs(W - was.width) < 0.01 && fabs(tail - was.tail) < 0.01)) return was;
+        if (was.bare + tail <= W + 0.5 && (!was.small || W <= was.width + 0.5)) return was;
     }
-    if (fabs(l.font.pointSize - worn.pointSize) > 0.1 || ![l.font.fontName isEqualToString:worn.fontName]) l.font = f;
+    CLDNameFit *fit = [CLDNameFit new];
+    fit.words = words ?: @""; fit.face = worn.fontName; fit.full = worn.pointSize;
+    fit.base = full; fit.worn = worn;
+    if (W <= 20 || !words.length) return fit;   // no box yet: asked again when there is one
+    CGFloat (^wide)(UIFont *) = ^CGFloat(UIFont *f) { return [words sizeWithAttributes:@{ NSFontAttributeName: f }].width; };
+    CGFloat bare = wide(worn), box = W - CLDTailLeast(l, CLDLettersSize(worn));
+    if (bare > box + 0.5) {   // a longer name still ends in «…»
+        fit.small = YES;
+        fit.base = CLDNameBase(kNameSize * MIN(1, MAX(0.75, box / bare)));
+        fit.worn = CLDNickFontWorn(l, words, fit.base);
+        bare = wide(fit.worn);
+    }
+    fit.width = W; fit.bare = bare; fit.tail = CLDTailLeast(l, CLDLettersSize(fit.worn));
+    objc_setAssociatedObject(l, kFitKey, fit, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return fit;
+}
+static void CLDFontToBox(UILabel *l) {
+    CLDNameFit *fit = CLDNameFitOf(l, CLDTextOfLabel(l));
+    if (fabs(l.font.pointSize - fit.worn.pointSize) > 0.1 || ![l.font.fontName isEqualToString:fit.worn.fontName]) l.font = fit.base;
+}
+
+// the font of a row's part, as the label will really wear it (the app-wide face and size included)
+static UIFont *CLDPartFont(NSInteger part) {
+    UIFont *f = part == 1 ? [UIFont systemFontOfSize:kNameSize weight:UIFontWeightSemibold]
+              : part == 2 ? [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular] : [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
+    return CLDFontAdjusted(f) ?: f;
+}
+// a message in letters bigger than 16 is something else (a big emoji): it stays TikTok's
+static BOOL CLDPartTakes(NSInteger part, UIFont *theirs) {
+    return part != 3 || !theirs || theirs.pointSize <= 16 * MAX(1, CLDPartFont(3).pointSize / 14) + 0.1;
+}
+
+static BOOL CLDIsNameLabel(UILabel *l) {
+    static Class holder;
+    if (!holder) holder = objc_getClass("AWEUserNameLabel");
+    UIView *v = l.superview;
+    for (int i = 0; holder && v && i < 3; i++, v = v.superview) {
+        if (![v isKindOfClass:holder]) continue;
+        @try { return [v valueForKey:@"nameLabel"] == l; } @catch (__unused NSException *e) { return NO; }
+    }
+    return NO;
 }
 
 static void CLDStyleChatRow(UIView *cell) {
-    if (!CLDInboxM3On() || !cell.window || cell.bounds.size.height < 40) return;
+    if (!CLDInboxM3On() || cell.bounds.size.height < 40 || cell.bounds.size.width < 100) return;
     NSMutableArray<UILabel *> *labels = [NSMutableArray array];
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell];
     for (int n = 0; q.count && n < 160; n++) {
@@ -83,11 +146,24 @@ static void CLDStyleChatRow(UIView *cell) {
         return s;
     };
     if ([objc_getAssociatedObject(cell, kSigKey) isEqualToString:signature()]) return;
+    // 24.12: which label is which is read once. TikTok's row keeps its labels for life (each belongs to one part of the row), so
+    // a row that is used again is known before it is laid out; the name is the one in TikTok's own view for names.
     UILabel *name = nil, *time = nil;
     CGFloat best = -1;
+    BOOL fresh = NO;
+    for (UILabel *l in labels) if (!objc_getAssociatedObject(l, kPartKey)) fresh = YES;
+    if (fresh) for (UIView *v in cell.subviews) [v layoutIfNeeded];   // places are looked at below
     for (UILabel *l in labels) {
+        NSInteger part = [objc_getAssociatedObject(l, kPartKey) integerValue];
+        if (part == 1 || (!part && CLDIsNameLabel(l))) { if (!name) name = l; }
+        else if (part == 2) time = l;
+    }
+    BOOL nameKnown = name != nil, timeKnown = time != nil;
+    for (UILabel *l in labels) {
+        if (l == name || l == time || (nameKnown && timeKnown) || [objc_getAssociatedObject(l, kPartKey) integerValue] == 3) continue;
         CGRect f = [l convertRect:l.bounds toView:cell];
-        if (CGRectGetMinX(f) > cell.bounds.size.width * 0.6 && CLDLooksLikeTime(CLDTextOfLabel(l))) { time = l; continue; }
+        if (!timeKnown && CGRectGetMinX(f) > cell.bounds.size.width * 0.6 && CLDLooksLikeTime(CLDTextOfLabel(l))) { time = l; continue; }
+        if (nameKnown) continue;
         CGFloat w = 0;
         id traits = [l.font.fontDescriptor objectForKey:UIFontDescriptorTraitsAttribute];
         if ([traits isKindOfClass:NSDictionary.class]) w = [traits[UIFontWeightTrait] doubleValue];
@@ -104,14 +180,17 @@ static void CLDStyleChatRow(UIView *cell) {
             [box addPointer:(__bridge void *)cell];
             objc_setAssociatedObject(l, kRowOfKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        if (l != name && !time && CLDLooksLikeTime(CLDTextOfLabel(l))) continue;   // the time, not in its place yet: asked again
         objc_setAssociatedObject(l, kPartKey, l == name ? @1 : l == time ? @2 : @3, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (l == name) {
-            CLDFontToBox(l, 16.5, UIFontWeightSemibold);
+            CLDFontToBox(l);
         } else if (l == time) {
-            if (fabs(l.font.pointSize - 12) > 0.1) l.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular];
+            UIFont *f = CLDPartFont(2);
+            if (fabs(l.font.pointSize - f.pointSize) > 0.1) l.font = f;
             l.textColor = muted;
-        } else if (l.font.pointSize <= 16) {
-            if (fabs(l.font.pointSize - 14) > 0.1) l.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
+        } else if (CLDPartTakes(3, l.font)) {
+            UIFont *f = CLDPartFont(3);
+            if (fabs(l.font.pointSize - f.pointSize) > 0.1) l.font = f;
             if (![l.textColor isEqual:t.accentBright]) l.textColor = muted;   // an unread line keeps TikTok's own colour
         }
     }
@@ -124,34 +203,60 @@ static void CLDStyleChatRow(UIView *cell) {
 
 // 24.12: a name's font is changed as TikTok hands it over. TikTok then measures the name's box in the font it is drawn in;
 // before, the box was made for TikTok's smaller font and the bigger one lost its end to «…» until the next refresh.
-static UIFont *CLDNameFontFor(UILabel *l) {
-    if (gRowDressing || !NSThread.isMainThread || [objc_getAssociatedObject(l, kPartKey) integerValue] != 1 || !CLDInboxM3On()) return nil;
-    return [UIFont systemFontOfSize:16.5 weight:UIFontWeightSemibold];
+// 24.12 (owner: «как только заходишь в список чатов, там весь текст ещё секунду меняется, подстраивается»): the message and the
+// time were left to the next layout, a moment after TikTok had drawn them its way. All three parts get their fonts and
+// colours in the same call now, and a new row is dressed before it is shown for the first time (configWithConfiguration:).
+static NSInteger CLDPartOf(UILabel *l) {
+    if (gRowDressing || !NSThread.isMainThread) return 0;
+    NSInteger part = [objc_getAssociatedObject(l, kPartKey) integerValue];
+    return part && CLDInboxM3On() ? part : 0;
 }
-
-// TikTok gives a row its own fonts again when a chat is refreshed, without laying the row out: the name stood in TikTok's
-// size until something else moved the row. The row is laid out in the same pass now, so the change is never seen.
+static UIColor *CLDPartInk(NSInteger part, UIColor *theirs) {
+    CLDTheme *t = CLDTheme.shared;
+    if (part < 2 || (part == 3 && [theirs isEqual:t.accentBright])) return nil;
+    return [t.textPrimary colorWithAlphaComponent:0.62];
+}
 %hook UILabel
 - (void)setAttributedText:(NSAttributedString *)text {
-    UIFont *ours = text.length ? CLDNameFontFor(self) : nil;
-    if (!ours) { %orig; return; }
+    NSInteger part = text.length ? CLDPartOf(self) : 0;
+    if (!part) { %orig; return; }
     NSMutableAttributedString *m = [text mutableCopy];
+    CLDNameFit *fit = part == 1 ? CLDNameFitOf(self, text.string) : nil;
+    UIFont *ours = fit ? fit.worn : CLDPartFont(part);
+    if (fit && CLDNickFontIs(ours.fontName)) CLDNickFontBase(self, fit.base);
     [text enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0, text.length) options:0 usingBlock:^(id f, NSRange r, __unused BOOL *stop) {
         if ([text attribute:NSAttachmentAttributeName atIndex:r.location effectiveRange:NULL]) return;
-        if (![f isKindOfClass:UIFont.class] || ![[(UIFont *)f fontName] containsString:@"moji"]) [m addAttribute:NSFontAttributeName value:ours range:r];
+        UIFont *had = [f isKindOfClass:UIFont.class] ? f : nil;
+        if (![had.fontName containsString:@"moji"] && CLDPartTakes(part, had)) [m addAttribute:NSFontAttributeName value:ours range:r];
     }];
+    UIColor *first = [text attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL];
+    UIColor *ink = first ? CLDPartInk(part, first) : nil;
+    if (ink) [m addAttribute:NSForegroundColorAttributeName value:ink range:NSMakeRange(0, m.length)];
     %orig(m);
 }
+- (void)setTextColor:(UIColor *)color {
+    NSInteger part = color ? CLDPartOf(self) : 0;
+    UIColor *ink = part ? CLDPartInk(part, color) : nil;
+    %orig(ink ?: color);
+}
 - (void)setFont:(UIFont *)font {
-    UIFont *ours = font ? CLDNameFontFor(self) : nil;
-    %orig(ours ?: font);
-    if (gRowDressing || !NSThread.isMainThread) return;
+    NSInteger part = font ? CLDPartOf(self) : 0;
+    if (!part || !CLDPartTakes(part, font)) { %orig; return; }
+    UIFont *was = self.font, *ours = CLDPartFont(part);
+    if (part == 1) {   // the holder's own nick font, at this row's size: TikTok measures the name's box in it
+        CLDNameFit *fit = CLDNameFitOf(self, CLDTextOfLabel(self));
+        BOOL nicks = CLDNickFontIs(fit.worn.fontName);
+        ours = nicks || !CLDNickFontIs(font.fontName) ? fit.worn : font;
+        if (nicks) CLDNickFontBase(self, fit.base);
+    }
+    %orig(ours);
+    if (part != 1 || (fabs(was.pointSize - self.font.pointSize) < 0.1 && [was.fontName isEqualToString:self.font.fontName])) return;
+    // the name's size for its box is chosen when the row is laid out: in the same pass, so the change is never seen
     NSPointerArray *box = objc_getAssociatedObject(self, kRowOfKey);
     UIView *cell = box.count ? (__bridge UIView *)[box pointerAtIndex:0] : nil;
-    if (cell.window) [cell setNeedsLayout];
+    [cell setNeedsLayout];
 }
 %end
-
 
 #pragma mark - «Новый чат»
 
@@ -330,44 +435,53 @@ static void CLDAskFAB(UIViewController *page, BOOL front) {
 // 2.1.65 (owner's photo: the «Общайтесь со знакомыми» card over the row of stories): with a bigger font (font.scalePct) the
 // names under the stories need more room than the height TikTok gives the row, and the next card lies over them. A name
 // that runs past its story's cell is made smaller, just enough to fit (marked as already scaled, so the font hook leaves it).
-static void CLDFitStoryNames(UIView *root) {
-    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
-    CGFloat H = root.window.bounds.size.height;
-    for (int n = 0; q.count && n < 2500; n++) {
-        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
-        if (v.hidden) continue;
-        if ([v isKindOfClass:UICollectionView.class]) {
-            UICollectionView *cv = (UICollectionView *)v;
-            CGRect r = [cv convertRect:cv.bounds toView:nil];
-            BOOL row = cv.bounds.size.height >= 60 && cv.bounds.size.height <= 220 && cv.contentSize.width > cv.bounds.size.width + 1 && CGRectGetMinY(r) < H * 0.5;
-            if (row) {
-                for (UICollectionViewCell *cell in cv.visibleCells) {
-                    NSMutableArray<UIView *> *lq = [NSMutableArray arrayWithObject:cell.contentView];
-                    for (int m = 0; lq.count && m < 60; m++) {
-                        UIView *x = lq.firstObject; [lq removeObjectAtIndex:0];
-                        if ([x isKindOfClass:UILabel.class]) {
-                            UILabel *l = (UILabel *)x;
-                            CGRect lr = [l convertRect:l.bounds toView:cell];
-                            CGFloat over = CGRectGetMaxY(lr) - cell.bounds.size.height;
-                            if (over > 1 && l.font.pointSize > 9 && l.bounds.size.height > over + 4) {
-                                CGFloat k = (l.bounds.size.height - over) / l.bounds.size.height;
-                                CGFloat size = MAX(9, floor(l.font.pointSize * k * 100) / 100) + 0.003;
-                                l.font = [l.font fontWithSize:size];
-                                static int told;
-                                if (told++ < 3) CLDLog(@"inbox: a story name ran %.0f pt past its cell, font %.1f", over, size);
-                            }
-                            continue;
-                        }
-                        [lq addObjectsFromArray:x.subviews];
-                    }
-                }
-                continue;
-            }
-        }
-        [q addObjectsFromArray:v.subviews];
+// 24.12: at the cell's own layout. It was looked for once a second at the layout of a chat row, so the names got smaller in
+// front of one's eyes.
+static void CLDFitStoryName(UICollectionViewCell *cell) {
+    if (cell.bounds.size.height < 60 || cell.bounds.size.height > 220) return;
+    [cell.contentView layoutIfNeeded];
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell.contentView];
+    for (int m = 0; q.count && m < 60; m++) {
+        UIView *x = q.firstObject; [q removeObjectAtIndex:0];
+        if (x.hidden) continue;
+        if (![x isKindOfClass:UILabel.class]) { [q addObjectsFromArray:x.subviews]; continue; }
+        UILabel *l = (UILabel *)x;
+        CGRect lr = [l convertRect:l.bounds toView:cell];
+        CGFloat over = CGRectGetMaxY(lr) - cell.bounds.size.height;
+        if (over <= 1 || l.font.pointSize <= 9 || l.bounds.size.height <= over + 4) continue;
+        CGFloat k = (l.bounds.size.height - over) / l.bounds.size.height;
+        CGFloat size = MAX(9, floor(l.font.pointSize * k * 100) / 100) + 0.003;
+        l.font = [l.font fontWithSize:size];
+        static int told;
+        if (told++ < 3) CLDLog(@"inbox: a story name ran %.0f pt past its cell, font %.1f", over, size);
     }
 }
+%group StoryCell
+%hook TTKInboxSkylightStoryCell
+- (void)layoutSubviews { %orig; @try { CLDFitStoryName((UICollectionViewCell *)self); } @catch (__unused NSException *e) {} }
+%end
+%end
+%group TemplateCell
+%hook TTKInboxSkylightTemplateCell
+- (void)layoutSubviews { %orig; @try { CLDFitStoryName((UICollectionViewCell *)self); } @catch (__unused NSException *e) {} }
+%end
+%end
+%group ActivityCell
+%hook AWEIMInboxSkylightActivityCell
+- (void)layoutSubviews { %orig; @try { CLDFitStoryName((UICollectionViewCell *)self); } @catch (__unused NSException *e) {} }
+%end
+%end
+static const void *kRowKnownKey = &kRowKnownKey;
 %hook AWEIMInboxChatCollectionViewCell
+- (void)configWithConfiguration:(id)configuration {   // TikTok fills the row here, before it is shown
+    %orig;
+    UIView *cell = (UIView *)self;
+    if (!CLDInboxM3On() || !NSThread.isMainThread || cell.bounds.size.width < 100) return;
+    if (objc_getAssociatedObject(cell, kRowKnownKey)) { [cell setNeedsLayout]; return; }
+    objc_setAssociatedObject(cell, kRowKnownKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [UIView performWithoutAnimation:^{ [cell setNeedsLayout]; [cell layoutIfNeeded]; }];   // a new row: its labels get their parts
+    [cell setNeedsLayout];
+}
 - (void)layoutSubviews {
     %orig;
     @try {
@@ -383,7 +497,6 @@ static void CLDFitStoryNames(UIView *root) {
             if (!page) page = objc_getClass("TTKInboxWidgetViewController");
             if (!page) gInbox = (UIViewController *)r;   // an inbox of another build: the row's own page
             if (gInbox && CLDInboxHost(gInbox) == vc) CLDAskFAB(nil, YES);
-            if (vc.view.window) CLDFitStoryNames(vc.view);
         }
     } @catch (__unused NSException *e) {}
 }
@@ -426,6 +539,9 @@ BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;
     if (objc_getClass("AWEIMInboxChatCollectionViewCell")) %init;
+    if (objc_getClass("TTKInboxSkylightStoryCell")) %init(StoryCell);
+    if (objc_getClass("TTKInboxSkylightTemplateCell")) %init(TemplateCell);
+    if (objc_getClass("AWEIMInboxSkylightActivityCell")) %init(ActivityCell);
     if (objc_getClass("TTKInboxWidgetViewController")) %init(InboxPage);
     if (objc_getClass("TTKInboxNavBarWidget")) %init(InboxHeader);
 }

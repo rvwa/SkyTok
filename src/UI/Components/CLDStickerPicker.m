@@ -155,14 +155,8 @@ void CLDStickersKeep(NSArray<CLDStreakStickerCandidate *> *list) {
 // views it lies in. The cells were spared («Sticker»), the big preview on top was not: it now lies in a view so named.
 @interface CLDStickerStage : UIView <CLDRethemed>
 @end
-@implementation CLDStickerStage { CAGradientLayer *_ground; }
-- (void)cldRetheme {
-    if (!CLDMd()) return;
-    if (!_ground) { _ground = [CAGradientLayer layer]; [self.layer insertSublayer:_ground atIndex:0]; self.clipsToBounds = YES; }
-    CLDTheme *t = CLDTheme.shared;
-    _ground.colors = @[(id)[t role:CLDRolePreviewStart].CGColor, (id)[t role:CLDRolePreviewEnd].CGColor];
-}
-- (void)layoutSubviews { [super layoutSubviews]; _ground.frame = self.bounds; }
+@implementation CLDStickerStage
+- (void)cldRetheme { if (CLDMd()) self.backgroundColor = [CLDTheme.shared role:CLDRoleContainer]; }
 @end
 
 @interface CLDStickerCell : UICollectionViewCell <CLDRethemed>
@@ -419,10 +413,10 @@ void CLDStickersKeep(NSArray<CLDStreakStickerCandidate *> *list) {
     // the stage answers with a small bounce: this is now what goes out
     _big.transform = CGAffineTransformMakeScale(0.85, 0.85);
     _bigText.transform = _big.transform;
-    [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0.6 options:0 animations:^{
+    CLDMove(CLDSpringFast, 0.4, 0.55, ^{
         self->_big.transform = CGAffineTransformIdentity;
         self->_bigText.transform = CGAffineTransformIdentity;
-    } completion:nil];
+    }, nil);
 }
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];

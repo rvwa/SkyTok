@@ -250,6 +250,15 @@ test("owner promos and grant history are not delegated with ordinary badge admin
   assert.equal(regular.status,200);
   const {code: regularPromo}=await regular.json();
   assert.equal((await badges.fetch(req("/promo/"+regularPromo+"/revoke","POST",{},ordinary),env)).status,200);
+  // 25.12: the switch on a code's card
+  const state=async()=>(await (await badges.fetch(req("/promo.json","GET",undefined,owner),env)).json());
+  assert.equal((await state())[regularPromo].revoked,true);
+  assert.equal((await badges.fetch(req("/promo/"+ownerPromo+"/enable","POST",{},ordinary),env)).status,403);
+  assert.equal((await badges.fetch(req("/promo/"+regularPromo+"/enable","POST",{}),env)).status,401);
+  assert.equal((await badges.fetch(req("/promo/"+regularPromo+"/enable","POST",{},ordinary),env)).status,200);
+  const back=(await state())[regularPromo];
+  assert.equal(back.revoked,false);
+  assert.equal(Object.hasOwn(back,"revokedAt"),false);
 });
 
 test("delegated badge writers can add ordinary entries but cannot rewrite protected grant metadata", async () => {

@@ -14,6 +14,7 @@
 #import "CLDHostTheme.h"
 #import "CLDM3Foot.h"
 #import "CLDM3Motion.h"
+#import "CLDBento.h"
 
 // 23.12 (the design package, frames 07 and 20): Material 3's panels by CLDM3Foot
 static BOOL CLDMd(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
@@ -53,10 +54,13 @@ static UIColor *CLDRowFill(void) {
 @property (nonatomic, strong, readonly) UIView *fill;
 @property (nonatomic, strong, readonly) UILabel *label;
 @property (nonatomic, strong, readonly) UIView *trailing;
+@property (nonatomic) BOOL first, last;   // Material 3: where it stands among the rows around it
 - (instancetype)initWithTitle:(NSString *)title lead:(UIView *)lead trailing:(UIView *)trailing;
 @end
 
-@implementation CLDSheetRow
+@implementation CLDSheetRow {
+    CGFloat _give;   // how far the corners have gone to the held shape
+}
 - (instancetype)initWithTitle:(NSString *)title lead:(UIView *)lead trailing:(UIView *)trailing {
     if ((self = [super initWithFrame:CGRectZero])) {
         CLDTheme *t = CLDTheme.shared;
@@ -102,23 +106,45 @@ static UIColor *CLDRowFill(void) {
         self.accessibilityLabel = title;
         self.accessibilityTraits = UIAccessibilityTraitButton;
         if (CLDMd()) {
-            _fill.layer.cornerRadius = 19;
-            _label.font = [t m3FontOfSize:16 wght:650];
+            _fill.layer.cornerRadius = 0;
+            _fill.layer.mask = [CAShapeLayer layer];
+            _first = _last = YES;
+            _label.font = [t menuFontOfSize:16 weight:UIFontWeightRegular];
             _label.numberOfLines = 0;
-            CLDWear(_fill, CLDRoleSurface, -1);
+            CLDWear(_fill, CLDRoleSheetRow, -1);
             CLDWear(_label, -1, CLDRoleOnSurface);
-            [self.heightAnchor constraintGreaterThanOrEqualToConstant:58].active = YES;
+            [self.heightAnchor constraintGreaterThanOrEqualToConstant:56].active = YES;
         }
     }
     return self;
 }
+- (void)setFirst:(BOOL)f { if (_first != f) { _first = f; [self setNeedsLayout]; } }
+- (void)setLast:(BOOL)l { if (_last != l) { _last = l; [self setNeedsLayout]; } }
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CAShapeLayer *m = (CAShapeLayer *)_fill.layer.mask;
+    if (!m) return;
+    [self shape];
+}
+- (void)shape {
+    CGFloat a = _first ? 20 : 4, b = _last ? 20 : 4;
+    a = MAX(0, a + (16 - a) * _give);
+    b = MAX(0, b + (16 - b) * _give);
+    const CGFloat c[4] = { a, a, b, b };
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    ((CAShapeLayer *)_fill.layer.mask).path = CLDFourCorners(self.bounds, c).CGPath;
+    [CATransaction commit];
+}
 - (void)setHighlighted:(BOOL)h {
     [super setHighlighted:h];
     if (CLDMd()) {
-        if (!CLDMenuCalm())
-            [UIView animateWithDuration:h ? 0.11 : 0.14 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                             animations:^{ self.transform = h ? CGAffineTransformMakeScale(0.985, 0.985) : CGAffineTransformIdentity; } completion:nil];
-        CLDWear(_fill, h ? CLDRoleContainerHigh : CLDRoleSurface, -1);
+        if (!CLDMenuCalm()) {
+            CLDSpringRun(CLDSpringFast, ^{ self.transform = h ? CGAffineTransformMakeScale(0.985, 0.985) : CGAffineTransformIdentity; }, nil);
+            __weak CLDSheetRow *ws = self;
+            CLDSpringTo(self, @"shape", CLDSpringFast, _give, h ? 1 : 0, ^(CGFloat p) { CLDSheetRow *me = ws; if (me) { me->_give = p; [me shape]; } }, nil);
+        }
+        CLDWear(_fill, h ? CLDRoleContainerHigh : CLDRoleSheetRow, -1);
         return;
     }
     [UIView animateWithDuration:h ? 0.12 : 0.3 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0
@@ -247,9 +273,7 @@ static UIButton *CLDSecondaryButton(NSString *title) {
     };
     self.accessibilityTraits = UIAccessibilityTraitButton | (on ? UIAccessibilityTraitSelected : 0);
     if (!animated) { apply(); return; }
-    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0.4
-                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                     animations:apply completion:nil];
+    CLDMove(CLDSpringFast, 0.35, 0.7, apply, nil);
 }
 @end
 
@@ -432,9 +456,9 @@ static BOOL CLDSheetIsAck(NSString *a) {
         if (md) CLDM3HeadWords(nil, sub);
         [c addSubview:sub];
         [NSLayoutConstraint activateConstraints:@[
-            [sub.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:md ? 11 : 4],
-            [sub.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:22],
-            [sub.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-22],
+            [sub.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:4],
+            [sub.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:md ? 24 : 22],
+            [sub.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:md ? -24 : -22],
         ]];
         above = sub;
     }
@@ -448,7 +472,7 @@ static BOOL CLDSheetIsAck(NSString *a) {
 
     _body = [UIStackView new];
     _body.axis = UILayoutConstraintAxisVertical;
-    _body.spacing = md ? 7 : 8;
+    _body.spacing = 8;
     _body.translatesAutoresizingMaskIntoConstraints = NO;
     [_scroll addSubview:_body];
 
@@ -478,10 +502,10 @@ static BOOL CLDSheetIsAck(NSString *a) {
         [grabber.heightAnchor constraintEqualToConstant:5],
 
         [title.topAnchor constraintEqualToAnchor:c.topAnchor constant:md ? 36 : 24],
-        [title.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:22],
-        [title.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-22],
+        [title.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:md ? 24 : 22],
+        [title.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:md ? -24 : -22],
 
-        [_scroll.topAnchor constraintEqualToAnchor:above.bottomAnchor constant:md ? 18 : 14],
+        [_scroll.topAnchor constraintEqualToAnchor:above.bottomAnchor constant:14],
         [_scroll.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:md ? 16 : 12],
         [_scroll.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:md ? -16 : -12],
         fit,
@@ -500,9 +524,9 @@ static BOOL CLDSheetIsAck(NSString *a) {
         _footer.translatesAutoresizingMaskIntoConstraints = NO;
         [c addSubview:_footer];
         [NSLayoutConstraint activateConstraints:@[
-            [_footer.topAnchor constraintEqualToAnchor:_scroll.bottomAnchor constant:!md ? 12 : _body.arrangedSubviews.count ? 24 : 4],
-            [_footer.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:md ? 15 : 12],
-            [_footer.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:md ? -15 : -12],
+            [_footer.topAnchor constraintEqualToAnchor:_scroll.bottomAnchor constant:!md ? 12 : _body.arrangedSubviews.count ? 16 : 4],
+            [_footer.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:md ? 16 : 12],
+            [_footer.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:md ? -16 : -12],
         ]];
         _foot = [_footer.bottomAnchor constraintEqualToAnchor:c.bottomAnchor constant:-16];
     } else {
@@ -525,7 +549,7 @@ static BOOL CLDSheetIsAck(NSString *a) {
     CGFloat sab = self.view.safeAreaInsets.bottom;
     if (_md) {
         _cardBottom.constant = -_keyboard;
-        _foot.constant = -(_keyboard > 0 ? 14 : MAX(sab, 2) + 14);
+        _foot.constant = -(_keyboard > 0 ? 16 : sab + 16);
         return;
     }
     _cardBottom.constant = _keyboard > 0 ? -(MAX(0, _keyboard - sab) + 8) : -8;
@@ -538,10 +562,27 @@ static BOOL CLDSheetIsAck(NSString *a) {
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    if (_md) [self groupRows];
     // Scroll only when the content really overflows — no rubber-banding otherwise.
     _scroll.scrollEnabled = _scroll.contentSize.height > _scroll.bounds.size.height + 1;
 }
 
+// Material 3: rows that follow one another are one shape, 2 apart.
+- (void)groupRows {
+    NSMutableArray<UIView *> *seen = [NSMutableArray array];
+    for (UIView *v in _body.arrangedSubviews) if (!v.hidden) [seen addObject:v];
+    BOOL (^row)(NSInteger) = ^BOOL(NSInteger i) {
+        if (i < 0 || i >= (NSInteger)seen.count) return NO;
+        return [seen[(NSUInteger)i] isKindOfClass:CLDSheetRow.class] || [seen[(NSUInteger)i] isKindOfClass:CLDM3Choice.class];
+    };
+    for (NSInteger i = 0; i < (NSInteger)seen.count; i++) {
+        if (!row(i)) continue;
+        CLDM3Choice *v = (CLDM3Choice *)seen[(NSUInteger)i];   // both kinds have the two
+        v.first = !row(i - 1);
+        v.last = !row(i + 1);
+        if ([_body customSpacingAfterView:v] != (v.last ? UIStackViewSpacingUseDefault : 2)) [_body setCustomSpacing:v.last ? UIStackViewSpacingUseDefault : 2 afterView:v];
+    }
+}
 - (void)keyboardWillChange:(NSNotification *)n {
     if (_closing) return;
     CGRect end = [self.view convertRect:[n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue] fromView:nil];
@@ -736,8 +777,7 @@ static void CLDNtMark(CLDSheetRow *row, CLDNtRadio *radio, BOOL on, BOOL animate
     radio.ink = on ? t.bg : t.textPrimary;
     row.accessibilityTraits = UIAccessibilityTraitButton | (on ? UIAccessibilityTraitSelected : 0);
     if (!animated) { apply(); return; }
-    [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:apply completion:nil];
+    CLDMove(CLDSpringEffect, 0.16, 1, apply, nil);
 }
 static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
     CLDTheme *t = CLDTheme.shared;
@@ -752,9 +792,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
         row.label.textColor = on ? t.controlOn : t.textPrimary;
         return;
     }
-    [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.6 initialSpringVelocity:0.4
-                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                     animations:apply completion:nil];
+    CLDMove(CLDSpringFast, 0.45, 0.6, apply, nil);
     [UIView transitionWithView:row.label duration:0.2 options:UIViewAnimationOptionTransitionCrossDissolve
                     animations:^{ row.label.textColor = on ? t.controlOn : t.textPrimary; } completion:nil];
 }
@@ -987,7 +1025,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
                 if (idx == current) return;
                 current = idx;
                 CLDHapticSelect();
-                [UIView animateWithDuration:0.16 animations:paint];
+                CLDMove(CLDSpringEffect, 0.16, 1, paint, nil);
             }] forControlEvents:UIControlEventTouchUpInside];
             [cards addObject:card];
             [names addObject:name];
@@ -1078,7 +1116,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
                 if (idx == current) return;
                 current = idx;
                 CLDHapticSelect();
-                [UIView animateWithDuration:0.16 animations:paint];
+                CLDMove(CLDSpringEffect, 0.16, 1, paint, nil);
             }] forControlEvents:UIControlEventTouchUpInside];
             [cards addObject:card];
             [names addObject:name];
@@ -1179,9 +1217,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
             big.text = fmt ? fmt(v) : [NSString stringWithFormat:@"%g", v];
             if (CLDMenuCalm()) return;
             big.transform = CGAffineTransformMakeScale(1.06, 1.06);
-            [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.5 initialSpringVelocity:0
-                                options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                             animations:^{ big.transform = CGAffineTransformIdentity; } completion:nil];
+            CLDMove(CLDSpringFast, 0.35, 0.5, ^{ big.transform = CGAffineTransformIdentity; }, nil);
         });
         void (^commit)(void) = ^{
             if (last == committed) return;
@@ -1300,7 +1336,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
         f.keyboardAppearance = UIKeyboardAppearanceDark;
         f.accessibilityLabel = title;
         [f.heightAnchor constraintEqualToConstant:52].active = YES;
-        if (CLDMd()) CLDM3DressField(f, 60);
+        if (CLDMd()) CLDM3DressField(f, 56);
         [body addArrangedSubview:f];
 
         __weak UITextField *wf = f;
@@ -1413,7 +1449,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
 + (UIView *)pair:(NSArray<UIView *> *)buttons {
     UIStackView *pair = [[UIStackView alloc] initWithArrangedSubviews:buttons];
     pair.axis = UILayoutConstraintAxisVertical;
-    pair.spacing = CLDMd() ? 9 : 10;
+    pair.spacing = CLDMd() ? 8 : 10;
     return pair;
 }
 

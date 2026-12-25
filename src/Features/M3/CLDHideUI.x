@@ -667,7 +667,12 @@ static id CLDWithoutTako(id list) {
 BOOL CLDInboxLeftOut(id chat) {
     return (CLDHideTakoOn() && CLDIsTakoChat(chat)) || ([CLDSettings.shared boolForKey:@"inbox.hideGroups"] && CLDIsGroupChat(chat));
 }
+// 25.12: TikTok asks its count for several tabs and bubbles in a row, and each question went through all the chats: one answer
+// serves the whole turn of the main loop (this runs on the main thread only).
 static void CLDLeftOutUnread(NSInteger *messages, NSInteger *chats) {
+    static NSInteger keptMessages, keptChats;
+    static BOOL kept;
+    if (kept) { *messages = keptMessages; *chats = keptChats; return; }
     *messages = *chats = 0;
     if (!CLDHideTakoOn() && ![CLDSettings.shared boolForKey:@"inbox.hideGroups"]) return;
     Class m = objc_getClass("AWEIMInboxDataManager");
@@ -683,6 +688,8 @@ static void CLDLeftOutUnread(NSInteger *messages, NSInteger *chats) {
             *messages += n; (*chats)++;
         } @catch (__unused NSException *e) {}
     }
+    keptMessages = *messages; keptChats = *chats; kept = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{ kept = NO; });
 }
 static NSInteger CLDCountShown(id me, NSInteger n) {
     if (n <= 0 || !NSThread.isMainThread) return n;

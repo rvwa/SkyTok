@@ -24,6 +24,14 @@ static void CLDRestyle(UIView *v, UIColor *bg, CGFloat radius) {
     if (bg && ![v.backgroundColor isEqual:bg]) v.backgroundColor = bg;
     if (fabs(v.layer.cornerRadius - radius) > 0.5) { v.layer.cornerRadius = radius; v.layer.cornerCurve = kCACornerCurveContinuous; }
 }
+static void CLDUnstyle(UIView *v) {   // one view gets TikTok's colour and corner back
+    NSArray *s = objc_getAssociatedObject(v, kSavedKey);
+    if (!s) return;
+    v.backgroundColor = s[0] == NSNull.null ? nil : s[0];
+    v.layer.cornerRadius = [s[1] doubleValue];
+    v.layer.masksToBounds = [s[2] boolValue];
+    objc_setAssociatedObject(v, kSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 __attribute__((unused)) static void CLDRestore(UIView *root) {   // the look is always on (2.1.6); kept for switching it off
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
     for (int k = 0; q.count && k < 600; k++) {
@@ -235,14 +243,31 @@ static void CLDChatLookApply(UIViewController *vc) {
     }
     UIColor *plainSolid = dark ? [UIColor colorWithWhite:0.16 alpha:1] : [UIColor colorWithWhite:0.93 alpha:1];
     if (textIn) {
+        // 24.12 (Saved 337806: «каретка обрезано»): the pill is TikTok's box round the text, never the text field: a text field
+        // clips what is in it, so painted and rounded itself it cut the caret (and the first letter) along its corner. The box
+        // may stand a step further up, over a wrapper as wide as the screen. No box found: a plate behind the field.
         UIView *box = textIn;
-        for (int up = 0; up < 3 && box.superview && box.superview != root; up++) {
-            CGRect bf = [box.superview convertRect:box.superview.bounds toView:root];
-            if (bf.size.height <= 64 && bf.size.width > 140 && bf.size.width < W - 20) box = box.superview; else break;
+        BOOL passed = NO;
+        int up = 0;
+        for (UIView *a = textIn.superview; a && a != root && up < 5; a = a.superview, up++) {
+            CGRect bf = [a convertRect:a.bounds toView:root];
+            BOOL fits = bf.size.height <= 64 && bf.size.width > 140 && bf.size.width < W - 20 && (box == textIn || up < 3);
+            if (fits && passed)   // over a wrapper: only a box one can see, not the row that holds the camera as well
+                fits = bf.size.width < W * 0.88 && (a.layer.cornerRadius > 4 || (a.backgroundColor && CGColorGetAlpha(a.backgroundColor.CGColor) > 0.05));
+            if (fits) { box = a; passed = NO; }
+            else if (box != textIn) break;
+            else passed = YES;
         }
         CGFloat br = MIN(box.bounds.size.height / 2, 26);
-        CLDRestyle(box, glass ? UIColor.clearColor : plainSolid, br);
-        CLDChatGlass(box, glass, box.bounds, nil, br, !dark);
+        if (box != textIn) {
+            CLDUnstyle(textIn);
+            CLDChatGlass(textIn, NO, CGRectZero, nil, 0, NO);
+            CLDRestyle(box, glass ? UIColor.clearColor : plainSolid, br);
+            CLDChatGlass(box, glass, box.bounds, nil, br, !dark);
+        } else {
+            CLDUnstyle(textIn);
+            if (glass) CLDChatGlass(textIn, YES, textIn.bounds, nil, br, !dark);
+        }
         inputBox = box;
     }
     CGRect boxF = inputBox ? [inputBox convertRect:inputBox.bounds toView:root] : CGRectNull;
@@ -337,7 +362,7 @@ static void CLDChatLookApply(UIViewController *vc) {
     }
     // the input and the buttons right of it: one pill (a plate under both, the input's own colour, opaque — no seam)
     if (inputBox) {
-        BOOL wide = !glass && pillMaxX > CGRectGetMaxX(boxF) + 1;
+        BOOL wide = !glass && (pillMaxX > CGRectGetMaxX(boxF) + 1 || inputBox == textIn);
         UIView *host = inputBox.superview;
         CGRect pill = CGRectMake(CGRectGetMinX(boxF), CGRectGetMinY(boxF), pillMaxX - CGRectGetMinX(boxF), boxF.size.height);
         CLDPlateBehind(inputBox, kPillKey, wide && host ? [root convertRect:pill toView:host] : CGRectZero, MIN(boxF.size.height / 2, 26),

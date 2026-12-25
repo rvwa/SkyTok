@@ -100,7 +100,7 @@ static UIColor *CLDOnAccent(UIColor *a) {
         for (UIView *v in @[_title, _body, _details, _picture, _ok]) [_card addSubview:v];
         if ((_md = t.design == CLDDesignMaterial)) {   // 23.12: the package's panel (at the foot) and dialog (in the middle)
             CLDM3HeadWords(_title, _body);
-            _details.font = [t m3FontOfSize:13.5 wght:420];
+            _details.font = [t menuFontOfSize:14 weight:UIFontWeightRegular];
             CLDWear(_details, -1, CLDRoleSecondaryText);
             if (!tint) CLDWear(_picture, -1, CLDRolePrimary);
             CLDM3DressButton(_ok, YES);
@@ -174,8 +174,8 @@ static UIColor *CLDOnAccent(UIColor *a) {
 - (void)layoutMd {
     UIEdgeInsets sa = self.safeAreaInsets;
     CGSize S = self.bounds.size;
-    CGFloat W = _bottom ? MIN(640, S.width) : MIN(340, S.width - 40), pad = 22, inner = W - pad * 2, y = _bottom ? 36 : 24;
-    CGFloat x = pad, w = inner, btn = _ok.titleLabel.font.lineHeight > 30 ? 66 : 50;
+    CGFloat W = _bottom ? MIN(640, S.width) : MIN(340, S.width - 40), pad = 24, inner = W - pad * 2, y = _bottom ? 36 : 24;
+    CGFloat x = pad, w = inner, btn = CLDM3ButtonHigh();
     for (UILabel *l in @[_title, _body, _details]) l.textAlignment = _bottom ? NSTextAlignmentNatural : NSTextAlignmentCenter;
     if (!_picture.hidden) {
         if (_bottom) { _picture.frame = CGRectMake(pad, y - 2, 36, 36); x += 48; w -= 48; }
@@ -193,7 +193,7 @@ static UIColor *CLDOnAccent(UIColor *a) {
         y += h + 8;
     }
     y += 14;
-    CGFloat side = _bottom ? 15 : 18, foot = _bottom ? MAX(sa.bottom, 2) + 14 : 18;
+    CGFloat side = _bottom ? 16 : 24, foot = _bottom ? sa.bottom + 16 : 24;
     CGFloat H = MIN(y + btn + foot, S.height - sa.top - 16);
     _ok.frame = CGRectMake(side, H - foot - btn, W - side * 2, btn);
     _ok.layer.cornerRadius = btn / 2;
@@ -238,21 +238,26 @@ static UIColor *CLDOnAccent(UIColor *a) {
         else CLDWear(_card, CLDRoleSheet, -1);
     }
     [self layoutIfNeeded];
+    self.accessibilityViewIsModal = YES;
+    if (!_bottom) {   // the badge's own card
+        CLDHapticLight();
+        if (_md) CLDHostThemeKeep(self);
+        CLDCardOpen(_dim, _card, @[_picture]);
+        UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, _title);
+        return;
+    }
     if (_md) {
         CLDHapticLight();
         CLDHostThemeKeep(self);
-        self.accessibilityViewIsModal = YES;
         __weak CLDInfoCardView *ws = self;
-        if (_bottom) {
-            _foot = [[CLDM3Foot alloc] initWithDim:_dim card:_card scroll:nil close:^{ [ws dismiss]; }];
-            [_foot rise:nil];
-        } else CLDM3DialogIn(_dim, _card);
+        _foot = [[CLDM3Foot alloc] initWithDim:_dim card:_card scroll:nil close:^{ [ws dismiss]; }];
+        [_foot rise:nil];
         UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, _title);
         return;
     }
     _dim.alpha = 0;
     _card.alpha = 0;
-    _card.transform = _bottom ? CGAffineTransformMakeTranslation(0, _card.bounds.size.height + 40) : CGAffineTransformMakeScale(0.92, 0.92);
+    _card.transform = CGAffineTransformMakeTranslation(0, _card.bounds.size.height + 40);
     CLDHapticLight();
     [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self->_dim.alpha = 1;
@@ -267,18 +272,16 @@ static UIColor *CLDOnAccent(UIColor *a) {
     if (_closing) return;   // the dim and the button may both be tapped
     _closing = YES;
     self.userInteractionEnabled = NO;
-    if (_md) {
-        void (^gone)(void) = ^{ [self removeFromSuperview]; };
-        if (_foot) [_foot leave:gone]; else CLDM3DialogOut(_dim, _card, gone);
-        return;
-    }
+    void (^gone)(void) = ^{ [self removeFromSuperview]; };
+    if (!_bottom) { CLDCardClose(_dim, _card, gone); return; }
+    if (_md) { [_foot leave:gone]; return; }
     [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState animations:^{
         self->_dim.alpha = 0;
         self->_card.alpha = 0;
-        self->_card.transform = self->_bottom ? CGAffineTransformMakeTranslation(0, self->_card.bounds.size.height + 40)
-                                              : CGAffineTransformMakeScale(0.95, 0.95);
-    } completion:^(__unused BOOL f) { [self removeFromSuperview]; }];
+        self->_card.transform = CGAffineTransformMakeTranslation(0, self->_card.bounds.size.height + 40);
+    } completion:^(__unused BOOL f) { gone(); }];
 }
+- (BOOL)accessibilityPerformEscape { [self dismiss]; return YES; }
 @end
 
 @implementation CLDInfoCard

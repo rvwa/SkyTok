@@ -10,6 +10,9 @@
 //    setNeedsLayout on them and who changed their size or their parts' size, with the callers' addresses;
 //  • a view on screen laid out 60 times in one turn that already lasts 0.7 s is in an endless layout. Its further passes
 //    in this turn are skipped: it stays as the last pass left it, the loop has nothing more to do and the chat answers again;
+//  • 25.12 (owner: «если перейти во вкладку входящие, всё зависнет»; 5586 passes, not cut): a new chat row is laid out before it is
+//    on screen. A view that is not on screen is cut too, when it was marked again from within its own pass 200 times: a row
+//    that is only measured, however often, never is;
 //  • 23.12 (owner: «при открытии в лс стикеров, там их не видно сначала, надо перенажать»; his report has the sticker board cut
 //    this way): the last pass can leave a view half made, a grid put back to its start with no cells. A view cut is laid out
 //    once more on the next turn, by itself and with its lists; if the loop comes back it is cut again and left alone for 3 s;
@@ -22,7 +25,7 @@
 #import <stdatomic.h>
 #import "CLDLogger.h"
 
-enum { kSlots = 2048, kProbe = 16, kMarks = 32, kDepth = 10, kWatched = 8, kCutAt = 60 };
+enum { kSlots = 2048, kProbe = 16, kMarks = 32, kDepth = 10, kWatched = 8, kCutAt = 60, kCutOffAt = 200 };
 static const double kCutAfter = 0.7, kCutAgainAfter = 0.12;   // the second one once a loop has been cut in this run
 
 typedef struct { uintptr_t view; Class cls; uint32_t turn; int n, again; BOOL cut; float w, h; } CLDPassSlot;
@@ -98,7 +101,7 @@ static void CLDCountedLayout(UIView *self, SEL _cmd, CALayer *layer) {
     s->n++;
     if (s->n >= kCutAt) {
         double on = CACurrentMediaTime() - gTurnAt;
-        if (on > (gCuts ? kCutAgainAfter : kCutAfter) && self.window) {
+        if (on > (gCuts ? kCutAgainAfter : kCutAfter) && (self.window || s->again >= kCutOffAt)) {
             s->cut = YES;
             gCuts++;
             gCutNew = YES;

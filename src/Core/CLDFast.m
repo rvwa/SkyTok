@@ -1,8 +1,10 @@
 // SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
-#define CLD_FAST_IMPL 1
 #import "CLDFast.h"
 #import "CLDSafeKV.h"
 #import <os/lock.h>
+// 24.12 (2.4.1 fell at every launch): the Makefile gives CLDFast.h to every file before its first line, this one too, so a
+// #define up here came too late: NSStringFromClass below was already CLDClassName, and the function called itself without end.
+#undef NSStringFromClass
 
 NSString *CLDClassName(Class c) {
     if (!c) return nil;
@@ -47,6 +49,25 @@ BOOL CLDClassHas(Class c, NSString *part) {
     has = [CLDClassName(c) containsString:part];
     os_unfair_lock_lock(&lock);
     slots[i].cls = a; slots[i].part = b; slots[i].has = has;
+    os_unfair_lock_unlock(&lock);
+    return has;
+}
+
+BOOL CLDClassHasAny(Class c, NSArray<NSString *> *parts) {
+    if (!c || !parts.count) return NO;
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    static struct { const void *cls, *list; BOOL has; } slots[1024];
+    const void *a = (__bridge const void *)c, *b = (__bridge const void *)parts;
+    NSUInteger i = CLDSlotOf(a, b, 10);
+    os_unfair_lock_lock(&lock);
+    BOOL hit = slots[i].cls == a && slots[i].list == b, has = slots[i].has;
+    os_unfair_lock_unlock(&lock);
+    if (hit) return has;
+    NSString *n = CLDClassName(c);
+    has = NO;
+    for (NSString *p in parts) if ([n containsString:p]) { has = YES; break; }
+    os_unfair_lock_lock(&lock);
+    slots[i].cls = a; slots[i].list = b; slots[i].has = has;
     os_unfair_lock_unlock(&lock);
     return has;
 }

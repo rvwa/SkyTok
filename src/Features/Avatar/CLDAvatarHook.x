@@ -149,13 +149,37 @@ static BOOL CLDInBanner(UIView *v) {
     return NO;
 }
 
+// 24.12 (Saved 337389: «баг. С формой», the disc of a sound in the feed: a shaped picture on the round white base of the disc):
+// an original sound has its author's avatar for a cover, from the avatar CDN. The cover lies on a round disc and keeps
+// TikTok's shape; no frame either.
+static BOOL CLDInSoundCover(UIView *v) {
+    static NSArray<Class> *covers;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray *a = [NSMutableArray array];
+        for (NSString *n in @[@"TTKMusicLogoView", @"AWEMusicContentView", @"AWEMusicCoverButton", @"AWEAnimatedMusicCoverButton"]) {
+            Class c = NSClassFromString(n);
+            if (c) [a addObject:c];
+        }
+        covers = a;
+    });
+    for (int i = 0; v && i < 6; i++, v = v.superview)
+        for (Class c in covers) if ([v isKindOfClass:c]) return YES;
+    return NO;
+}
+
 // 1 an avatar picture (TikTok avatar CDN), 0 something else, -1 not loaded yet.
 static int CLDURLIsAvatar(UIImageView *iv) {
     if (![iv respondsToSelector:sel_registerName("bd_imageURL")]) return 0;
     NSURL *url = CLDImageURLOf(iv);   // 2.1.38: never retains what is not a live object
     if (!url) return -1;
+    static const void *kIsAvatarKey = &kIsAvatarKey;   // read once an address, not with every picture and layout
+    NSNumber *known = objc_getAssociatedObject(url, kIsAvatarKey);
+    if (known) return known.intValue;
     NSString *path = ((NSURL *)url).path.lowercaseString;
-    return [path containsString:@"-avt-"] || [path containsString:@"/avatar"];
+    BOOL is = [path containsString:@"-avt-"] || [path containsString:@"/avatar"];
+    objc_setAssociatedObject(url, kIsAvatarKey, @(is), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return is;
 }
 
 static void CLDSetBorder(UIView *v, BOOL on) {
@@ -783,37 +807,6 @@ static UIView *CLDNoteBubbleNear(UIView *pic) {
 }
 static const void *kNoteKey = &kNoteKey;   // on a deco: the note bubble it leaves visible (weak box)
 
-// 0.73 (owner: «скрытие мыслей не работает»): the bubbles are not only the profile's
-// TTKThoughtBubbleBackgroundView — the inbox's notes over story avatars are TTKStoryNoteBubbleView,
-// the «add a thought» entry ThoughtEntranceTriggerView (TikTokSocialImplSwift)… Every avatar's
-// layout looks around it and hides any such bubble while avatar.hideThoughts is on.
-static NSHashTable<UIView *> *gHiddenNotes;
-static void CLDHideNotesIn(UIView *root, int depth, BOOL hide) {
-    for (UIView *s in root.subviews) {
-        if (CLDIsNoteBubble(s)) {
-            if (hide && !s.hidden) {
-                if (!gHiddenNotes) gHiddenNotes = [NSHashTable weakObjectsHashTable];
-                [gHiddenNotes addObject:s];
-                s.hidden = YES;
-            }
-            continue;
-        }
-        if (depth > 0) CLDHideNotesIn(s, depth - 1, hide);
-    }
-}
-static void CLDHideNotesNear(UIView *pic) {
-    if (![CLDSettings.shared boolForKey:@"avatar.hideThoughts"]) return;
-    UIView *up = pic.superview;
-    for (int i = 0; up && i < 4; i++, up = up.superview) {
-        CLDHideNotesIn(up, 3, YES);
-        if (up.bounds.size.width > pic.bounds.size.width * 3) break;   // past the avatar's block
-    }
-}
-void CLDShowHiddenNotes(void) {   // the switch went off: TikTok's bubbles back
-    for (UIView *v in gHiddenNotes.allObjects) v.hidden = NO;
-    [gHiddenNotes removeAllObjects];
-}
-
 // Shown only while the picture really is: hidden / faded anywhere between it and the host hides it,
 // and so does a picture scrolled (or clipped) out of a list or container between them.
 static CGFloat CLDDecoAlpha(UIView *pic, UIView *host, CLDFrameDeco *d) {
@@ -1308,7 +1301,7 @@ static const void *kLoadUIDKey = &kLoadUIDKey;   // on an image view: the uid it
 static void CLDAngelSet(UIView *pic, BOOL on);
 static void CLDEarsOff(UIView *pic);
 static void CLDFrameAtLoad(UIImageView *iv, NSURL *url, NSArray *alts) {
-    if (!NSThread.isMainThread || ![iv isKindOfClass:UIImageView.class]) return;
+    if (!NSThread.isMainThread || ![iv isKindOfClass:UIImageView.class] || CLDInSoundCover(iv)) return;
     NSMutableArray *all = [NSMutableArray array];
     if ([url isKindOfClass:NSURL.class]) [all addObject:url];
     if ([alts isKindOfClass:NSArray.class]) [all addObjectsFromArray:alts];
@@ -2260,7 +2253,6 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
     @try {
         UIImageView *iv = CLDFindImageView(inner ?: host, 3);
         UIView *target = iv ?: inner ?: host;
-        CLDHideNotesNear(target);   // 0.73: «Скрывать «мысли»»
         // 0.69 (owner's photo: two outlines around one avatar, one bigger and shifted): the LARGEST
         // picture inside can change (a story / live ring image appears or goes), and the picture
         // that was the avatar before kept our outline, mask and frame. They come off it now.
@@ -2277,7 +2269,8 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
         box.obj = target;
         CLDDropStaleBorders(inner ?: host, target, 4);
         int mine = CLDActive() ? 1 : 0;
-        if (mine && !gBanners && CLDInBanner(target)) mine = 0;   // also takes an old shape off
+        BOOL cover = CLDInSoundCover(target);
+        if (mine && ((!gBanners && CLDInBanner(target)) || cover)) mine = 0;   // also takes an old shape off
         if (mine && byURL) mine = CLDURLIsAvatar(iv);
         // Frames: their own switch, same avatar test (banners never get one).
         {
@@ -2324,6 +2317,7 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
                 CLDEarsOff(target);
             }
             NSInteger kind = CLDFrameKindForUID(uid);
+            if (cover) kind = 0;
             BOOL ok = kind == kRaysKind && !CLDInBanner(target) && (!byURL || CLDURLIsAvatar(iv) == 1);
             // 2.1.19 (owner: «рамка в профиле всё так же не стабильна, после перезагрузки профиля или почти каждого
             // действия она пропадает»): a layout pass that cannot tell whose picture this is (the picture still loading,
@@ -2482,10 +2476,6 @@ void CLDAvatarRefresh(void) {
 
 void CLDAvatarInit(void) {
     CLDReadSettings();
-    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(__unused NSNotification *x) {
-        if (![CLDSettings.shared boolForKey:@"avatar.hideThoughts"]) CLDShowHiddenNotes();
-    }];
     // The comment field rides up with the keyboard over the list: overlays look again (0.70).
     for (NSString *n in @[UIKeyboardDidShowNotification, UIKeyboardDidHideNotification, UIKeyboardDidChangeFrameNotification])
         [NSNotificationCenter.defaultCenter addObserverForName:n object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *x) {
@@ -2530,47 +2520,6 @@ void CLDAvatarInit(void) {
         CLDAvatarRefresh();
     }];
 }
-
-// 0.72 (owner: «функция скрытия «мыслей», которая включается при включении рамок»):
-// avatar.hideThoughts — the thought bubble over the profile avatar (TTKThoughtBubbleBackgroundView,
-// with its TTKThoughtContentView) is kept hidden; switching it off gives TikTok's state back.
-static BOOL CLDHideThoughts(void) { return [CLDSettings.shared boolForKey:@"avatar.hideThoughts"]; }
-static const void *kThoughtWasKey = &kThoughtWasKey;   // TikTok's own hidden state while we hide it
-%hook TTKStoryNoteBubbleView
-- (void)setHidden:(BOOL)hidden {
-    %orig(CLDHideThoughts() ? YES : hidden);
-}
-- (void)didMoveToWindow {
-    %orig;
-    if (CLDHideThoughts() && ((UIView *)self).window) ((UIView *)self).hidden = YES;
-}
-%end
-
-%hook TTKThoughtBubbleBackgroundView
-- (void)setHidden:(BOOL)hidden {
-    if (CLDHideThoughts()) {
-        objc_setAssociatedObject(self, kThoughtWasKey, @(hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        hidden = YES;
-    }
-    %orig(hidden);
-}
-- (void)didMoveToWindow {
-    %orig;
-    UIView *v = (UIView *)self;
-    if (v.window && CLDHideThoughts() && !v.hidden) {
-        objc_setAssociatedObject(self, kThoughtWasKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        v.hidden = YES;
-    } else if (v.window && !CLDHideThoughts()) {
-        NSNumber *was = objc_getAssociatedObject(self, kThoughtWasKey);
-        if (was) { objc_setAssociatedObject(self, kThoughtWasKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); v.hidden = was.boolValue; }
-    }
-}
-- (void)layoutSubviews {
-    %orig;
-    UIView *v = (UIView *)self;
-    if (CLDHideThoughts() && !v.hidden) v.hidden = YES;
-}
-%end
 
 // 0.69: overlays sit above the screen, so a list that scrolls moves its avatars' overlays itself.
 %hook UIScrollView
@@ -2729,8 +2678,7 @@ static BOOL CLDShareSheetAvatar(UIImageView *iv) {
 // comments) — the shape came off for good. Inside TikTok's own avatar views a picture without an address keeps the shape.
 static BOOL CLDInAvatarHolder(UIView *v) {
     for (int i = 0; v && i < 6; i++, v = v.superview) {
-        NSString *n = NSStringFromClass(v.class);
-        if ([n containsString:@"Avatar"] || [n containsString:@"SkylightStory"]) return YES;
+        if (CLDClassHas(v.class, @"Avatar") || CLDClassHas(v.class, @"SkylightStory")) return YES;
     }
     return NO;
 }

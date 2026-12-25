@@ -109,7 +109,21 @@ static BOOL CLDNickFontTake(NSString *fid, NSData *data) {
     return YES;
 }
 
+static UIFont *CLDNickFontMake(NSString *fid, CGFloat size);
+// 25.12: asked with every text, colour and layout of a decorated name, and made a font each time
 UIFont *CLDNickFont(NSString *fid, CGFloat size) {
+    if (!CLDNickFontKnown(fid) || size <= 0) return nil;
+    static NSCache<NSString *, UIFont *> *made;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ made = CLDCacheOf(64); });
+    NSString *key = [NSString stringWithFormat:@"%@|%.4f", fid, size];
+    UIFont *f = [made objectForKey:key];
+    if (f) return f;
+    f = CLDNickFontMake(fid, size);
+    if (f) [made setObject:f forKey:key];   // nil: its file is still on the way
+    return f;
+}
+static UIFont *CLDNickFontMake(NSString *fid, CGFloat size) {
     if (!CLDNickFontKnown(fid) || size <= 0) return nil;
     if (!gDesc) { gDesc = [NSMutableDictionary dictionary]; gLoading = [NSMutableSet set]; gFailedAt = [NSMutableDictionary dictionary]; gScaleByName = [NSMutableDictionary dictionary]; }
     if ([fid isEqualToString:@"sfexpanded"]) {
@@ -177,14 +191,29 @@ static UIFont *CLDWordsFont(UIView *label) {
 // 23.12 (owner: «ники часто дёргаются, везде»): what a label wearing nick font `fid` shows when TikTok gives it `theirs`.
 // TikTok sets a name's font again on every refresh of its row; the nick stood in TikTok's face until it was next drawn.
 // nil: `theirs` goes on as it is.
+static NSMutableDictionary<NSString *, UIFont *> *gFaceByPlace;   // the faces TikTok gives names, by place (CLDNickFontSweep)
+static NSString *CLDPlaceOf(UIView *l) { return [NSString stringWithFormat:@"%@/%@", NSStringFromClass(l.class), NSStringFromClass(l.superview.class)]; }
 UIFont *CLDNickFontInstead(UIView *label, UIFont *theirs, NSString *fid) {
     if (!CLDNickFontKnown(fid) || ![theirs isKindOfClass:UIFont.class] || CLDNickFontIs(theirs.fontName)) return nil;
     if ([theirs.fontName isEqualToString:CLDEmojiFontNameIfLoaded() ?: @""]) return nil;
     theirs = CLDFontAdjusted(theirs) ?: theirs;
     // 22.12: the reference's size per font (Handwritten ×1.2, Lobster ×1.05, Minecraft ×0.95) against TikTok's own size
     UIFont *f = CLDNickFont(fid, theirs.pointSize * CLDNickFontScale(fid));
-    if (f) objc_setAssociatedObject(label, kOrigFontKey, theirs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (f) {
+        objc_setAssociatedObject(label, kOrigFontKey, theirs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (label.superview) {
+            if (!gFaceByPlace) gFaceByPlace = [NSMutableDictionary dictionary];
+            gFaceByPlace[CLDPlaceOf(label)] = theirs;
+        }
+    }
     return f;
+}
+// The size of a name is chosen by its row (CLDInboxM3.x): what the nick font is counted from follows it, or the two sizes would
+// be put on in turns.
+void CLDNickFontBase(UIView *label, UIFont *theirs) {
+    UIFont *was = objc_getAssociatedObject(label, kOrigFontKey);
+    if (theirs && !(was && fabs(was.pointSize - theirs.pointSize) < 0.01 && [was.fontName isEqualToString:theirs.fontName]))
+        objc_setAssociatedObject(label, kOrigFontKey, theirs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 void CLDApplyNickFontOnly(UIView *label, NSString *fid) {
     if (![label respondsToSelector:@selector(setFont:)] || ![label respondsToSelector:@selector(font)]) return;
@@ -210,15 +239,52 @@ void CLDApplyNickFontOnly(UIView *label, NSString *fid) {
 // label for its own font; a wider nick font (or a long name) ran past that width and the end became «…». A one-line name
 // label now draws the whole name a little smaller instead (UILabel's own fit, never under 82 % — still readable); the
 // font itself is not changed, so nothing measures against a shrunk font later.
-static void CLDFitWholeNick(UIView *label) {
+// 24.12 (Saved 337738: «ники все также меняют размер»): it was put on every nick that passed here, also on those with no font of
+// their own (each comment, each author of the feed), and a stranger's name shrank and grew with the width of its row. Only a
+// name in a nick font is fitted, and it gives TikTok's own fitting back when it takes the font off.
+static const void *kFitWasKey = &kFitWasKey;
+static void CLDFitWholeNick(UIView *label, BOOL worn) {
     if (![label isKindOfClass:UILabel.class]) return;
     UILabel *l = (UILabel *)label;
+    NSArray *was = objc_getAssociatedObject(l, kFitWasKey);
+    if (!worn) {
+        if (!was) return;
+        objc_setAssociatedObject(l, kFitWasKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CLDLabelFit(l, [was[0] boolValue], [was[1] doubleValue]);
+        l.baselineAdjustment = (UIBaselineAdjustment)[was[2] integerValue];
+        return;
+    }
     if (l.numberOfLines != 1) return;
+    if (!was) objc_setAssociatedObject(l, kFitWasKey, @[@(l.adjustsFontSizeToFitWidth), @(l.minimumScaleFactor), @(l.baselineAdjustment)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CLDLabelFit(l, YES, l.minimumScaleFactor <= 0 || l.minimumScaleFactor > 0.82 ? 0.82 : l.minimumScaleFactor);
     if (l.baselineAdjustment != UIBaselineAdjustmentAlignCenters) l.baselineAdjustment = UIBaselineAdjustmentAlignCenters;
 }
 
+// 24.12: a name with no style of its own in somebody's nick font: TikTok made its text with the font it read from a label that
+// was wearing one. The size stays, the face is TikTok's again (the one its label in this place had).
+void CLDNickFontSweep(UIView *label) {
+    static Class tux;
+    if (!tux) tux = NSClassFromString(@"TUXLabel");   // TikTok's own labels; the mod's font picker draws with UILabel
+    if (!gScaleByName.count || !tux || ![label isKindOfClass:tux] || objc_getAssociatedObject(label, kOrigFontKey)) return;
+    UIFont *cur = CLDWordsFont(label);
+    if (!cur || !CLDNickFontIs(cur.fontName)) return;
+    CGFloat size = cur.pointSize / MAX(0.5, gScaleByName[cur.fontName].doubleValue ?: 1);
+    UIFont *face = gFaceByPlace[CLDPlaceOf(label)];
+    UIFont *f = face ? [face fontWithSize:size] : [UIFont systemFontOfSize:size weight:UIFontWeightSemibold];
+    [(id)label setFont:f];
+    static int told;
+    if (told++ < 6) CLDLog(@"nick font: taken off a name that has none (%@)", CLDPlaceOf(label));
+}
+
+// The size of the line's own letters: a nick font is drawn larger or smaller than them (its scale), the badges are not.
+CGFloat CLDLettersSize(UIFont *f) {
+    if (![f isKindOfClass:UIFont.class]) return 0;
+    double k = gScaleByName.count ? gScaleByName[f.fontName ?: @""].doubleValue : 0;
+    return k > 0.3 ? f.pointSize / k : f.pointSize;
+}
+
 void CLDApplyNickFont(UIView *label, NSString *fid) {
     CLDApplyNickFontOnly(label, fid);
-    CLDFitWholeNick(label);
+    UIFont *now = CLDNickFontKnown(fid) ? CLDWordsFont(label) : nil;
+    CLDFitWholeNick(label, now && CLDNickFontIs(now.fontName));
 }

@@ -7,6 +7,10 @@
 //   • Search «Песни и исполнители» in TikTok (its own sound search), SoundCloud (its web API, no account) and YouTube Music
 //     (2.1.88, as the reference: its web search; the sound through the visionOS / iOS apps' player).
 //   • The tab lies over TikTok's last tab, under the bar (CLDMusicTabShow, called by the M3 bar).
+#import "CLDTune.h"
+#import "CLDPlayMorph.h"
+#import "CLDTouch.h"
+#import "CLDHomeParts.h"
 #import "CLDM3Motion.h"
 #import "CLDField.h"
 #import "../../UI/Components/CLDGlyph.h"
@@ -25,9 +29,11 @@
 #import "CLDPickerHost.h"
 
 void CLDMusicPlayList(NSArray<NSDictionary *> *tracks, NSInteger index, NSString *from);   // CLDProfileMusic.m
+UIFont *CLDMusicFont(CGFloat size, UIFontWeight weight);
 NSDictionary *CLDMusicNow(void);
 BOOL CLDMusicIsPlaying(void);
 BOOL CLDMusicIsLoading(void);
+BOOL CLDMusicIsBusy(void);
 void CLDMusicToggleNow(void);
 void CLDMusicStepNow(NSInteger by);
 void CLDMusicSeekNow(double fraction);
@@ -844,6 +850,8 @@ static NSDictionary *CLDMusicTrackFromMusic(id music) {
     if ([d respondsToSelector:@selector(doubleValue)] && [d doubleValue] > 0) t[@"dur"] = d;
     return t;
 }
+// 25.12: the sharpest cover the sound has, for a banner across the whole screen
+NSString *CLDMusicBigCover(id music) { return CLDURLIn(music, @"coverHd") ?: CLDURLIn(music, @"coverLarge") ?: CLDURLIn(music, @"coverMedium"); }
 NSDictionary *CLDMusicTrackFromAweme(id aweme) { return CLDMusicTrackFromMusic(CLDSafeKV(aweme, @"music")); }
 NSDictionary *CLDMusicTrackFromMusicModel(id music) { return music ? CLDMusicTrackFromMusic(music) : nil; }   // 2.1.133: the sound page
 
@@ -1057,300 +1065,306 @@ static void CLDRemoteSetup(void) {
     }];
 }
 
-#pragma mark - pieces of the music tab (2.1.87: the reference's, owner's photos 1–3)
+#pragma mark - pieces of the music tab (25.12: sizes, colours and movement are the reference's, CLDTune)
 
-static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat k) {
-    CGFloat r1, g1, b1, a1, r2, g2, b2, a2;
-    if (![a getRed:&r1 green:&g1 blue:&b1 alpha:&a1]) { CGFloat w; [a getWhite:&w alpha:&a1]; r1 = g1 = b1 = w; }
-    if (![b getRed:&r2 green:&g2 blue:&b2 alpha:&a2]) { CGFloat w; [b getWhite:&w alpha:&a2]; r2 = g2 = b2 = w; }
-    return [UIColor colorWithRed:r1 + (r2 - r1) * k green:g1 + (g2 - g1) * k blue:b1 + (b2 - b1) * k alpha:1];
-}
-static UIImage *CLDMSym(NSString *name, CGFloat size) {
-    return [UIImage cld_symbol:name size:size weight:UIImageSymbolWeightSemibold];
-}
-static void CLDMCover(UIImageView *v, NSDictionary *t, NSString **slot) {
-    NSString *cover = CLDMStr(t[@"cover"]) ?: @"";
-    *slot = cover;
-    v.image = CLDMSym(@"music.note", 18);
-    v.contentMode = UIViewContentModeCenter;
-    objc_setAssociatedObject(v, @selector(image), cover, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    if (!cover.length) return;
-    __weak UIImageView *wv = v;
-    NSString *want = cover;
-    CLDMusicCoverFor(t, ^(UIImage *img) {
-        UIImageView *s = wv;
-        if (!s || !img || ![objc_getAssociatedObject(s, @selector(image)) isEqualToString:want]) return;
-        s.contentMode = UIViewContentModeScaleAspectFill;
-        s.image = img;
-    });
-}
-static BOOL CLDMIsNow(NSDictionary *t) { return t && [CLDMusicTrackKey(CLDMusicNow()) isEqualToString:CLDMusicTrackKey(t)]; }
-// 2.1.98 (owner: «музыка должна быть 1 в 1 с эталоном»): the reference's list is one card cut in tiles — 20 pt corners at
-// the ends of the list, 4 pt between — on a surface a step off the page.
-static UIBezierPath *CLDMTilePath(CGRect r, CGFloat top, CGFloat bottom) {
-    CGFloat m = MIN(r.size.width, r.size.height) / 2;
-    top = MIN(top, m); bottom = MIN(bottom, m);
-    CGFloat x0 = CGRectGetMinX(r), x1 = CGRectGetMaxX(r), y0 = CGRectGetMinY(r), y1 = CGRectGetMaxY(r);
-    UIBezierPath *p = [UIBezierPath bezierPath];
-    [p moveToPoint:CGPointMake(x0 + top, y0)];
-    [p addLineToPoint:CGPointMake(x1 - top, y0)];
-    [p addArcWithCenter:CGPointMake(x1 - top, y0 + top) radius:top startAngle:-M_PI_2 endAngle:0 clockwise:YES];
-    [p addLineToPoint:CGPointMake(x1, y1 - bottom)];
-    [p addArcWithCenter:CGPointMake(x1 - bottom, y1 - bottom) radius:bottom startAngle:0 endAngle:M_PI_2 clockwise:YES];
-    [p addLineToPoint:CGPointMake(x0 + bottom, y1)];
-    [p addArcWithCenter:CGPointMake(x0 + bottom, y1 - bottom) radius:bottom startAngle:M_PI_2 endAngle:M_PI clockwise:YES];
-    [p addLineToPoint:CGPointMake(x0, y0 + top)];
-    [p addArcWithCenter:CGPointMake(x0 + top, y0 + top) radius:top startAngle:M_PI endAngle:3 * M_PI_2 clockwise:YES];
-    [p closePath];
-    return p;
-}
-static UIColor *CLDMSurface(void) {
-    CLDTheme *t = CLDTheme.shared;
-    return CLDMix(t.bg, t.textPrimary, CLDThemeTextIsLight() ? 0.07 : 0.05);
-}
-
-// a track: cover, name, «artist · 0:22», a heart
-@interface CLDMusicRow : UITableViewCell
-@property (nonatomic, strong) UIImageView *art;
-@property (nonatomic, strong) UIImageView *wave;
-@property (nonatomic, strong) UILabel *title, *sub;
-@property (nonatomic, strong) UIButton *heart;
-@property (nonatomic, strong) UIView *plate;
-@property (nonatomic, copy) NSString *coverFor;
-@property (nonatomic, copy) void (^onHeart)(void);
-@property (nonatomic) BOOL first, last;   // where the row stands in its list (the tile's corners)
+// A cover: a tile of the page's colour with a note in it, the picture over it. The track that is on is shaded, with its state;
+// a big cover of a track kept on the phone has a mark in the corner, one that is being kept a turning shape.
+@interface CLDMCover : UIView
+- (instancetype)initWithSide:(CGFloat)side radius:(CGFloat)radius;
+@property (nonatomic) BOOL plain;     // the picture alone, without the track's state
+- (void)show:(NSDictionary *)t look:(CLDTuneLook *)k;
 @end
-@implementation CLDMusicRow
-- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
-    if (!(self = [super initWithStyle:style reuseIdentifier:rid])) return nil;
-    CLDTheme *t = CLDTheme.shared;
-    self.backgroundColor = UIColor.clearColor;
-    self.selectionStyle = UITableViewCellSelectionStyleNone;
-    _plate = [UIView new];
-    _plate.layer.cornerRadius = 18;
-    _plate.layer.cornerCurve = kCACornerCurveContinuous;
-    _art = [UIImageView new];
+static BOOL CLDMIsNow(NSDictionary *t) { return t && [CLDMusicTrackKey(CLDMusicNow()) isEqualToString:CLDMusicTrackKey(t)]; }
+@implementation CLDMCover {
+    CGFloat _side;
+    UIImageView *_note, *_art, *_sign, *_kept;
+    UIView *_shade, *_dot;
+    CLDShapeSpinner *_wait, *_saving;
+    NSString *_shown;
+}
+- (instancetype)initWithSide:(CGFloat)side radius:(CGFloat)radius {
+    if (!(self = [super initWithFrame:CGRectMake(0, 0, side, side)])) return nil;
+    _side = side;
+    self.userInteractionEnabled = NO;
+    self.clipsToBounds = YES;
+    self.layer.cornerRadius = radius;
+    CGFloat n = MAX(20, side / 3), mid = side / 2;
+    _note = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:@"music_note" box:n]];
+    _note.frame = CGRectMake(mid - n / 2, mid - n / 2, n, n);
+    _art = [[UIImageView alloc] initWithFrame:self.bounds];
+    _art.contentMode = UIViewContentModeScaleAspectFill;
     _art.clipsToBounds = YES;
-    _art.layer.cornerRadius = 12;
-    _art.layer.cornerCurve = kCACornerCurveContinuous;
-    _art.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.08];
-    _art.tintColor = t.textMuted;
-    _wave = [[UIImageView alloc] initWithImage:CLDMSym(@"waveform", 20)];
-    _wave.contentMode = UIViewContentModeCenter;
-    _wave.tintColor = UIColor.whiteColor;
-    _wave.backgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
-    _title = [UILabel new];
-    _title.font = [t bodyFontOfSize:16 weight:UIFontWeightSemibold];
-    _sub = [UILabel new];
-    _sub.font = [t bodyFontOfSize:13 weight:UIFontWeightRegular];
-    _sub.textColor = t.textMuted;
-    _heart = [UIButton buttonWithType:UIButtonTypeSystem];
-    _heart.tintColor = t.textPrimary;
-    [_heart addTarget:self action:@selector(hearted) forControlEvents:UIControlEventTouchUpInside];
-    for (UIView *v in @[_plate, _art, _title, _sub, _heart]) [self.contentView addSubview:v];
-    [_art addSubview:_wave];
+    for (UIView *v in @[_note, _art]) [self addSubview:v];
     return self;
 }
-- (void)hearted { [[UIImpactFeedbackGenerator new] impactOccurred]; if (self.onHeart) self.onHeart(); }
+- (void)show:(NSDictionary *)t look:(CLDTuneLook *)k {
+    self.backgroundColor = k.tile;
+    _note.tintColor = [k.ink colorWithAlphaComponent:0.4];
+    NSString *cover = CLDMStr(t[@"cover"]) ?: @"";
+    if (![cover isEqualToString:_shown ?: @"-"]) {
+        _shown = [cover copy];
+        _art.image = nil;
+        __weak CLDMCover *ws = self;
+        if (cover.length) CLDMusicCoverFor(t, ^(UIImage *img) {
+            CLDMCover *s = ws;
+            if (s && img && [s->_shown isEqualToString:cover]) s->_art.image = img;
+        });
+    }
+    if (!self.plain) [self state:t];
+}
+- (void)state:(NSDictionary *)t {
+    BOOL now = CLDMIsNow(t), busy = now && CLDMusicIsBusy();
+    CGFloat s = MAX(22, _side / 4), mid = _side / 2;
+    if (now && !_shade) {
+        _shade = [[UIView alloc] initWithFrame:self.bounds];
+        _shade.backgroundColor = [UIColor colorWithWhite:0 alpha:0x66 / 255.0];
+        _sign = [[UIImageView alloc] initWithFrame:CGRectMake(mid - s / 2, mid - s / 2, s, s)];
+        _sign.tintColor = UIColor.whiteColor;
+        [_shade addSubview:_sign];
+        [self addSubview:_shade];
+    }
+    _shade.hidden = !now;
+    if (now) _sign.image = [UIImage cld_glyph:CLDMusicIsPlaying() ? @"graphic_eq" : @"pause_fill" box:s];
+    _sign.hidden = busy;
+    if (busy && !_wait) { _wait = [[CLDShapeSpinner alloc] initWithFrame:_sign.frame]; _wait.color = UIColor.whiteColor; [_shade addSubview:_wait]; }
+    if (!busy) { [_wait removeFromSuperview]; _wait = nil; }
+    BOOL saving = !now && [gSaving containsObject:CLDMusicTrackKey(t)];
+    if (saving && !_saving) {
+        _saving = [[CLDShapeSpinner alloc] initWithFrame:CGRectMake(_side - 6 - 18, _side - 6 - 18, 18, 18)];
+        _saving.color = UIColor.whiteColor;
+        [self addSubview:_saving];
+    }
+    if (!saving) { [_saving removeFromSuperview]; _saving = nil; }
+    BOOL kept = !saving && _side >= 100 && CLDMusicOfflineFile(t) != nil;
+    if (kept && !_dot) {
+        _dot = [[UIView alloc] initWithFrame:CGRectMake(_side - 8 - 24, _side - 8 - 24, 24, 24)];
+        _dot.backgroundColor = [UIColor colorWithWhite:0 alpha:0x88 / 255.0];
+        _dot.layer.cornerRadius = 12;
+        _kept = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:@"download" box:16]];
+        _kept.tintColor = UIColor.whiteColor;
+        _kept.frame = CGRectMake(4, 4, 16, 16);
+        [_dot addSubview:_kept];
+        [self addSubview:_dot];
+    }
+    _dot.hidden = !kept;
+}
+@end
+
+static NSString *CLDMTitle(NSDictionary *t) { return CLDMStr(t[@"title"]).length ? t[@"title"] : CLDL(@"Без названия"); }
+static UILabel *CLDMText(CGFloat size, UIFontWeight weight) {
+    UILabel *l = [UILabel new];
+    l.font = CLDMusicFont(size, weight);
+    return l;
+}
+
+// The list answers a finger at once, and a pull that begins on a button still scrolls it.
+@interface CLDMTable : UITableView
+@end
+@implementation CLDMTable
+- (BOOL)touchesShouldCancelInContentView:(__unused UIView *)v { return YES; }
+@end
+@interface CLDMStrip : UICollectionView
+@end
+@implementation CLDMStrip
+- (BOOL)touchesShouldCancelInContentView:(__unused UIView *)v { return YES; }
+@end
+
+// a track: cover, name, «artist · 0:22», a heart; a piece of the card the whole list makes (corners 20 at its ends, 4 between,
+// 20 all round while held)
+@interface CLDMusicRow : UITableViewCell
+@property (nonatomic, copy) void (^onHeart)(void);
+- (void)fill:(NSDictionary *)t first:(BOOL)first last:(BOOL)last look:(CLDTuneLook *)k;
+@end
+@implementation CLDMusicRow {
+    CLDTuneTile *_plate;
+    CLDMCover *_art;
+    UILabel *_title, *_sub;
+    CLDTuneButton *_heart;
+}
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
+    if (!(self = [super initWithStyle:style reuseIdentifier:rid])) return nil;
+    self.backgroundColor = UIColor.clearColor;
+    self.selectionStyle = UITableViewCellSelectionStyleNone;
+    _plate = [CLDTuneTile new];
+    _plate.held = 20;
+    _art = [[CLDMCover alloc] initWithSide:52 radius:12];
+    _title = CLDMText(16, UIFontWeightMedium);
+    _sub = CLDMText(13, UIFontWeightRegular);
+    _heart = [[CLDTuneButton alloc] initWithIcon:24 glyph:@"favorite" label:CLDL(@"Нравится")];
+    __weak CLDMusicRow *ws = self;
+    __weak CLDTuneButton *wh = _heart;
+    _heart.onTap = ^{ CLDHapticLight(); if (ws.onHeart) ws.onHeart(); if (wh) CLDTunePop(wh); };
+    for (UIView *v in @[_plate, _art, _title, _sub, _heart]) [self.contentView addSubview:v];
+    return self;
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGRect b = self.contentView.bounds;
-    CGFloat h = b.size.height;
-    // 2.1.98: the reference's row — a tile 16 pt in from the edges, 2 pt from the next, the cover 52, a 48 pt heart button
-    CGFloat W = b.size.width;
-    _plate.frame = CGRectMake(16, 1, W - 32, h - 2);
-    _plate.layer.cornerRadius = 0;
-    CAShapeLayer *m = [_plate.layer.mask isKindOfClass:CAShapeLayer.class] ? (CAShapeLayer *)_plate.layer.mask : [CAShapeLayer layer];
-    m.frame = _plate.bounds;
-    m.path = CLDMTilePath(_plate.bounds, self.first ? 20 : 4, self.last ? 20 : 4).CGPath;
-    _plate.layer.mask = m;
-    _art.frame = CGRectMake(26, (h - 52) / 2, 52, 52);
-    _wave.frame = _art.bounds;
-    _heart.frame = CGRectMake(W - 16 - 4 - 48, (h - 48) / 2, 48, 48);
-    CGFloat x = 26 + 52 + 14, w = W - x - 16 - 4 - 48 - 4;
-    _title.frame = CGRectMake(x, h / 2 - 20, w, 21);
-    _sub.frame = CGRectMake(x, h / 2 + 2, w, 17);
+    CGFloat W = self.contentView.bounds.size.width, x = 26 + 52 + 14, w = MAX(0, W - x - 16 - 4 - 48);
+    _plate.frame = CGRectMake(16, 0, W - 32, 68);
+    _art.frame = CGRectMake(26, 8, 52, 52);
+    _heart.frame = CGRectMake(W - 16 - 4 - 48, 10, 48, 48);
+    _title.frame = CGRectMake(x, 34 - 20, w, 22);
+    _sub.frame = CGRectMake(x, 34 + 3, w, 17);
 }
-- (void)fill:(NSDictionary *)t {
-    CLDTheme *th = CLDTheme.shared;
-    _title.text = CLDMStr(t[@"title"]) ?: CLDL(@"Без названия");
+- (void)fill:(NSDictionary *)t first:(BOOL)first last:(BOOL)last look:(CLDTuneLook *)k {
+    BOOL now = CLDMIsNow(t), liked = CLDMusicLiked(t);
+    CGFloat a = first ? 20 : 4, b = last ? 20 : 4;
+    _plate.corners = (CLDTuneCorners){ a, a, b, b };
+    _plate.fill = now ? CLDTuneMix(k.surface, k.primary, 0.18) : k.surface;
+    _plate.ripple = [k.ink colorWithAlphaComponent:0.12];
+    _title.text = CLDMTitle(t);
+    _title.textColor = now ? k.primary : k.ink;
     NSMutableArray *bits = [NSMutableArray array];
     if (CLDMStr(t[@"artist"]).length) [bits addObject:t[@"artist"]];
     if ([t[@"dur"] respondsToSelector:@selector(doubleValue)] && [t[@"dur"] doubleValue] > 0) [bits addObject:CLDMDuration([t[@"dur"] doubleValue])];
     _sub.text = [bits componentsJoinedByString:@" · "];
-    BOOL now = CLDMIsNow(t);
-    _title.textColor = now ? th.accentBright : th.textPrimary;
-    _plate.backgroundColor = now ? CLDMix(CLDMSurface(), th.accentBright, 0.18) : CLDMSurface();
-    _wave.hidden = !now;
-    BOOL liked = CLDMusicLiked(t);
-    [_heart setImage:CLDMSym(liked ? @"heart.fill" : @"heart", 20) forState:UIControlStateNormal];
-    _heart.tintColor = liked ? th.accentBright : th.textMuted;
-    NSString *slot = nil;
-    CLDMCover(_art, t, &slot);
-    self.coverFor = slot;
+    _sub.textColor = k.soft;
+    _heart.glyph = liked ? @"favorite_fill" : @"favorite";
+    [_heart setFill:nil ink:liked ? k.primary : k.soft];
+    _heart.accessibilityTraits = liked ? UIAccessibilityTraitButton | UIAccessibilityTraitSelected : UIAccessibilityTraitButton;
+    [_art show:t look:k];
 }
+- (void)touchesBegan:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { [_plate press:YES at:[t.anyObject locationInView:_plate]]; [super touchesBegan:t withEvent:e]; }
+- (void)touchesEnded:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { [_plate press:NO at:CGPointZero]; [super touchesEnded:t withEvent:e]; }
+- (void)touchesCancelled:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { [_plate press:NO at:CGPointZero]; [super touchesCancelled:t withEvent:e]; }
 @end
 
-// a shelf of covers («Для тебя», «Недавно играло»)
+// a shelf of covers («Недавно играло», «Для тебя»)
 @interface CLDMusicTile : UICollectionViewCell
-@property (nonatomic, strong) UIImageView *art;
-@property (nonatomic, strong) UILabel *title, *sub;
+- (void)fill:(NSDictionary *)t look:(CLDTuneLook *)k;
 @end
-@implementation CLDMusicTile
+@implementation CLDMusicTile {
+    CLDMCover *_art;
+    UILabel *_title, *_sub;
+}
 - (instancetype)initWithFrame:(CGRect)f {
     if (!(self = [super initWithFrame:f])) return nil;
-    CLDTheme *t = CLDTheme.shared;
-    _art = [UIImageView new];
-    _art.clipsToBounds = YES;
-    _art.layer.cornerRadius = 24;
-    _art.layer.cornerCurve = kCACornerCurveContinuous;
-    _art.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.08];
-    _art.tintColor = t.textMuted;
-    _title = [UILabel new];
-    _title.font = [t bodyFontOfSize:15 weight:UIFontWeightSemibold];
-    _title.textColor = t.textPrimary;
-    _sub = [UILabel new];
-    _sub.font = [t bodyFontOfSize:13 weight:UIFontWeightRegular];
-    _sub.textColor = t.textMuted;
+    _art = [[CLDMCover alloc] initWithSide:160 radius:24];
+    _title = CLDMText(15, UIFontWeightMedium);
+    _sub = CLDMText(13, UIFontWeightRegular);
     for (UIView *v in @[_art, _title, _sub]) [self.contentView addSubview:v];
+    self.isAccessibilityElement = YES;
+    self.accessibilityTraits = UIAccessibilityTraitButton;
     return self;
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat w = self.contentView.bounds.size.width;
-    _art.frame = CGRectMake(0, 0, w, w);
-    _title.frame = CGRectMake(4, w + 8, w - 8, 20);
-    _sub.frame = CGRectMake(4, w + 29, w - 8, 17);
+    _title.frame = CGRectMake(4, 168, 152, 20);
+    _sub.frame = CGRectMake(4, 188, 152, 17);
 }
+- (void)fill:(NSDictionary *)t look:(CLDTuneLook *)k {
+    _title.text = CLDMTitle(t);
+    _title.textColor = CLDMIsNow(t) ? k.primary : k.ink;
+    _sub.text = CLDMStr(t[@"artist"]) ?: @"";
+    _sub.textColor = k.soft;
+    self.accessibilityLabel = _sub.text.length ? [NSString stringWithFormat:@"%@, %@", _title.text, _sub.text] : _title.text;
+    [_art show:t look:k];
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { CLDTuneSink(self.contentView, YES); [super touchesBegan:t withEvent:e]; }
+- (void)touchesEnded:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { CLDTuneSink(self.contentView, NO); [super touchesEnded:t withEvent:e]; }
+- (void)touchesCancelled:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { CLDTuneSink(self.contentView, NO); [super touchesCancelled:t withEvent:e]; }
 @end
 
 @interface CLDMusicShelf : UITableViewCell <UICollectionViewDataSource, UICollectionViewDelegate>
-@property (nonatomic, copy) NSArray<NSDictionary *> *tracks;
-@property (nonatomic, copy) void (^onPick)(NSInteger i);
-@property (nonatomic, strong) UICollectionView *cv;
+@property (nonatomic, copy, readonly) NSArray<NSDictionary *> *tracks;
+@property (nonatomic, copy) void (^onPick)(NSArray<NSDictionary *> *tracks, NSInteger i);
+- (void)show:(NSArray<NSDictionary *> *)tracks look:(CLDTuneLook *)k;
 @end
-@implementation CLDMusicShelf
+@implementation CLDMusicShelf {
+    CLDMStrip *_cv;
+    CLDTuneLook *_look;
+}
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
     if (!(self = [super initWithStyle:style reuseIdentifier:rid])) return nil;
     self.backgroundColor = UIColor.clearColor;
     self.selectionStyle = UITableViewCellSelectionStyleNone;
     UICollectionViewFlowLayout *l = [UICollectionViewFlowLayout new];
     l.scrollDirection = UICollectionViewScrollDirectionHorizontal;
-    l.itemSize = CGSizeMake(160, 160 + 52);
+    l.itemSize = CGSizeMake(160, 205);
     l.minimumLineSpacing = 12;
     l.sectionInset = UIEdgeInsetsMake(0, 16, 0, 16);
-    _cv = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:l];
+    _cv = [[CLDMStrip alloc] initWithFrame:CGRectZero collectionViewLayout:l];
     _cv.backgroundColor = UIColor.clearColor;
     _cv.showsHorizontalScrollIndicator = NO;
+    _cv.delaysContentTouches = NO;
     _cv.dataSource = self;
     _cv.delegate = self;
     [_cv registerClass:CLDMusicTile.class forCellWithReuseIdentifier:@"t"];
     [self.contentView addSubview:_cv];
     return self;
 }
-- (void)setTracks:(NSArray<NSDictionary *> *)tracks { _tracks = [tracks copy]; [_cv reloadData]; }
+// the same tracks: only what is seen is painted anew, the shelf stays where it was scrolled to
+- (void)show:(NSArray<NSDictionary *> *)tracks look:(CLDTuneLook *)k {
+    BOOL same = [[_tracks valueForKey:@"id"] isEqual:[tracks valueForKey:@"id"]];
+    _tracks = [tracks copy];
+    _look = k;
+    if (!same) { [_cv reloadData]; return; }
+    for (NSIndexPath *ip in _cv.indexPathsForVisibleItems)
+        if ((NSUInteger)ip.item < _tracks.count) [(CLDMusicTile *)[_cv cellForItemAtIndexPath:ip] fill:_tracks[(NSUInteger)ip.item] look:k];
+}
 - (void)layoutSubviews { [super layoutSubviews]; _cv.frame = self.contentView.bounds; }
 - (NSInteger)collectionView:(__unused UICollectionView *)cv numberOfItemsInSection:(__unused NSInteger)s { return (NSInteger)_tracks.count; }
 - (UICollectionViewCell *)collectionView:(UICollectionView *)cv cellForItemAtIndexPath:(NSIndexPath *)ip {
     CLDMusicTile *c = [cv dequeueReusableCellWithReuseIdentifier:@"t" forIndexPath:ip];
-    NSDictionary *t = _tracks[(NSUInteger)ip.item];
-    c.title.text = CLDMStr(t[@"title"]) ?: CLDL(@"Без названия");
-    c.title.textColor = CLDMIsNow(t) ? CLDTheme.shared.accentBright : CLDTheme.shared.textPrimary;
-    c.sub.text = CLDMStr(t[@"artist"]) ?: @"";
-    NSString *slot = nil;
-    CLDMCover(c.art, t, &slot);
+    [c fill:_tracks[(NSUInteger)ip.item] look:_look];
     return c;
 }
-- (void)collectionView:(__unused UICollectionView *)cv didSelectItemAtIndexPath:(NSIndexPath *)ip { if (self.onPick) self.onPick(ip.item); }
+- (void)collectionView:(__unused UICollectionView *)cv didSelectItemAtIndexPath:(NSIndexPath *)ip { if (self.onPick) self.onPick(_tracks, ip.item); }
 @end
 
-// the small player over the tab bar: cover, name, artist, play / pause, next
+// The mini player over the tab bar, only on the music's pages: 68 high, corners 16, the cover, the words, play and next, the
+// line of what is played. It rises from under its own height when a track comes (280 ms) and is gone with the track.
 @interface CLDMusicMini : UIControl
-@property (nonatomic, strong) UIImageView *art;
-@property (nonatomic, strong) UILabel *title, *sub;
-@property (nonatomic, strong) UIButton *play, *next;
-@property (nonatomic, copy) NSString *shownKey;
-@property (nonatomic, strong) CALayer *clip, *track, *done;   // 2.1.98: the reference's 2 pt line of the track played
-@property (nonatomic, strong) CALayer *stop;   // 22.12 (the reference's MusicPage.mini): the dot at the end of the line
-@property (nonatomic, strong) UIView *spin;    // 22.12: the loading indicator in place of play
-@property (nonatomic, strong) NSTimer *tick;
-@property (nonatomic) NSInteger shownPlaying;   // 2.1.127: -1 not drawn yet
+- (void)wear:(CLDTuneLook *)k;
 @end
-UIFont *CLDMusicFont(CGFloat size, UIFontWeight weight);   // CLDProfileMusic.m (2.1.127: TikTok's face)
-NSString *CLDMusicTrouble(void);                           // CLDProfileMusic.m (22.12)
-@interface CLDShapeSpinner : UIView                        // CLDProfileMusic.m (22.12): M3's loading indicator
-@property (nonatomic, strong) UIColor *color;
-@end
-// 2.1.127 (owner 10.12: «сделай больше Material 3 Expressive анимаций: включения музыки, появления мини-плеера и т. д.»):
-// M3 Expressive's spatial spring (damping 0.8-ish, a slight overshoot) as a layer animation, the model untouched
-static void CLDMusicSpringIn(CALayer *l, CATransform3D from, CGFloat stiffness) {
-    CASpringAnimation *sp = [CASpringAnimation animationWithKeyPath:@"transform"];
-    sp.fromValue = [NSValue valueWithCATransform3D:from];
-    sp.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
-    sp.mass = 1; sp.stiffness = stiffness; sp.damping = 2 * sqrt(stiffness) * 0.72; sp.initialVelocity = 0;
-    sp.duration = sp.settlingDuration;
-    [l addAnimation:sp forKey:@"cld.springIn"];
+NSString *CLDMusicTrouble(void);             // CLDProfileMusic.m (22.12)
+NSString *CLDMusicAuthor(NSDictionary *t);   // CLDProfileMusic.m (2.1.127)
+@implementation CLDMusicMini {
+    UIView *_card;
+    CLDMCover *_art;
+    UILabel *_title, *_sub;
+    CLDTuneButton *_play, *_next;
+    CLDTuneLine *_line;
+    CLDTuneLook *_look;
+    NSTimer *_tick;
 }
-@implementation CLDMusicMini
 - (instancetype)initWithFrame:(CGRect)f {
     if (!(self = [super initWithFrame:f])) return nil;
-    CLDTheme *t = CLDTheme.shared;
-    BOOL dark = CLDThemeTextIsLight();
-    self.backgroundColor = CLDMix(CLDMSurface(), t.accentBright, dark ? 0.14 : 0.1);
-    self.layer.cornerRadius = 16;   // 18.12 (photo 03): 68 tall, corners 16, the art 48 with corners 12
-    self.layer.cornerCurve = kCACornerCurveContinuous;
-    self.layer.shadowColor = UIColor.blackColor.CGColor;
-    // 22.12 (the reference's mini: elevation 2): a light shadow
-    self.layer.shadowOpacity = dark ? 0.3 : 0.12;
-    self.layer.shadowRadius = 3;
-    self.layer.shadowOffset = CGSizeMake(0, 1);
-    _art = [UIImageView new];
-    _art.clipsToBounds = YES;
-    _art.layer.cornerRadius = 12;
-    _art.layer.cornerCurve = kCACornerCurveContinuous;
-    _art.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.08];
-    _art.tintColor = t.textMuted;
-    _art.userInteractionEnabled = NO;
-    _shownPlaying = -1;
-    _title = [UILabel new];
-    _title.font = CLDMusicFont(16, UIFontWeightSemibold);
-    _title.textColor = t.textPrimary;
-    _sub = [UILabel new];
-    _sub.font = CLDMusicFont(14, UIFontWeightRegular);
-    _sub.textColor = t.textMuted;
-    _play = [UIButton buttonWithType:UIButtonTypeSystem];
-    _next = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_next setImage:CLDMSym(@"forward.end.fill", 21) forState:UIControlStateNormal];
-    for (UIButton *b in @[_play, _next]) b.tintColor = t.textPrimary;
-    [_play addTarget:self action:@selector(playTap) forControlEvents:UIControlEventTouchUpInside];
-    [_next addTarget:self action:@selector(nextTap) forControlEvents:UIControlEventTouchUpInside];
-    for (UIView *v in @[_art, _title, _sub, _play, _next]) [self addSubview:v];
-    _clip = [CALayer layer];
-    _clip.cornerRadius = 16;
-    _clip.cornerCurve = kCACornerCurveContinuous;
-    _clip.masksToBounds = YES;
-    _track = [CALayer layer];
-    _track.backgroundColor = [t.accentBright colorWithAlphaComponent:0.25].CGColor;
-    _done = [CALayer layer];
-    _done.backgroundColor = t.accentBright.CGColor;
-    _track.cornerRadius = 2; _done.cornerRadius = 2;
-    [_clip addSublayer:_track];
-    [_clip addSublayer:_done];
-    _stop = [CALayer layer];
-    _stop.backgroundColor = t.accentBright.CGColor;
-    _stop.cornerRadius = 2;
-    [_clip addSublayer:_stop];
-    CLDShapeSpinner *sp = [CLDShapeSpinner new];
-    sp.color = t.textPrimary;
-    sp.hidden = YES;
-    _spin = sp;
-    [self addSubview:sp];
-    [self.layer addSublayer:_clip];
+    _card = [UIView new];
+    _card.userInteractionEnabled = NO;
+    _card.layer.cornerRadius = 16;
+    _card.layer.shadowColor = UIColor.blackColor.CGColor;
+    _card.layer.shadowRadius = 3;
+    _card.layer.shadowOffset = CGSizeMake(0, 1);
+    _art = [[CLDMCover alloc] initWithSide:48 radius:12];
+    _art.plain = YES;                        // its state is on the button
+    _title = CLDMText(16, UIFontWeightMedium);
+    _sub = CLDMText(14, UIFontWeightRegular);
+    _play = [[CLDTuneButton alloc] initWithIcon:28 glyph:@"play_arrow_fill" label:CLDL(@"Слушать")];
+    _play.onTap = ^{ CLDHapticLight(); CLDMusicToggleNow(); };
+    _next = [[CLDTuneButton alloc] initWithIcon:26 glyph:@"skip_next_fill" label:CLDL(@"Следующий")];
+    _next.onTap = ^{ CLDHapticLight(); CLDMusicStepNow(1); };
+    _line = [CLDTuneLine new];
+    for (UIView *v in @[_card, _art, _title, _sub, _play, _next, _line]) [self addSubview:v];
+    self.hidden = YES;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh) name:kMusicChanged object:nil];
-    [self refresh];
+    [self wear:[CLDTuneLook now]];
     return self;
 }
 - (void)dealloc { [_tick invalidate]; [NSNotificationCenter.defaultCenter removeObserver:self]; }
+- (void)wear:(CLDTuneLook *)k {
+    _look = k;
+    BOOL glass = CLDTheme.shared.design == CLDDesignGlass;
+    _card.backgroundColor = k.highest;
+    if (glass) CLDGlassCoatOf(_card, 16, k.highest, 0.72);
+    _card.layer.shadowOpacity = CLDThemeTextIsLight() ? 0.3 : 0.12;
+    _title.textColor = k.ink;
+    _sub.textColor = k.soft;
+    [_play setFill:nil ink:k.ink];
+    [_next setFill:nil ink:k.ink];
+    _line.on = k.primary; _line.off = k.tonal;
+    [self refresh];
+}
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     [_tick invalidate];
@@ -1363,95 +1377,38 @@ static void CLDMusicSpringIn(CALayer *l, CATransform3D from, CGFloat stiffness) 
 - (void)showProgress {
     double cur = 0, dur = 0;
     CLDMusicTimes(&cur, &dur);
-    CGFloat f = dur > 0 && isfinite(cur) ? MIN(1, MAX(0, cur / dur)) : 0;
-    CGRect b = self.bounds;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _clip.frame = b;
-    // 18.12 (photo 03): a straight line 4 thick, 12 in from the sides and 4 from the foot; the played part, 4 of air, the rest
-    CGFloat x0 = 12, x1 = b.size.width - 12, y = b.size.height - 4 - 4, xf = x0 + (x1 - x0) * f;
-    _done.frame = CGRectMake(x0, y, MAX(0, xf - x0), 4);
-    _done.hidden = xf - x0 < 1;
-    CGFloat rest = MIN(x1, xf + (f > 0 ? 4 : 0));
-    _track.frame = CGRectMake(rest, y, MAX(0, x1 - rest), 4);
-    _stop.frame = CGRectMake(x1 - 4, y, 4, 4);
-    _stop.hidden = rest >= x1 - 4;
-    [CATransaction commit];
+    _line.progress = dur > 0 && isfinite(cur) ? cur / dur : 0;
 }
-- (void)playTap { [[UIImpactFeedbackGenerator new] impactOccurred]; CLDMusicToggleNow(); }
-- (void)nextTap { CLDMusicStepNow(1); }
+- (void)setHighlighted:(BOOL)h { if (h != self.highlighted) CLDTuneTouch(self, h); [super setHighlighted:h]; }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGRect b = self.bounds;
-    CGFloat h = b.size.height;
-    CGFloat mid = (h - 8) / 2;   // over the line
-    _art.frame = CGRectMake(8, mid - 24, 48, 48);
-    _next.frame = CGRectMake(b.size.width - 4 - 48, mid - 24, 48, 48);
-    _play.frame = CGRectMake(b.size.width - 4 - 96, mid - 24, 48, 48);
-    _spin.frame = CGRectInset(_play.frame, 9, 9);
-    CGFloat x = 8 + 48 + 12, w = b.size.width - x - 4 - 96 - 4;
-    _title.frame = CGRectMake(x, mid - 20, w, 21);
-    _sub.frame = CGRectMake(x, mid + 2, w, 18);
-    [self showProgress];
+    CGFloat W = self.bounds.size.width, x = 8 + 48 + 12, w = MAX(0, W - 4 - 96 - x);
+    _card.frame = self.bounds;
+    _art.frame = CGRectMake(8, 6, 48, 48);
+    _play.frame = CGRectMake(W - 4 - 96, 6, 48, 48);
+    _next.frame = CGRectMake(W - 4 - 48, 6, 48, 48);
+    _title.frame = CGRectMake(x, 30 - 21, w, 22);
+    _sub.frame = CGRectMake(x, 30 + 2, w, 18);
+    _line.frame = CGRectMake(0, 60, W, 4);
 }
-NSString *CLDMusicAuthor(NSDictionary *t);   // CLDProfileMusic.m (2.1.127)
 - (void)refresh {
     NSDictionary *t = CLDMusicNow();
-    BOOL onScreen = self.window != nil && !UIAccessibilityIsReduceMotionEnabled();
-    if (!t) {
-        if (self.hidden) return;
-        if (!onScreen) { self.hidden = YES; return; }
-        // gone: sinks and fades (an exit is quicker than an entry)
-        [CATransaction begin];
-        [CATransaction setCompletionBlock:^{ self.hidden = YES; [self.layer removeAnimationForKey:@"cld.out"]; [self.layer removeAnimationForKey:@"cld.outFade"]; [self.superview setNeedsLayout]; }];
-        CABasicAnimation *mv = [CABasicAnimation animationWithKeyPath:@"transform"];
-        mv.toValue = [NSValue valueWithCATransform3D:CATransform3DConcat(CATransform3DMakeScale(0.94, 0.94, 1), CATransform3DMakeTranslation(0, 36, 0))];
-        CABasicAnimation *fd = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        fd.toValue = @0;
-        for (CABasicAnimation *a in @[mv, fd]) { a.duration = 0.2; a.fillMode = kCAFillModeForwards; a.removedOnCompletion = NO; a.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.3 :0 :0.8 :0.15]; }
-        [self.layer addAnimation:mv forKey:@"cld.out"];
-        [self.layer addAnimation:fd forKey:@"cld.outFade"];
-        [CATransaction commit];
-        return;
-    }
-    if (self.hidden) {
-        self.hidden = NO;
+    BOOL was = !self.hidden;
+    if (was != (t != nil)) {
+        self.hidden = t == nil;
         [self.superview setNeedsLayout];
-        if (onScreen) {   // arrives: rises from under the content with the spatial spring
-            CLDMusicSpringIn(self.layer, CATransform3DConcat(CATransform3DMakeScale(0.9, 0.9, 1), CATransform3DMakeTranslation(0, 48, 0)), 260);
-            CABasicAnimation *fd = [CABasicAnimation animationWithKeyPath:@"opacity"];
-            fd.fromValue = @0; fd.toValue = @1; fd.duration = 0.18;
-            [self.layer addAnimation:fd forKey:@"cld.inFade"];
-        }
+        if (t && self.window) { [self.superview layoutIfNeeded]; CLDTuneRise(self); }
     }
-    BOOL playing = CLDMusicIsPlaying() || CLDMusicIsLoading();
-    [_play setImage:CLDMSym(playing ? @"pause.fill" : @"play.fill", 23) forState:UIControlStateNormal];
-    BOOL waiting = CLDMusicIsLoading() && !CLDMusicIsPlaying();
-    _spin.hidden = !waiting;
-    _play.imageView.alpha = waiting ? 0 : 1;
-    if (_shownPlaying >= 0 && playing != (BOOL)_shownPlaying && onScreen)   // the button answers with a squash and a bounce
-        CLDMusicSpringIn(_play.layer, CATransform3DMakeScale(0.72, 0.72, 1), 520);
-    _shownPlaying = playing;
-    NSString *k = CLDMusicTrackKey(t);
-    if ([k isEqualToString:self.shownKey ?: @""]) return;
-    BOOL change = self.shownKey.length > 0 && onScreen;
-    self.shownKey = k;
-    if (change) {   // a new track: the words slide up into place, the cover pops
-        for (UILabel *l in @[_title, _sub]) {
-            CATransition *tr = [CATransition animation];
-            tr.type = kCATransitionPush; tr.subtype = kCATransitionFromTop; tr.duration = 0.32;
-            tr.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :0 :0 :1];
-            [l.layer addAnimation:tr forKey:@"cld.swap"];
-        }
-        CLDMusicSpringIn(_art.layer, CATransform3DMakeScale(0.8, 0.8, 1), 300);
-    }
-    _title.text = CLDMStr(t[@"title"]) ?: CLDL(@"Без названия");
-    // 22.12 (the reference): why it does not play, in the artist's place
-    NSString *trouble = CLDMusicTrouble();
+    if (!t) return;
+    BOOL busy = CLDMusicIsBusy(), on = CLDMusicIsPlaying() || busy;
+    _play.glyph = on ? @"pause_fill" : @"play_arrow_fill";
+    _play.accessibilityLabel = on ? CLDL(@"Пауза") : CLDL(@"Слушать");
+    _play.loading = busy;
+    _title.text = CLDMTitle(t);
+    NSString *trouble = CLDMusicTrouble();   // why it does not play stands in the artist's place
     _sub.text = trouble.length ? trouble : CLDMusicAuthor(t) ?: @"";
-    _sub.textColor = trouble.length ? [UIColor colorWithRed:0.95 green:0.45 blue:0.42 alpha:1] : CLDTheme.shared.textMuted;
-    NSString *slot = nil;
-    CLDMCover(_art, t, &slot);
+    [_art show:t look:_look];
+    [self showProgress];
 }
 @end
 
@@ -1541,172 +1498,202 @@ static void CLDMusicImportFiles(UIViewController *host) {
     p.delegate = gImport;
     [CLDPickerHost present:p from:host];
 }
-// the card that opens it: a tonal surface, the plus in a filled circle, what it does under the title
-static UIView *CLDImportCard(CGFloat W, id target, SEL action) {
-    CLDTheme *t = CLDTheme.shared;
-    BOOL dark = CLDThemeTextIsLight();
-    UIControl *box = [[UIControl alloc] initWithFrame:CGRectMake(16, 4, W, 72)];
-    box.backgroundColor = CLDMix(t.bg, t.accentBright, dark ? 0.16 : 0.1);
-    box.layer.cornerRadius = 24;
-    box.layer.cornerCurve = kCACornerCurveContinuous;
-    box.accessibilityLabel = CLDL(@"Добавить с телефона");
-    box.accessibilityTraits = UIAccessibilityTraitButton;
-    box.isAccessibilityElement = YES;
-    [box addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
-    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(14, 14, 44, 44)];
-    dot.backgroundColor = t.accentBright;
-    dot.layer.cornerRadius = 22;
-    dot.userInteractionEnabled = NO;
-    CGFloat pr = 0, pg = 0, pb = 0, pa = 1;
-    [t.accentBright getRed:&pr green:&pg blue:&pb alpha:&pa];
-    UIImageView *plus = [[UIImageView alloc] initWithImage:CLDMSym(@"plus", 20)];
-    plus.tintColor = 0.2126 * pr + 0.7152 * pg + 0.0722 * pb > 0.6 ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.whiteColor;
-    plus.contentMode = UIViewContentModeCenter;
-    plus.frame = dot.bounds;
-    [dot addSubview:plus];
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(72, 15, W - 72 - 44, 22)];
-    title.text = CLDL(@"Добавить с телефона");
-    title.font = [t bodyFontOfSize:17 weight:UIFontWeightSemibold];
-    title.textColor = t.textPrimary;
-    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(72, 38, W - 72 - 44, 18)];
-    sub.text = CLDL(@"свои MP3, M4A, WAV из «Файлов»");
-    sub.font = [t bodyFontOfSize:13 weight:UIFontWeightRegular];
-    sub.textColor = t.textMuted;
-    UIImageView *go = [[UIImageView alloc] initWithImage:CLDMSym(@"chevron.right", 14)];
-    go.tintColor = t.textMuted;
-    go.contentMode = UIViewContentModeCenter;
-    go.frame = CGRectMake(W - 40, 22, 28, 28);
-    for (UIView *v in @[dot, title, sub, go]) { v.userInteractionEnabled = NO; [box addSubview:v]; }
-    return box;
-}
+#pragma mark - what both music pages have
 
-#pragma mark - «Понравившиеся»
-
-@interface CLDMusicLikedVC : UIViewController <UITableViewDataSource, UITableViewDelegate>
-@property (nonatomic) CGFloat bottomRoom;
-@end
-// 2.1.127 (supporters' chat 10.12, photos: «я в ловушке понравившихся», «баг с интерфейсом в избранном» — the page had no way
-// back, its first row lay under the clock, and «Лайкни трек…» stayed over a list with a track in it): the page draws its own
-// head — a back button and the title, under the status bar — instead of the navigation bar (hidden in the music tab), the
-// list starts below it, a swipe from the edge goes back too, and the hint shows only while the list is empty.
-@implementation CLDMusicLikedVC {
-    UITableView *_table;
+// The page: one list, its head scrolling with it (the title in a 64 row under the status bar), the mini player over its foot.
+@interface CLDMusicListVC : UIViewController <UITableViewDataSource, UITableViewDelegate> {
+    CLDMTable *_table;
+    UIView *_head;
+    UILabel *_big;
+    CLDTuneIcon *_back, *_add;
     CLDMusicMini *_mini;
-    UILabel *_empty, *_head;
-    UIButton *_back, *_add;
+    CLDTuneLook *_look;
+    NSString *_drawn;      // the track and the state the list was last painted for
 }
+@property (nonatomic) BOOL inTab;
+@property (nonatomic) CGFloat bottomRoom;
+- (void)wear;                       // the colours of the design now chosen
+- (void)freshen;                    // what is seen, painted anew in place
+- (CGFloat)headFrom:(CGFloat)y width:(CGFloat)W;    // lays out what stands under the title, gives its foot
+- (UITableViewCell *)note:(NSString *)text;
+- (UITableViewCell *)waiting;
+- (CGFloat)noteHeight:(NSString *)text;
+- (CGRect)column;
+- (void)home;                       // to the list's head
+@end
+@implementation CLDMusicListVC
 - (void)viewDidLoad {
     [super viewDidLoad];
-    CLDTheme *t = CLDTheme.shared;
-    self.view.backgroundColor = t.bg;
-    self.title = CLDL(@"Понравившиеся");
-    _table = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStylePlain];
-    _table.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _look = [CLDTuneLook now];
+    _table = [[CLDMTable alloc] initWithFrame:self.view.bounds style:UITableViewStylePlain];
     _table.backgroundColor = UIColor.clearColor;
     _table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    _table.showsVerticalScrollIndicator = NO;
+    _table.delaysContentTouches = NO;
     _table.dataSource = self;
     _table.delegate = self;
-    _table.rowHeight = 70;
-    [_table registerClass:CLDMusicRow.class forCellReuseIdentifier:@"r"];
     _table.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    if (@available(iOS 15.0, *)) _table.sectionHeaderTopPadding = 0;
+    [_table registerClass:CLDMusicRow.class forCellReuseIdentifier:@"r"];
     [self.view addSubview:_table];
-    _head = [UILabel new];
-    _head.text = CLDL(@"Понравившиеся");
-    _head.font = CLDMusicFont(30, UIFontWeightBold);
-    _head.textColor = t.textPrimary;
-    [self.view addSubview:_head];
-    _back = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_back setImage:CLDMSym(@"chevron.left", 19) forState:UIControlStateNormal];
-    _back.tintColor = t.textPrimary;
-    _back.backgroundColor = [t.textPrimary colorWithAlphaComponent:CLDThemeTextIsLight() ? 0.1 : 0.07];
-    _back.layer.cornerRadius = 22;
-    _back.accessibilityLabel = CLDL(@"Назад");
-    [_back addTarget:self action:@selector(goBack) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:_back];
-    _add = [UIButton buttonWithType:UIButtonTypeSystem];   // 2.1.134: own files from the phone
-    [_add setImage:CLDMSym(@"plus", 19) forState:UIControlStateNormal];
-    _add.tintColor = t.textPrimary;
-    _add.backgroundColor = _back.backgroundColor;
-    _add.layer.cornerRadius = 22;
-    _add.accessibilityLabel = CLDL(@"Добавить с телефона");
-    [_add addTarget:self action:@selector(addFiles) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:_add];
-    _empty = [UILabel new];
-    _empty.text = CLDL(@"Лайкни трек или добавь свой файл кнопкой «+», и он появится здесь. Понравившиеся играют без интернета");
-    _empty.numberOfLines = 0;
-    _empty.textAlignment = NSTextAlignmentCenter;
-    _empty.font = [t bodyFontOfSize:15 weight:UIFontWeightRegular];
-    _empty.textColor = t.textMuted;
-    [self.view addSubview:_empty];
+    _head = [UIView new];
+    [_table addSubview:_head];
+    _big = CLDMText(32, UIFontWeightBold);
+    _big.accessibilityTraits = UIAccessibilityTraitHeader;
+    __weak CLDMusicListVC *ws = self;
+    _back = [[CLDTuneIcon alloc] initWithIcon:24 glyph:@"arrow_back" label:CLDL(@"Назад")];
+    _back.onTap = ^{ CLDHapticSelect(); [ws goBack]; };
+    _add = [[CLDTuneIcon alloc] initWithIcon:24 glyph:@"add" label:CLDL(@"Добавить с телефона")];   // 2.1.134: own files from the phone
+    _add.onTap = ^{ CLDMusicImportFiles(ws); };
+    for (UIView *v in @[_big, _back, _add]) [_head addSubview:v];
     _mini = [CLDMusicMini new];
     [_mini addTarget:self action:@selector(full) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:_mini];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:kLibChanged object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(libChanged) name:kLibChanged object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(nowChanged) name:kMusicChanged object:nil];
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
-- (void)viewWillAppear:(BOOL)a { [super viewWillAppear:a]; [self.navigationController setNavigationBarHidden:YES animated:a]; [self reload]; }
+- (void)viewWillAppear:(BOOL)a {
+    [super viewWillAppear:a];
+    [self.navigationController setNavigationBarHidden:YES animated:a];
+    [self wear];
+    [_table reloadData];
+}
+- (void)wear {
+    _look = [CLDTuneLook now];
+    self.view.backgroundColor = _look.ground;
+    _big.textColor = _look.ink;
+    _back.ink = _add.ink = _look.ink;
+    [_mini wear:_look];
+}
+- (void)goBack {
+    UINavigationController *nav = self.navigationController;
+    [self.view endEditing:YES];
+    if (nav.viewControllers.count > 1) [nav popViewControllerAnimated:YES];
+    else if (!self.inTab) [(nav ?: (UIViewController *)self) dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)full { [self.view endEditing:YES]; CLDMusicOpenFull(self); }
+- (void)home { [_table setContentOffset:CGPointMake(0, -_table.contentInset.top) animated:YES]; }
+- (void)libChanged { [_table reloadData]; }
+- (void)freshen {}
+- (void)nowChanged {
+    NSString *k = [NSString stringWithFormat:@"%@ %d %d", CLDMusicTrackKey(CLDMusicNow()), CLDMusicIsPlaying(), CLDMusicIsBusy()];
+    if ([k isEqualToString:_drawn ?: @""]) return;
+    _drawn = k;
+    [self freshen];
+}
+// 24.12 (iPad): the page is a column in the middle of a wide screen; a finger beside it still scrolls the list
+- (CGRect)column {
+    CGFloat w = self.view.bounds.size.width, x = MAX(0, CLDPageSide(w, 16) - 16);
+    return CGRectMake(x, 0, w - x * 2, self.view.bounds.size.height);
+}
+- (CGFloat)headFrom:(CGFloat)y width:(__unused CGFloat)W { return y; }
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect b = self.view.bounds, col = [self column];
+    if (col.origin.x > 0 && _table.panGestureRecognizer.view != self.view) [self.view addGestureRecognizer:_table.panGestureRecognizer];
+    // 2.1.126 (owner 10.12: «надпись «Музыка» ниже сделай, а то она под часами»): the screen's own top inset can still be 0 when
+    // it is laid out over the tab bar; the window's (the status bar and the island) is the floor
+    CGFloat top = self.view.safeAreaInsets.top;
+    UIWindow *win = self.view.window;
+    if (!win) for (UIWindow *w in UIApplication.sharedApplication.windows) if (w.isKeyWindow) { win = w; break; }
+    CGFloat y = MAX(top, win.safeAreaInsets.top) + 4, W = col.size.width;
+    BOOL nested = !_back.hidden;
+    _back.frame = CGRectMake(8, y + 8, 48, 48);
+    _add.frame = CGRectMake(W - 8 - 48, y + 8, 48, 48);
+    CGFloat x = nested ? 60 : 20;
+    _big.frame = CGRectMake(x, y, MAX(0, W - 56 - x), 64);
+    CGFloat H = [self headFrom:y + 64 width:W];
+    BOOL turned = _table.frame.size.width > 0 && fabs(_table.frame.size.width - W) > 0.5;
+    _table.frame = CGRectMake(col.origin.x, 0, W, b.size.height);
+    _head.frame = CGRectMake(0, -H, W, H);
+    CGFloat room = self.inTab ? self.bottomRoom : self.view.safeAreaInsets.bottom;
+    UIEdgeInsets in = UIEdgeInsetsMake(H, 0, room + (_mini.hidden ? 24 : 96), 0);
+    if (!UIEdgeInsetsEqualToEdgeInsets(_table.contentInset, in)) {
+        BOOL atTop = _table.contentOffset.y <= -_table.contentInset.top + 1;
+        _table.contentInset = in;
+        if (atTop) _table.contentOffset = CGPointMake(0, -H);
+    }
+    if (turned) [_table reloadData];   // its cards are measured by the list's width
+    // by its middle and size: the scale of a press stays whole
+    _mini.bounds = CGRectMake(0, 0, W - 24, 68);
+    _mini.center = CGPointMake(CGRectGetMidX(col), b.size.height - room - 8 - 34);
+}
+- (UITableViewCell *)bare {
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    c.backgroundColor = UIColor.clearColor;
+    c.selectionStyle = UITableViewCellSelectionStyleNone;
+    return c;
+}
+- (UILabel *)noteLabel:(NSString *)text {
+    UILabel *l = CLDMText(15, UIFontWeightRegular);
+    l.text = text;
+    l.numberOfLines = 0;
+    l.textAlignment = NSTextAlignmentCenter;
+    l.textColor = _look.soft;
+    CGFloat w = MAX(0, _table.bounds.size.width - 48);
+    l.frame = CGRectMake(24, 24, w, ceil([l sizeThatFits:CGSizeMake(w, 600)].height));
+    return l;
+}
+- (UITableViewCell *)note:(NSString *)text { UITableViewCell *c = [self bare]; [c.contentView addSubview:[self noteLabel:text]]; return c; }
+- (CGFloat)noteHeight:(NSString *)text { return [self noteLabel:text].frame.size.height + 48; }
+- (UITableViewCell *)waiting {
+    UITableViewCell *c = [self bare];
+    CLDShapeSpinner *s = [[CLDShapeSpinner alloc] initWithFrame:CGRectMake((_table.bounds.size.width - 48) / 2, 32, 48, 48)];
+    s.color = _look.primary;
+    [c.contentView addSubview:s];
+    return c;
+}
+- (NSInteger)tableView:(__unused UITableView *)tv numberOfRowsInSection:(__unused NSInteger)s { return 0; }
+- (UITableViewCell *)tableView:(__unused UITableView *)tv cellForRowAtIndexPath:(__unused NSIndexPath *)ip { return [self bare]; }
+@end
+
+#pragma mark - «Понравившиеся»
+
+@interface CLDMusicLikedVC : CLDMusicListVC
+@end
+// 2.1.127 (supporters' chat 10.12: «я в ловушке понравившихся»): the page draws its own head with a way back, a swipe from the
+// edge goes back too, and the hint shows only while the list is empty.
+@implementation CLDMusicLikedVC {
+    NSArray<NSDictionary *> *_liked;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = _big.text = CLDL(@"Понравившиеся");
+}
 - (void)viewDidAppear:(BOOL)a {
     [super viewDidAppear:a];
     UIGestureRecognizer *pop = self.navigationController.interactivePopGestureRecognizer;
     pop.delegate = nil;   // the edge swipe works with the bar hidden
     pop.enabled = self.navigationController.viewControllers.count > 1;
 }
-- (void)goBack {
-    [[UISelectionFeedbackGenerator new] selectionChanged];
-    UINavigationController *nav = self.navigationController;
-    if (nav.viewControllers.count > 1) [nav popViewControllerAnimated:YES];
-    else [(nav ?: (UIViewController *)self) dismissViewControllerAnimated:YES completion:nil];
-}
-- (void)full { CLDMusicOpenFull(self); }
-- (void)addFiles { CLDMusicImportFiles(self); }
-- (void)reload { [_table reloadData]; _empty.hidden = CLDLikedTracks().count > 0; [self.view setNeedsLayout]; }
-- (void)nowChanged {
-    static NSString *last; static BOOL lastPlaying;
-    NSString *k = CLDMusicTrackKey(CLDMusicNow());
-    if ([k isEqualToString:last ?: @""] && lastPlaying == CLDMusicIsPlaying()) return;
-    last = k; lastPlaying = CLDMusicIsPlaying();
-    [_table reloadData];
-    [self.view setNeedsLayout];
-}
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    CGRect b = self.view.bounds;
-    CGFloat room = MAX(self.bottomRoom, self.view.safeAreaInsets.bottom) + 8;
-    _mini.frame = CGRectMake(12, b.size.height - room - 68, b.size.width - 24, 68);
-    CGFloat top = MAX(self.view.safeAreaInsets.top, self.view.window.safeAreaInsets.top);
-    _back.frame = CGRectMake(12, top + 6, 44, 44);
-    _add.frame = CGRectMake(b.size.width - 56, top + 6, 44, 44);
-    _head.frame = CGRectMake(20, top + 58, b.size.width - 40, 38);
-    CGFloat listTop = top + 104;
-    UIEdgeInsets in = UIEdgeInsetsMake(listTop, 0, room + (_mini.hidden ? 0 : 76), 0);
-    if (!UIEdgeInsetsEqualToEdgeInsets(_table.contentInset, in)) {
-        BOOL atTop = _table.contentOffset.y <= -_table.contentInset.top + 1;
-        _table.contentInset = in;
-        _table.scrollIndicatorInsets = in;
-        if (atTop) _table.contentOffset = CGPointMake(0, -listTop);
-    }
-    _empty.frame = CGRectMake(32, MAX(listTop + 40, b.size.height * 0.3), b.size.width - 64, 80);
-}
-- (NSInteger)tableView:(__unused UITableView *)tv numberOfRowsInSection:(__unused NSInteger)s {
-    NSUInteger n = CLDLikedTracks().count;
-    _empty.hidden = n > 0;   // 2.1.127: the hint follows the list itself (a like did not always say the library changed)
-    return (NSInteger)n;
-}
-- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    CLDMusicRow *c = [tv dequeueReusableCellWithIdentifier:@"r" forIndexPath:ip];
-    NSArray *all = CLDLikedTracks();
-    NSDictionary *t = (NSUInteger)ip.row < all.count ? all[(NSUInteger)ip.row] : nil;
-    [c fill:t];
-    c.first = ip.row == 0;
-    c.last = (NSUInteger)ip.row + 1 >= all.count;
-    [c setNeedsLayout];
+- (NSString *)hint { return CLDL(@"Лайкни трек или добавь свой файл кнопкой «+», и он появится здесь. Понравившиеся играют без интернета"); }
+- (CGFloat)headFrom:(CGFloat)y width:(__unused CGFloat)W { return y + 4; }
+- (NSInteger)tableView:(__unused UITableView *)tv numberOfRowsInSection:(__unused NSInteger)s { _liked = CLDLikedTracks(); return MAX(1, (NSInteger)_liked.count); }
+- (CGFloat)tableView:(__unused UITableView *)tv heightForRowAtIndexPath:(__unused NSIndexPath *)ip { return _liked.count ? 70 : [self noteHeight:self.hint]; }
+- (void)fill:(CLDMusicRow *)c at:(NSUInteger)i {
+    if (i >= _liked.count) return;
+    NSDictionary *t = _liked[i];
+    [c fill:t first:i == 0 last:i + 1 == _liked.count look:_look];
     __weak CLDMusicLikedVC *ws = self;
     c.onHeart = ^{ CLDMusicToggleLike(t, ws); };
+}
+- (void)freshen {
+    for (NSIndexPath *ip in _table.indexPathsForVisibleRows) {
+        CLDMusicRow *c = [_table cellForRowAtIndexPath:ip];
+        if ([c isKindOfClass:CLDMusicRow.class]) [self fill:c at:(NSUInteger)ip.row];
+    }
+}
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    if (!_liked.count) return [self note:self.hint];
+    CLDMusicRow *c = [tv dequeueReusableCellWithIdentifier:@"r" forIndexPath:ip];
+    [self fill:c at:(NSUInteger)ip.row];
     return c;
 }
 - (void)tableView:(__unused UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
-    CLDMusicPlayList(CLDLikedTracks(), ip.row, CLDL(@"Понравившиеся"));
+    if ((NSUInteger)ip.row >= _liked.count) return;
+    if (CLDMIsNow(_liked[(NSUInteger)ip.row])) [self full];
+    else CLDMusicPlayList(_liked, ip.row, CLDL(@"Понравившиеся"));
 }
 @end
 
@@ -1715,221 +1702,255 @@ static UIView *CLDImportCard(CGFloat W, id target, SEL action) {
 // 2.1.118: «Музыка» and «Подкасты» are the music API's (its search kinds); the three old sources stay beside them
 typedef NS_ENUM(NSInteger, CLDMusicSource) { CLDMusicSourceTikTok, CLDMusicSourceSoundCloud, CLDMusicSourceYouTube, CLDMusicSourceAPI, CLDMusicSourcePodcast };
 
-@interface CLDMusicPageVC : UIViewController <UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate>
-@property (nonatomic) BOOL inTab;
-@property (nonatomic) CGFloat bottomRoom;
+// a source of the search: 32 high, corners 8, the chosen one filled, the others outlined
+@interface CLDMChip : UIControl
+- (instancetype)initWithTitle:(NSString *)title;
+- (void)wear:(CLDTuneLook *)k;
+@end
+@implementation CLDMChip {
+    CLDTuneTile *_tile;
+    UILabel *_word;
+}
+- (instancetype)initWithTitle:(NSString *)title {
+    if (!(self = [super initWithFrame:CGRectZero])) return nil;
+    _tile = [CLDTuneTile new];
+    _tile.corners = (CLDTuneCorners){ 8, 8, 8, 8 };
+    _word = CLDMText(14, UIFontWeightMedium);
+    _word.text = title;
+    _word.textAlignment = NSTextAlignmentCenter;
+    for (UIView *v in @[_tile, _word]) [self addSubview:v];
+    self.isAccessibilityElement = YES;
+    self.accessibilityLabel = title;
+    return self;
+}
+- (void)wear:(CLDTuneLook *)k {
+    _tile.fill = self.selected ? k.tonal : nil;
+    _tile.stroke = self.selected ? nil : k.outline;
+    _tile.ripple = [k.ink colorWithAlphaComponent:0.12];
+    _word.textColor = self.selected ? k.onTonal : k.soft;
+    self.accessibilityTraits = self.selected ? UIAccessibilityTraitButton | UIAccessibilityTraitSelected : UIAccessibilityTraitButton;
+}
+- (CGSize)sizeThatFits:(__unused CGSize)s { return CGSizeMake(ceil([_word sizeThatFits:CGSizeMake(400, 32)].width) + 32, 32); }
+- (void)layoutSubviews { [super layoutSubviews]; _tile.frame = _word.frame = self.bounds; }
+- (BOOL)pointInside:(CGPoint)p withEvent:(__unused UIEvent *)e { return CGRectContainsPoint(CGRectInset(self.bounds, -4, -6), p); }
+- (BOOL)beginTrackingWithTouch:(UITouch *)t withEvent:(UIEvent *)e { [_tile press:YES at:[t locationInView:_tile]]; return [super beginTrackingWithTouch:t withEvent:e]; }
+- (void)setHighlighted:(BOOL)h { [super setHighlighted:h]; if (!h) [_tile press:NO at:CGPointZero]; }
+@end
+
+// The page's first card: the accent running darker to the far corner, a big heart, how many there are and a button that plays
+// them. Held, it gives to 0.95.
+@interface CLDMLikedCard : UIControl
+@property (nonatomic, copy) void (^onPlay)(void);
+- (void)wear:(CLDTuneLook *)k;
+@end
+@implementation CLDMLikedCard {
+    CAGradientLayer *_paint;
+    UIImageView *_heart;
+    UILabel *_title, *_sub;
+    CLDTuneButton *_play;
+    NSUInteger _count;
+}
+- (instancetype)initWithFrame:(CGRect)f {
+    if (!(self = [super initWithFrame:f])) return nil;
+    _paint = [CAGradientLayer layer];
+    _paint.name = @"cld.music.liked";
+    _paint.cornerRadius = 28;
+    [self.layer addSublayer:_paint];
+    _heart = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:@"favorite_fill" box:60]];
+    _title = CLDMText(21, UIFontWeightMedium);
+    _title.text = CLDL(@"Понравившиеся");
+    _sub = [UILabel new];
+    _play = [[CLDTuneButton alloc] initWithIcon:28 glyph:@"play_arrow_fill" label:CLDL(@"Слушать")];
+    [_play setRest:0.36 pressed:0.2 animated:NO];
+    __weak CLDMLikedCard *ws = self;
+    _play.onTap = ^{ CLDHapticLight(); if (ws.onPlay) ws.onPlay(); };
+    for (UIView *v in @[_heart, _title, _sub, _play]) [self addSubview:v];
+    self.accessibilityLabel = _title.text;
+    return self;
+}
+- (void)wear:(CLDTuneLook *)k {
+    NSArray *all = CLDLikedTracks();
+    _count = all.count;
+    NSUInteger kept = 0;
+    for (NSDictionary *t in all) if (CLDMusicOfflineFile(t)) kept++;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    _paint.colors = @[(id)k.primary.CGColor, (id)CLDTuneMix(k.primary, UIColor.blackColor, 0.28).CGColor];
+    [CATransaction commit];
+    _heart.tintColor = _title.textColor = k.onPrimary;
+    _sub.textColor = [k.onPrimary colorWithAlphaComponent:0.8];
+    _sub.font = CLDMusicFont(_count ? 14 : 13, UIFontWeightRegular);
+    _sub.numberOfLines = _count ? 1 : 3;
+    NSString *line = _count ? [NSString stringWithFormat:@"%lu %@", (unsigned long)_count, CLDL(@"треков")] : CLDL(@"Лайкай треки, они скачаются и будут играть без сети");
+    if (kept) line = [line stringByAppendingFormat:@"  ·  %@: %lu", CLDL(@"без сети"), (unsigned long)kept];
+    _sub.text = line;
+    [_play setFill:k.onPrimary ink:k.primary];
+    _play.hidden = _count == 0;
+    [self setNeedsLayout];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    _paint.frame = self.bounds;
+    // straight across the card's own diagonal (a layer's points are parts of its sides)
+    CGFloat a = W * W, b = H * H, n = (a + b) / MAX(1, a * a + b * b);
+    _paint.startPoint = CGPointZero;
+    _paint.endPoint = CGPointMake(n * a, n * b);
+    [CATransaction commit];
+    _heart.frame = CGRectMake(22, (H - 60) / 2, 60, 60);
+    CGFloat w = MAX(0, W - 98 - (_count ? 92 : 24)), th = ceil(_title.font.lineHeight), sh = MIN(64, ceil([_sub sizeThatFits:CGSizeMake(w, 200)].height));
+    CGFloat y = floor((H - th - 4 - sh) / 2);
+    _title.frame = CGRectMake(98, y, w, th);
+    _sub.frame = CGRectMake(98, y + th + 4, w, sh);
+    _play.frame = CGRectMake(W - 20 - 56, (H - 56) / 2, 56, 56);
+}
+- (void)setHighlighted:(BOOL)h { if (h != self.highlighted) CLDTuneSink(self, h); [super setHighlighted:h]; }
+@end
+
+@interface CLDMusicPageVC : CLDMusicListVC <UITextFieldDelegate>
 - (void)toTop;
 @end
 @implementation CLDMusicPageVC {
-    UITableView *_table;
-    UIView *_head, *_field;
-    UILabel *_big;
+    CLDTuneTile *_pill;
+    UIImageView *_glass;
     UITextField *_search;
-    UIButton *_close;
-    NSArray<UIButton *> *_chips;
+    NSArray<CLDMChip *> *_chips;
     UIScrollView *_chipBar;
-    CLDMusicMini *_mini;
     CLDMusicSource _source;
     NSString *_query;
     NSArray<NSDictionary *> *_found;
     BOOL _searching, _failed;
+    // home, from the top: the card of the liked, «Недавно играло» with its shelf, «Для тебя» with its own
+    CLDMLikedCard *_likedCard;
+    CLDMusicShelf *_recent, *_recs;
+    NSArray<NSString *> *_rows;
 }
 - (BOOL)searchMode { return _search.isFirstResponder || _search.text.length > 0; }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    CLDTheme *t = CLDTheme.shared;
-    self.view.backgroundColor = t.bg;
-    _table = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStylePlain];
-    _table.backgroundColor = UIColor.clearColor;
-    _table.separatorStyle = UITableViewCellSeparatorStyleNone;
-    _table.dataSource = self;
-    _table.delegate = self;
-    _table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
-    _table.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
-    if (@available(iOS 15.0, *)) _table.sectionHeaderTopPadding = 0;
-    [_table registerClass:CLDMusicRow.class forCellReuseIdentifier:@"r"];
-    [_table registerClass:CLDMusicShelf.class forCellReuseIdentifier:@"s"];
-    [self.view addSubview:_table];
-
-    _head = [UIView new];
-    _big = [UILabel new];
     _big.text = CLDL(@"Музыка");
-    _big.font = [t displayFontOfSize:32 weight:UIFontWeightBold];
-    _big.textColor = t.textPrimary;
-    _field = [UIView new];
-    _field.backgroundColor = [t.textPrimary colorWithAlphaComponent:CLDThemeTextIsLight() ? 0.08 : 0.06];
-    _field.layer.cornerRadius = 28;
-    _field.layer.cornerCurve = kCACornerCurveContinuous;
-    UIImageView *glass = [[UIImageView alloc] initWithImage:CLDMSym(@"magnifyingglass", 18)];
-    glass.tintColor = t.textMuted;
-    glass.tag = 7;
-    glass.contentMode = UIViewContentModeCenter;
+    _back.hidden = self.inTab;
+    _table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    _pill = [CLDTuneTile new];
+    _pill.corners = (CLDTuneCorners){ 28, 28, 28, 28 };
+    _glass = [[UIImageView alloc] initWithImage:[UIImage cld_glyph:@"search" box:24]];
     _search = [CLDField new];
-    _search.attributedPlaceholder = [[NSAttributedString alloc] initWithString:CLDL(@"Песни и исполнители") attributes:@{ NSForegroundColorAttributeName: t.textMuted }];
-    _search.font = [t bodyFontOfSize:16 weight:UIFontWeightRegular];
-    _search.textColor = t.textPrimary;
-    _search.tintColor = t.accentBright;
+    _search.font = CLDMusicFont(16, UIFontWeightRegular);
     _search.returnKeyType = UIReturnKeySearch;
     _search.clearButtonMode = UITextFieldViewModeWhileEditing;
     _search.autocorrectionType = UITextAutocorrectionTypeNo;
     _search.delegate = self;
     [_search addTarget:self action:@selector(typed) forControlEvents:UIControlEventEditingChanged];
-    [_field addSubview:glass];
-    [_field addSubview:_search];
-    // 2.1.98: the reference's source chips — 14 pt, in a row that scrolls sideways when it is wider than the screen
     _chipBar = [UIScrollView new];
     _chipBar.showsHorizontalScrollIndicator = NO;
-    [_head addSubview:_chipBar];
+    for (UIView *v in @[_pill, _glass, _search, _chipBar]) [_head addSubview:v];
     NSMutableArray *chips = [NSMutableArray array];
-    _source = CLDMusicSourceAPI;
-    // 18.12 (photo 03): the reference's three sources first — TikTok, SoundCloud, YouTube Music; SkyTok's own two after them
+    _source = CLDMusicSourceTikTok;
+    // the reference's three sources first, SkyTok's own two after them
     NSArray *sources = @[@[@"TikTok", @(CLDMusicSourceTikTok)], @[@"SoundCloud", @(CLDMusicSourceSoundCloud)], @[@"YouTube Music", @(CLDMusicSourceYouTube)],
                          @[CLDL(@"Музыка"), @(CLDMusicSourceAPI)], @[CLDL(@"Подкасты"), @(CLDMusicSourcePodcast)]];
     for (NSArray *src in sources) {
-        NSString *name = src[0];
-        UIButton *c = [UIButton buttonWithType:UIButtonTypeSystem];
-        [c setTitle:name forState:UIControlStateNormal];
-        c.titleLabel.font = [t bodyFontOfSize:14 weight:UIFontWeightMedium];
-        c.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 16);
-        c.layer.cornerRadius = 18;
-        c.layer.cornerCurve = kCACornerCurveContinuous;
+        CLDMChip *c = [[CLDMChip alloc] initWithTitle:src[0]];
         c.tag = [src[1] integerValue];
         [c addTarget:self action:@selector(chip:) forControlEvents:UIControlEventTouchUpInside];
         [chips addObject:c];
         [_chipBar addSubview:c];
     }
     _chips = chips;
-    for (UIView *v in @[_big, _field]) [_head addSubview:v];
-    _head.backgroundColor = t.bg;
-    [self.view addSubview:_head];
-    if (!self.inTab) {
-        _close = [UIButton buttonWithType:UIButtonTypeSystem];
-        [_close setImage:CLDMSym(@"xmark", 18) forState:UIControlStateNormal];
-        _close.tintColor = t.textPrimary;
-        _close.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.08];
-        _close.layer.cornerRadius = 20;
-        [_close addTarget:self action:@selector(closeTap) forControlEvents:UIControlEventTouchUpInside];
-        [_head addSubview:_close];
-    }
-    _mini = [CLDMusicMini new];
-    [_mini addTarget:self action:@selector(full) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:_mini];
-    [self paintChips];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(libChanged) name:kLibChanged object:nil];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(nowChanged) name:kMusicChanged object:nil];
-    CLDRemoteSetup();
     __weak CLDMusicPageVC *ws = self;
+    _likedCard = [CLDMLikedCard new];
+    _likedCard.onPlay = ^{
+        NSArray *all = CLDLikedTracks();
+        if (all.count) CLDMusicPlayList(all, 0, CLDL(@"Понравившиеся"));
+    };
+    [_likedCard addTarget:self action:@selector(openLiked) forControlEvents:UIControlEventTouchUpInside];
+    _recent = [[CLDMusicShelf alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    _recent.onPick = ^(NSArray *list, NSInteger i) { [ws pick:i of:list from:CLDL(@"Недавно играло")]; };
+    _recs = [[CLDMusicShelf alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    _recs.onPick = ^(NSArray *list, NSInteger i) { [ws pick:i of:list from:CLDL(@"Для тебя")]; };
+    CLDRemoteSetup();
     CLDRecsBuild(NO, ^{ [ws reloadHome]; });
 }
-- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
-- (void)viewWillAppear:(BOOL)a { [super viewWillAppear:a]; [self.navigationController setNavigationBarHidden:YES animated:a]; [_table reloadData]; }
-- (void)closeTap { [_search resignFirstResponder]; [self.navigationController dismissViewControllerAnimated:YES completion:nil]; }
-- (void)full { [_search resignFirstResponder]; CLDMusicOpenFull(self); }
+- (void)wear {
+    [super wear];
+    _pill.fill = _look.surface;
+    _glass.tintColor = _look.soft;
+    _search.attributedPlaceholder = [[NSAttributedString alloc] initWithString:CLDL(@"Песни и исполнители") attributes:@{ NSForegroundColorAttributeName: _look.soft }];
+    _search.textColor = _look.ink;
+    _search.tintColor = _look.primary;
+    [self paintChips];
+}
 - (void)toTop {
     [self.navigationController popToRootViewControllerAnimated:YES];
-    [_table setContentOffset:CGPointZero animated:YES];
+    [self home];
 }
 - (void)reloadHome { if (!self.searchMode) [_table reloadData]; }
-- (void)libChanged { [_table reloadData]; }
-- (void)nowChanged {
-    static NSString *last; static BOOL lastPlaying;
-    NSString *k = CLDMusicTrackKey(CLDMusicNow());
-    if ([k isEqualToString:last ?: @""] && lastPlaying == CLDMusicIsPlaying()) return;
-    last = k; lastPlaying = CLDMusicIsPlaying();
-    [_table reloadData];
-    [self.view setNeedsLayout];
-}
-- (void)paintChips {
-    CLDTheme *t = CLDTheme.shared;
-    for (UIButton *c in _chips) {
-        BOOL on = c.tag == _source;
-        c.backgroundColor = on ? [t.accentBright colorWithAlphaComponent:CLDThemeTextIsLight() ? 0.3 : 0.2] : UIColor.clearColor;
-        c.layer.borderWidth = on ? 0 : 1;
-        c.layer.borderColor = [t.textPrimary colorWithAlphaComponent:0.2].CGColor;
-        c.layer.cornerRadius = 8;   // 18.12 (photo 03): chips 32 tall, corners 8, the chosen one tinted, the others outlined
-        [c setTitleColor:t.textPrimary forState:UIControlStateNormal];
-        c.hidden = !self.searchMode;
+- (void)libChanged { if (self.searchMode) [self freshen]; else [_table reloadData]; }
+- (void)freshen {
+    if (!self.searchMode) { [self fillHome]; return; }
+    for (NSIndexPath *ip in _table.indexPathsForVisibleRows) {
+        CLDMusicRow *c = [_table cellForRowAtIndexPath:ip];
+        if ([c isKindOfClass:CLDMusicRow.class]) [self fill:c at:(NSUInteger)ip.row];
     }
 }
-- (void)layoutHead {
-    // 2.1.98 (owner: «в музыке все кнопки растянуты, и иконки»): the reference's header — a 64 pt row with the 32 pt title,
-    // the 56 pt search pill (its magnifier a 24 pt icon; it was stretched down the pill's whole height), the chips under it
-    // 2.1.126 (owner 10.12: «во вкладке «Музыка» надпись «Музыка» ниже сделай, а то она под часами»): the screen's own top inset
-    // can still be 0 when it is laid out (opened over the tab bar): the window's (the status bar and the island) is the floor
-    CGFloat top = self.view.safeAreaInsets.top;
-    UIWindow *win = self.view.window;
-    if (!win) for (UIWindow *w in UIApplication.sharedApplication.windows) if (w.isKeyWindow) { win = w; break; }
-    top = MAX(top, win.safeAreaInsets.top);
-    CGFloat W = [self column].size.width, y = top + 8;   // 24.12: the list's column on an iPad
-    _big.frame = CGRectMake(20, y, W - 90, 64);
-    _close.frame = CGRectMake(W - 60, y + 12, 40, 40);
-    y += 64 + 4;
-    _field.frame = CGRectMake(16, y, W - 32, 56);
-    [_field viewWithTag:7].frame = CGRectMake(18, 16, 24, 24);
-    _search.frame = CGRectMake(54, 0, W - 32 - 54 - 16, 56);
+- (void)pick:(NSInteger)i of:(NSArray<NSDictionary *> *)list from:(NSString *)from {
+    if (i < 0 || (NSUInteger)i >= list.count) return;
+    if (CLDMIsNow(list[(NSUInteger)i])) { [self full]; return; }
+    CLDHapticSelect();
+    CLDMusicPlayList(list, i, from);
+}
+- (void)openLiked {
+    CLDMusicLikedVC *vc = [CLDMusicLikedVC new];
+    vc.inTab = self.inTab;
+    vc.bottomRoom = self.bottomRoom;
+    [self.navigationController pushViewController:vc animated:YES];
+}
+- (void)paintChips { for (CLDMChip *c in _chips) { c.selected = c.tag == _source; [c wear:_look]; } }
+- (CGFloat)headFrom:(CGFloat)y width:(CGFloat)W {
+    y += 4;
+    _pill.frame = CGRectMake(16, y, W - 32, 56);
+    _glass.frame = CGRectMake(16 + 18, y + 16, 24, 24);
+    _search.frame = CGRectMake(16 + 54, y, W - 32 - 54 - 16, 56);
     y += 56 + 12;
     _chipBar.hidden = !self.searchMode;
-    if (self.searchMode) {
-        CGFloat x = 16;
-        for (UIButton *c in _chips) {
-            CGFloat w = ceil([c sizeThatFits:CGSizeMake(400, 32)].width);
-            c.frame = CGRectMake(x, 0, w, 32);
-            x += w + 8;
-        }
-        _chipBar.frame = CGRectMake(0, y, W, 32);
-        _chipBar.contentSize = CGSizeMake(x + 8, 32);
-        y += 32 + 8;
+    if (_chipBar.hidden) return y + 4;
+    CGFloat x = 16;
+    for (CLDMChip *c in _chips) {
+        CGFloat w = [c sizeThatFits:CGSizeZero].width;
+        c.frame = CGRectMake(x, 0, w, 32);
+        x += w + 8;
     }
-    _head.frame = CGRectMake([self column].origin.x, 0, W, y);
-}
-// 24.12 (iPad): the page is a column in the middle of a wide screen; a finger beside it still scrolls the list
-- (CGRect)column {
-    CGFloat w = self.view.bounds.size.width, x = MAX(0, CLDPageSide(w, 16) - 16);
-    return CGRectMake(x, 0, w - x * 2, self.view.bounds.size.height);
-}
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    CGRect b = self.view.bounds, col = [self column];
-    [self layoutHead];
-    CGFloat top = CGRectGetMaxY(_head.frame);
-    if (col.origin.x > 0 && _table.panGestureRecognizer.view != self.view) [self.view addGestureRecognizer:_table.panGestureRecognizer];
-    BOOL turned = _table.frame.size.width > 0 && fabs(_table.frame.size.width - col.size.width) > 0.5;
-    _table.frame = CGRectMake(col.origin.x, top, col.size.width, MAX(0, b.size.height - top));
-    if (turned) [_table reloadData];   // its cards are measured by the list's width
-    CGFloat room = (self.inTab ? self.bottomRoom : self.view.safeAreaInsets.bottom) + 8;
-    _mini.frame = CGRectMake(col.origin.x + 12, b.size.height - room - 68, col.size.width - 24, 68);
-    _table.contentInset = UIEdgeInsetsMake(0, 0, room + (_mini.hidden ? 0 : 76), 0);
-    _table.scrollIndicatorInsets = _table.contentInset;
+    _chipBar.frame = CGRectMake(0, y, W, 32);
+    _chipBar.contentSize = CGSizeMake(x + 8, 32);
+    return y + 32 + 8 + 4;
 }
 - (void)modeChanged {
-    [self paintChips];
+    [_table reloadData];
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
-    [_table reloadData];
+    _table.contentOffset = CGPointMake(0, -_table.contentInset.top);
 }
-- (void)textFieldDidBeginEditing:(__unused UITextField *)f { [self modeChanged]; }
-- (void)textFieldDidEndEditing:(__unused UITextField *)f { [self modeChanged]; }
+- (void)textFieldDidBeginEditing:(UITextField *)f { if (!f.text.length) [self modeChanged]; }
+- (void)textFieldDidEndEditing:(UITextField *)f { if (!f.text.length) [self modeChanged]; }
 - (BOOL)textFieldShouldReturn:(UITextField *)f {
     [f resignFirstResponder];
-    NSString *q = [f.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (q.length) [self runSearch:q];
+    [self searchNow];
     return YES;
 }
-- (BOOL)textFieldShouldClear:(__unused UITextField *)f { _query = nil; _found = nil; dispatch_async(dispatch_get_main_queue(), ^{ [self modeChanged]; }); return YES; }
-// 2.1.98 (owner: «зависания при попытке напечатать текст»): as in the reference, the search runs from the keyboard's
-// «Найти»; typing reloads nothing, an emptied field takes the results away
-- (void)typed {
-    NSString *typed = _search.text ?: @"";
-    if (!typed.length && (_query || _found)) { _query = nil; _found = nil; [_table reloadData]; }
+- (BOOL)textFieldShouldClear:(__unused UITextField *)f { [self forget]; dispatch_async(dispatch_get_main_queue(), ^{ [self modeChanged]; }); return YES; }
+- (void)forget { _query = nil; _found = nil; _searching = _failed = NO; }
+// 2.1.98 (owner: «зависания при попытке напечатать текст»): the search runs from the keyboard's «Найти»; typing reloads nothing,
+// an emptied field takes the results away
+- (void)typed { if (!_search.text.length && (_query || _found)) { [self forget]; [_table reloadData]; } }
+- (void)searchNow {
+    NSString *q = [_search.text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (q.length) [self runSearch:q];
 }
-- (void)chip:(UIButton *)c {
-    if (c.tag == _source) return;
-    [[UISelectionFeedbackGenerator new] selectionChanged];
+- (void)chip:(CLDMChip *)c {
+    if (c.tag != _source) CLDHapticSelect();
     _source = (CLDMusicSource)c.tag;
     [self paintChips];
-    NSString *q = _query;
-    _query = nil;
-    if (q.length) [self runSearch:q]; else [_table reloadData];
+    [self searchNow];
 }
 - (void)runSearch:(NSString *)q {
     _query = q;
@@ -1960,184 +1981,97 @@ typedef NS_ENUM(NSInteger, CLDMusicSource) { CLDMusicSourceTikTok, CLDMusicSourc
     else CLDSCSearch(q, take);
 }
 - (void)refreshRecs {
-    [[UISelectionFeedbackGenerator new] selectionChanged];
+    CLDHapticSelect();
     __weak CLDMusicPageVC *ws = self;
     CLDRecsBuild(YES, ^{ [ws reloadHome]; });
     [_table reloadData];
 }
 
-// home: «Понравившиеся» · «Для тебя» · «Недавно играло»; searching: one list
-- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tv { return self.searchMode ? 1 : 3; }
-- (NSInteger)tableView:(__unused UITableView *)tv numberOfRowsInSection:(NSInteger)s {
-    if (self.searchMode) return _found.count ? (NSInteger)_found.count : 1;
-    if (s == 2) return CLDRecent().count ? 1 : 0;
-    return s == 0 ? 2 : 1;
+- (NSString *)hint {
+    if (!_query.length) return CLDL(@"Найди трек в TikTok, SoundCloud или YouTube Music");
+    if (_failed && gVMNoKey && (_source == CLDMusicSourceAPI || _source == CLDMusicSourcePodcast)) return CLDL(@"API-ключ музыки не настроен. Выбери другой источник");
+    return _failed ? CLDL(@"Поиск не сработал. Проверь интернет или выбери другой источник") : CLDL(@"Ничего не нашлось");
+}
+static NSString *CLDRecsHint(void) { return CLDL(@"Послушай или лайкни пару треков, и здесь появится подборка"); }
+- (void)fillHome {
+    [_likedCard wear:_look];
+    NSArray *recent = CLDRecent();
+    [_recent show:recent.count > 15 ? [recent subarrayWithRange:NSMakeRange(0, 15)] : [recent copy] look:_look];
+    [_recs show:gRecs look:_look];
+}
+- (NSInteger)tableView:(__unused UITableView *)tv numberOfRowsInSection:(__unused NSInteger)s {
+    if (self.searchMode) return MAX(1, (NSInteger)_found.count);
+    [self fillHome];
+    NSMutableArray *rows = [NSMutableArray arrayWithObject:@"liked"];
+    if (_recent.tracks.count) [rows addObjectsFromArray:@[@"recent.title", @"recent"]];
+    [rows addObjectsFromArray:@[@"recs.title", gRecs.count ? @"recs" : gRecsBusy ? @"wait" : @"note"]];
+    _rows = rows;
+    return (NSInteger)rows.count;
 }
 - (CGFloat)tableView:(__unused UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
-    if (self.searchMode) return _found.count ? 70 : 96;
-    if (ip.section == 0) return ip.row == 0 ? 128 : 80;
-    if (ip.section == 1 && !gRecs.count) return 96;
-    return 160 + 52 + 8;
+    if (self.searchMode) return _found.count ? 70 : _searching ? 112 : [self noteHeight:self.hint];
+    NSString *r = _rows[(NSUInteger)ip.row];
+    if ([r isEqualToString:@"liked"]) return 120;
+    if ([r isEqualToString:@"recent.title"]) return 20 + 29 + 10;
+    if ([r isEqualToString:@"recs.title"]) return 20 + 36 + 10;
+    return [r isEqualToString:@"wait"] ? 112 : [r isEqualToString:@"note"] ? [self noteHeight:CLDRecsHint()] : 205;
 }
-- (CGFloat)tableView:(__unused UITableView *)tv heightForHeaderInSection:(NSInteger)s {
-    if (self.searchMode || s == 0) return 0.01;
-    if (s == 2 && !CLDRecent().count) return 0.01;
-    return 56;
-}
-- (CGFloat)tableView:(__unused UITableView *)tv heightForFooterInSection:(__unused NSInteger)s { return 0.01; }
-- (UIView *)tableView:(__unused UITableView *)tv viewForFooterInSection:(__unused NSInteger)s { return [UIView new]; }
-- (UIView *)tableView:(UITableView *)tv viewForHeaderInSection:(NSInteger)s {
-    if (self.searchMode || s == 0 || (s == 2 && !CLDRecent().count)) return [UIView new];
-    CLDTheme *t = CLDTheme.shared;
-    UIView *h = [[UIView alloc] initWithFrame:CGRectMake(0, 0, tv.bounds.size.width, 56)];
-    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(20, 14, tv.bounds.size.width - 160, 30)];
-    l.text = s == 1 ? CLDL(@"Для тебя") : CLDL(@"Недавно играло");
-    l.font = [t displayFontOfSize:22 weight:UIFontWeightSemibold];
-    l.textColor = t.textPrimary;
-    [h addSubview:l];
-    if (s == 1) {
-        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-        [b setTitle:CLDL(@"Обновить") forState:UIControlStateNormal];
-        b.titleLabel.font = [t bodyFontOfSize:16 weight:UIFontWeightMedium];
-        b.tintColor = t.accentBright;
-        CGFloat w = [b sizeThatFits:CGSizeMake(160, 40)].width + 8;
-        b.frame = CGRectMake(tv.bounds.size.width - 16 - w, 10, w, 40);
-        b.enabled = !gRecsBusy;
+- (UITableViewCell *)title:(NSString *)words height:(CGFloat)h action:(NSString *)action {
+    UITableViewCell *c = [self bare];
+    CGFloat W = _table.bounds.size.width;
+    UILabel *l = CLDMText(22, UIFontWeightMedium);
+    l.text = words;
+    l.textColor = _look.ink;
+    l.accessibilityTraits = UIAccessibilityTraitHeader;
+    [c.contentView addSubview:l];
+    CGFloat w = 0;
+    if (action) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        [b setTitle:action forState:UIControlStateNormal];
+        [b setTitleColor:_look.primary forState:UIControlStateNormal];
+        b.titleLabel.font = CLDMusicFont(15, UIFontWeightMedium);
         [b addTarget:self action:@selector(refreshRecs) forControlEvents:UIControlEventTouchUpInside];
-        [h addSubview:b];
+        w = ceil([b.titleLabel sizeThatFits:CGSizeMake(200, 40)].width) + 24;
+        b.frame = CGRectMake(W - 12 - w, 16, w, 44);
+        [c.contentView addSubview:b];
     }
-    return h;
-}
-- (UITableViewCell *)note:(NSString *)text spinner:(BOOL)spin {
-    CLDTheme *t = CLDTheme.shared;
-    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    c.backgroundColor = UIColor.clearColor;
-    c.selectionStyle = UITableViewCellSelectionStyleNone;
-    c.textLabel.text = text;
-    c.textLabel.numberOfLines = 0;
-    c.textLabel.textAlignment = NSTextAlignmentCenter;
-    c.textLabel.font = [t bodyFontOfSize:15 weight:UIFontWeightRegular];
-    c.textLabel.textColor = t.textMuted;
-    if (spin) {
-        UIActivityIndicatorView *a = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
-        a.color = t.textMuted;
-        [a startAnimating];
-        a.center = CGPointMake(_table.bounds.size.width / 2, 48);
-        [c.contentView addSubview:a];
-    }
+    l.frame = CGRectMake(20, 20, MAX(0, W - 32 - w), h);
     return c;
 }
-- (UITableViewCell *)likedCard {
-    // 2.1.98: the reference's «Понравившиеся» — the accent running darker to the far corner, 28 pt corners, a big heart, the
-    // words in the colour that stands on the accent, and a play button once there is something to play
-    CLDTheme *t = CLDTheme.shared;
-    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    c.backgroundColor = UIColor.clearColor;
-    c.selectionStyle = UITableViewCellSelectionStyleNone;
-    UIColor *primary = t.accentBright;
-    CGFloat pr = 0, pg = 0, pb = 0, pa = 1;
-    [primary getRed:&pr green:&pg blue:&pb alpha:&pa];
-    UIColor *on = 0.2126 * pr + 0.7152 * pg + 0.0722 * pb > 0.6 ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.whiteColor;
-    CGFloat W = _table.bounds.size.width - 32;
-    UIView *box = [[UIView alloc] initWithFrame:CGRectMake(16, 4, W, 120)];
-    box.layer.cornerRadius = 28;
-    box.layer.cornerCurve = kCACornerCurveContinuous;
-    box.clipsToBounds = YES;
-    CAGradientLayer *g = [CAGradientLayer layer];
-    g.name = @"cld.music.liked";
-    g.frame = box.bounds;
-    g.colors = @[(id)primary.CGColor, (id)CLDMix(primary, UIColor.blackColor, 0.28).CGColor];
-    g.startPoint = CGPointZero;
-    g.endPoint = CGPointMake(1, 1);
-    [box.layer addSublayer:g];
-    UIImageView *heart = [[UIImageView alloc] initWithImage:CLDMSym(@"heart.fill", 44)];
-    heart.tintColor = on;
-    heart.contentMode = UIViewContentModeCenter;
-    heart.frame = CGRectMake(22, 30, 60, 60);
-    NSUInteger n = CLDLikedTracks().count;
-    CGFloat tw = W - 98 - (n ? 92 : 24);
-    UILabel *title = [UILabel new];
-    title.text = CLDL(@"Понравившиеся");
-    title.font = [t displayFontOfSize:21 weight:UIFontWeightBold];
-    title.textColor = on;
-    UILabel *sub = [UILabel new];
-    sub.text = n ? [NSString stringWithFormat:@"%lu %@", (unsigned long)n, CLDL(@"треков")] : CLDL(@"Лайкай треки, они скачаются и будут играть без сети");
-    sub.numberOfLines = n ? 1 : 3;
-    sub.font = [t bodyFontOfSize:(n ? 14 : 13) weight:UIFontWeightRegular];
-    sub.textColor = [on colorWithAlphaComponent:0.8];
-    CGFloat th = ceil(title.font.lineHeight), sh = MIN(64, ceil([sub sizeThatFits:CGSizeMake(tw, 200)].height));
-    CGFloat ty = floor((120 - (th + 4 + sh)) / 2);
-    title.frame = CGRectMake(98, ty, tw, th);
-    sub.frame = CGRectMake(98, ty + th + 4, tw, sh);
-    for (UIView *v in @[heart, title, sub]) [box addSubview:v];
-    if (n) {
-        UIButton *play = [UIButton buttonWithType:UIButtonTypeSystem];
-        play.frame = CGRectMake(W - 20 - 56, 32, 56, 56);
-        play.backgroundColor = on;
-        play.tintColor = primary;
-        play.layer.cornerRadius = 20;
-        play.layer.cornerCurve = kCACornerCurveContinuous;
-        [play setImage:CLDMSym(@"play.fill", 23) forState:UIControlStateNormal];
-        [play addTarget:self action:@selector(playLiked) forControlEvents:UIControlEventTouchUpInside];
-        [box addSubview:play];
-    }
-    [c.contentView addSubview:box];
-    return c;
-}
-- (void)importTap { CLDMusicImportFiles(self); }
-- (void)playLiked {
-    [[UIImpactFeedbackGenerator new] impactOccurred];
-    NSArray *all = CLDLikedTracks();
-    if (all.count) CLDMusicPlayList(all, 0, CLDL(@"Понравившиеся"));
+- (void)fill:(CLDMusicRow *)c at:(NSUInteger)i {
+    if (i >= _found.count) return;
+    NSDictionary *t = _found[i];
+    [c fill:t first:i == 0 last:i + 1 == _found.count look:_look];
+    __weak CLDMusicPageVC *ws = self;
+    c.onHeart = ^{ CLDMusicToggleLike(t, ws); };
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    __weak CLDMusicPageVC *ws = self;
     if (self.searchMode) {
-        if (!_query.length) return [self note:CLDL(@"Найди трек в TikTok, SoundCloud или YouTube Music") spinner:NO];
-        if (_searching) return [self note:nil spinner:YES];
-        if (_failed && gVMNoKey && (_source == CLDMusicSourceAPI || _source == CLDMusicSourcePodcast))
-            return [self note:CLDL(@"API-ключ музыки не настроен. Выбери другой источник") spinner:NO];
-        if (_failed) return [self note:CLDL(@"Поиск не сработал. Проверь интернет или выбери другой источник") spinner:NO];
-        if (!_found.count) return [self note:CLDL(@"Ничего не нашлось") spinner:NO];
+        if (!_found.count) return _searching ? [self waiting] : [self note:self.hint];
         CLDMusicRow *c = [tv dequeueReusableCellWithIdentifier:@"r" forIndexPath:ip];
-        NSDictionary *t = _found[(NSUInteger)ip.row];
-        [c fill:t];
-        c.first = ip.row == 0;
-        c.last = (NSUInteger)ip.row + 1 >= _found.count;
-        [c setNeedsLayout];
-        c.onHeart = ^{ CLDMusicPageVC *s = ws; CLDMusicToggleLike(t, s); [s->_table reloadData]; };
+        [self fill:c at:(NSUInteger)ip.row];
         return c;
     }
-    if (ip.section == 0 && ip.row == 1) {
-        UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-        c.backgroundColor = UIColor.clearColor;
-        c.selectionStyle = UITableViewCellSelectionStyleNone;
-        [c.contentView addSubview:CLDImportCard(_table.bounds.size.width - 32, self, @selector(importTap))];
+    NSString *r = _rows[(NSUInteger)ip.row];
+    if ([r isEqualToString:@"liked"]) {
+        UITableViewCell *c = [self bare];
+        CGPoint mid = CGPointMake(_table.bounds.size.width / 2, 60);
+        _likedCard.bounds = CGRectMake(0, 0, _table.bounds.size.width - 32, 120);
+        _likedCard.center = mid;
+        [c.contentView addSubview:_likedCard];
         return c;
     }
-    if (ip.section == 0) return [self likedCard];
-    if (ip.section == 1 && !gRecs.count)
-        return gRecsBusy ? [self note:nil spinner:YES] : [self note:CLDL(@"Послушай или лайкни пару треков, и здесь появится подборка") spinner:NO];
-    CLDMusicShelf *c = [tv dequeueReusableCellWithIdentifier:@"s" forIndexPath:ip];
-    NSArray *list = ip.section == 1 ? gRecs : [CLDRecent() copy];
-    c.tracks = list;
-    NSString *from = ip.section == 1 ? CLDL(@"Для тебя") : CLDL(@"Недавно играло");
-    c.onPick = ^(NSInteger i) { [[UISelectionFeedbackGenerator new] selectionChanged]; CLDMusicPlayList(list, i, from); };
-    return c;
+    if ([r isEqualToString:@"recent.title"]) return [self title:CLDL(@"Недавно играло") height:29 action:nil];
+    if ([r isEqualToString:@"recs.title"]) return [self title:CLDL(@"Для тебя") height:36 action:CLDL(@"Обновить")];
+    if ([r isEqualToString:@"wait"]) return [self waiting];
+    if ([r isEqualToString:@"note"]) return [self note:CLDRecsHint()];
+    return [r isEqualToString:@"recent"] ? _recent : _recs;
 }
 - (void)tableView:(__unused UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
-    if (self.searchMode) {
-        if (!_found.count) return;
-        [_search resignFirstResponder];
-        CLDMusicPlayList(_found, ip.row, _source == CLDMusicSourceTikTok ? @"TikTok" : _source == CLDMusicSourceYouTube ? @"YouTube Music"
-                         : _source == CLDMusicSourceAPI ? CLDL(@"Музыка") : _source == CLDMusicSourcePodcast ? CLDL(@"Подкасты") : @"SoundCloud");
-        return;
-    }
-    if (ip.section == 0 && ip.row == 0) {
-        CLDMusicLikedVC *vc = [CLDMusicLikedVC new];
-        vc.bottomRoom = self.inTab ? self.bottomRoom : 0;
-        [self.navigationController pushViewController:vc animated:YES];
-    }
+    if (!self.searchMode || (NSUInteger)ip.row >= _found.count) return;
+    [_search resignFirstResponder];
+    [self pick:ip.row of:_found from:_source == CLDMusicSourceTikTok ? @"TikTok" : _source == CLDMusicSourceYouTube ? @"YouTube Music"
+             : _source == CLDMusicSourceAPI ? CLDL(@"Музыка") : _source == CLDMusicSourcePodcast ? CLDL(@"Подкасты") : @"SoundCloud"];
 }
 @end
 
@@ -2223,12 +2157,11 @@ void CLDMusicTabShow(UIView *bar, UIView *capsule) {
     if (owner) [owner addChildViewController:nav];
     nav.view.frame = CLDMusicTabFrame(host);
     nav.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    nav.view.alpha = 0;
-    [host insertSubview:nav.view belowSubview:branch];
+    [host insertSubview:nav.view belowSubview:branch];   // 25.12: at once, as the reference's
+
     if (owner) [nav didMoveToParentViewController:owner];
     gTabHost = host;
     gTabBranch = branch;
-    [UIView animateWithDuration:0.18 animations:^{ nav.view.alpha = 1; }];
     // 2.1.127 (supporters' chat 10.12: «когда ты в музыке и нажимаешь по уведу в чате, у тебя остаётся музыка и пропадает нижняя
     // панель»): TikTok opened the chat in its own tab under the page and hid its bar; the page stayed over the chat. While
     // the page is up, a bar that TikTok hides, fades or moves off the screen takes the page away with it.

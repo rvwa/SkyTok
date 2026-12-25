@@ -5,6 +5,7 @@
 #import "CLDDotFont.h"
 #import <objc/message.h>
 #import "CLDFontHook.h"
+#import <os/lock.h>
 
 // Per-accent token table — identical values to the HTML styleguide.
 typedef struct {
@@ -292,9 +293,36 @@ static BOOL CLDLabToRGB(double L, double A, double B, double out[3]) {
     out[0] = round(CLDGamma(r) * 255) / 255; out[1] = round(CLDGamma(g) * 255) / 255; out[2] = round(CLDGamma(b) * 255) / 255;
     return r >= -e && r <= 1 + e && g >= -e && g <= 1 + e && b >= -e && b <= 1 + e;
 }
+// 25.12: a tone is searched for by trying one chroma after another, and a screen asks for the same dozen of them over and over
+// (the tab bar for eight with every look at it): each is worked out once.
+typedef struct { CGFloat r, g, b, chroma, turn, tone; } CLDToneAsk;
+static UIColor *CLDToneOf(CLDToneAsk q);
 + (UIColor *)m3Tone:(UIColor *)seed chroma:(CGFloat)chroma turn:(CGFloat)turn tone:(CGFloat)tone {
     CGFloat r = 0.5, g = 0.5, b = 0.5, a = 1;
     if (![seed getRed:&r green:&g blue:&b alpha:&a]) { CGFloat w = 0.5; [seed getWhite:&w alpha:&a]; r = g = b = w; }
+    CLDToneAsk q = { r, g, b, chroma, turn, tone };
+    enum { kSlots = 512 };
+    static CLDToneAsk asked[kSlots];
+    static UIColor *given[kSlots];
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    uint64_t h = 1469598103934665603ull;
+    const uint64_t *w = (const uint64_t *)&q;
+    for (size_t i = 0; i < sizeof q / 8; i++) h = (h ^ w[i]) * 0x9E3779B97F4A7C15ull, h ^= h >> 32;
+    NSUInteger at = h % kSlots;
+    os_unfair_lock_lock(&lock);
+    UIColor *c = given[at] && !memcmp(&asked[at], &q, sizeof q) ? given[at] : nil;
+    os_unfair_lock_unlock(&lock);
+    if (c) return c;
+    c = CLDToneOf(q);
+    os_unfair_lock_lock(&lock);
+    UIColor *old = given[at];   // let go outside the lock
+    asked[at] = q; given[at] = c;
+    os_unfair_lock_unlock(&lock);
+    (void)old;
+    return c;
+}
+static UIColor *CLDToneOf(CLDToneAsk q) {
+    CGFloat r = q.r, g = q.g, b = q.b, chroma = q.chroma, turn = q.turn, tone = q.tone;
     double lr = CLDLinear(MAX(0, MIN(1, r))), lg = CLDLinear(MAX(0, MIN(1, g))), lb = CLDLinear(MAX(0, MIN(1, b)));
     double x = (lr * 0.4124 + lg * 0.3576 + lb * 0.1805) / 0.95047, y = lr * 0.2126 + lg * 0.7152 + lb * 0.0722, z = (lr * 0.0193 + lg * 0.1192 + lb * 0.9505) / 1.08883;
     double fx = CLDLabF(x), fy = CLDLabF(y), fz = CLDLabF(z);
@@ -320,6 +348,11 @@ static void CLDRGBA(UIColor *c, CGFloat v[4]) {
     for (int i = 0; i < 3; i++) v[i] = MAX(0, MIN(1, v[i]));
 }
 static void CLDLabOf(UIColor *c, double *L, double *A, double *B);
+static UIColor *CLDMixRGB(UIColor *a, UIColor *b, CGFloat k) {
+    CGFloat p[4], q[4];
+    CLDRGBA(a, p); CLDRGBA(b, q);
+    return [UIColor colorWithRed:p[0] + (q[0] - p[0]) * k green:p[1] + (q[1] - p[1]) * k blue:p[2] + (q[2] - p[2]) * k alpha:1];
+}
 static double CLDLuminance(const CGFloat v[4]) { return 0.2126 * CLDLinear(v[0]) + 0.7152 * CLDLinear(v[1]) + 0.0722 * CLDLinear(v[2]); }
 // a translucent ground is judged over what usually lies under the mod's screens: the dark page or the light one
 static void CLDOpaque(UIColor *c, CGFloat v[4], BOOL lightBelow) {
@@ -405,14 +438,28 @@ static NSString *CLDHex6(UIColor *c) {
     [CLDSettings.shared setBool:NO forKey:@"theme.material"];
     [CLDSettings.shared flush];
 }
-+ (UIColor *)harmonicTurn:(CGFloat)turn chroma:(CGFloat)chroma darkTone:(CGFloat)tone {
-    BOOL light = CLDAppearanceLight();
-    if (light) { chroma *= 0.85; tone = tone < 38 ? tone + 8 : tone < 60 ? tone + 6 : MIN(92, tone + 5); }
-    UIColor *base = [self m3Seed];
++ (UIColor *)m3Base {   // the seed picked on the home card, else the accent
     NSInteger i = [self materialSeedIndex];
-    if (i > 0) base = [self colorFromHex:[[self materialSeeds][(NSUInteger)i] unsignedIntValue]];   // md3ThemeSeed
+    return i > 0 ? [self colorFromHex:[[self materialSeeds][(NSUInteger)i] unsignedIntValue]] : [self m3Seed];
+}
++ (UIColor *)harmonicTurn:(CGFloat)turn chroma:(CGFloat)chroma darkTone:(CGFloat)tone {
+    // 24.12: a middle tone stays as it is on the light page too. The reference lifts it by 6 and keeps its words white, which
+    // is under 4.5 : 1; at its own tone the words can stay white (inkOn: chose the dark ones for the lifted one).
+    if (CLDAppearanceLight()) { chroma *= 0.85; tone = tone < 38 ? tone + 8 : tone < 60 ? tone : MIN(92, tone + 5); }
+    UIColor *base = [self m3Base];
+    // 24.12: the turns were found for a green or a warm seed. From a blue one (SkyTok's own) they end in pink, so its pale
+    // tiles turn the other way, to ice, and the deep ones stop at indigo.
+    double L, A, B;
+    CLDLabOf(base, &L, &A, &B);
+    double hue = atan2(B, A) * 180 / M_PI;
+    if (hue < 0) hue += 360;
+    if (hue > 235 && hue < 335) turn = turn > 0 ? -turn : -turn * 0.6;
     return [self m3Tone:base chroma:chroma turn:turn tone:tone];
 }
+// 24.12: the home's banner. One tone in both themes, low enough for white words (4.5 : 1 and more whatever the hue).
++ (UIColor *)heroGround { return [self m3Tone:[self m3Base] chroma:46 turn:0 tone:48]; }
++ (UIColor *)heroPill { return CLDMixRGB([self colorFromHex:0x0A1018], [self m3Base], 0.15); }
++ (UIColor *)heroPillInk { return CLDMixRGB([self m3Tone:[self m3Base] chroma:40 turn:0 tone:84], UIColor.whiteColor, 0.25); }
 
 // 23.12 (owner: «баннер сверху слишком странные цвета, плашки снизу чёрные, должны быть цветным стеклом»): every coloured glass
 // of the menu is one hue — the accent's own; a black or grey accent has none, so its glass takes the brand's sky.
@@ -553,28 +600,33 @@ static NSString *CLDHex6(UIColor *c) {
 
 #pragma mark - Material 3 roles
 
+// 24.12 (owner: colours as the reference has them): the page, its cards and the words are neutral — the card is the page with
+// 4.5 % of black (white in the dark), the words TikTok's own ink; only what is chosen, pressed or drawn carries the accent.
+// 25.12 (Saved 338630: «ещё более контраст»): in the dark the card stands at tone 14.5 over a page of 5.5, as the reference's
+// surfaces do (container 14, a switch's empty track 24), and what lies on a card goes up with it.
 static const struct { uint32_t light, dark; } kRoles[CLDRoleCount] = {
-    [CLDRoleSurface]          = { 0xF3F6FB, 0x10151C }, [CLDRoleContainer]        = { 0xE6EBF3, 0x1A1E28 },
-    [CLDRoleContainerHigh]    = { 0xDCE6F3, 0x1E2535 }, [CLDRolePrimary]          = { 0x25589A, 0xA7C7FF },
-    [CLDRoleOnPrimary]        = { 0xFFFFFF, 0x132C50 }, [CLDRoleOnSurface]        = { 0x0F2A4D, 0xFAFBFF },
-    [CLDRoleOnSurfaceVariant] = { 0x47586E, 0xD4DBEA }, [CLDRolePrimaryContainer] = { 0xCDE4FF, 0x203A6A },
-    [CLDRoleOnContainer]      = { 0x183F73, 0xD9E8FF }, [CLDRoleSelection]        = { 0xA5CDFF, 0xA7C7FF },
-    [CLDRoleSelectionInk]     = { 0x123564, 0x132C50 }, [CLDRoleLilac]            = { 0xE0DEFF, 0xC5C4FF },
-    [CLDRoleLilacInk]         = { 0x20184D, 0x20184D }, [CLDRoleIndigo]           = { 0xD7D8FF, 0x3D417B },
-    [CLDRoleIndigoInk]        = { 0x262D6C, 0xE2E4FF }, [CLDRoleIce]              = { 0xBBDFFF, 0xBCDEFF },
-    [CLDRoleIceInk]           = { 0x152F46, 0x152F46 }, [CLDRoleSecondaryText]    = { 0x4D607B, 0xAEBED8 },
-    [CLDRoleDeep]             = { 0xF5FAFF, 0x0B234B }, [CLDRoleDeepIcon]         = { 0x184473, 0xC2DAFF },
-    [CLDRoleControlFill]          = { 0xD6E6FB, 0x29344B }, [CLDRoleControlHigh]      = { 0xCFDCF0, 0x282F41 },
-    [CLDRoleAccent]           = { 0x447BCD, 0x83ABF6 }, [CLDRoleHeroStart]        = { 0xC5E3FF, 0x6896E5 },
-    [CLDRoleHeroEnd]          = { 0x82B6F8, 0x355FA8 }, [CLDRoleHeroInk]          = { 0x102F57, 0xFFFFFF },
-    [CLDRoleTrackOn]          = { 0x275CA8, 0x244C89 }, [CLDRoleTrackOff]         = { 0xF8FBFF, 0x111824 },
-    [CLDRoleOutline]          = { 0x576E8D, 0x7286A9 }, [CLDRoleThumb]            = { 0xEAF5FF, 0xCBE1FF },
-    [CLDRoleThumbIcon]        = { 0x113D79, 0x123E79 }, [CLDRoleThumbOff]         = { 0x526984, 0x8799BC },
-    [CLDRoleThumbOffIcon]     = { 0xFFFFFF, 0x101A2F }, [CLDRolePreviewStart]     = { 0xD7EBFF, 0x324E81 },
-    [CLDRolePreviewEnd]       = { 0xBDD9FA, 0x202E4C }, [CLDRoleSheet]            = { 0xF3F6FB, 0x1E2535 },
-    [CLDRoleSlider]           = { 0xB6C9E1, 0x425479 }, [CLDRoleWave]             = { 0x3564A7, 0x699FF6 },
-    [CLDRoleTileSub]          = { 0x304765, 0xE0E8F7 }, [CLDRoleLinkChannel]      = { 0xB3D5FF, 0x203A6A },
-    [CLDRoleLinkSource]       = { 0xA3E4F3, 0x82D9E9 }, [CLDRoleFooterInk]        = { 0x405673, 0xB0BDCF },
+    [CLDRoleSurface]            = { 0xF2F3F6, 0x111215 },
+    [CLDRoleContainer]          = { 0xE7E8EB, 0x23252A },
+    [CLDRoleContainerHigh]      = { 0xD5DAE9, 0x32394B },
+    [CLDRolePrimary]            = { 0x25589A, 0xA7C7FF },
+    [CLDRoleOnPrimary]          = { 0xFFFFFF, 0x132C50 },
+    [CLDRoleOnSurface]          = { 0x161823, 0xFAFBFF },
+    [CLDRoleOnSurfaceVariant]   = { 0x565A65, 0xC8CBD4 },
+    [CLDRolePrimaryContainer]   = { 0xCDE4FF, 0x203A6A },
+    [CLDRoleOnContainer]        = { 0x183F73, 0xD9E8FF },
+    [CLDRoleSelection]          = { 0xA5CDFF, 0xA7C7FF },
+    [CLDRoleSelectionInk]       = { 0x123564, 0x132C50 },
+    [CLDRoleSecondaryText]      = { 0x5B5F6B, 0xB2B5C0 },
+    [CLDRoleControlFill]        = { 0xD6E6FB, 0x333D55 },
+    [CLDRoleControlHigh]        = { 0xCFDCF0, 0x394052 },
+    [CLDRoleOutline]            = { 0x667285, 0x7F8796 },
+    [CLDRolePreviewStart]       = { 0xD7EBFF, 0x324E81 },
+    [CLDRolePreviewEnd]         = { 0xBDD9FA, 0x202E4C },
+    [CLDRoleSheet]              = { 0xF2F3F6, 0x222328 },
+    [CLDRoleSlider]             = { 0xB6C9E1, 0x425479 },
+    [CLDRoleWave]               = { 0x3564A7, 0x699FF6 },
+    [CLDRoleFooterInk]          = { 0x50545F, 0xB6B9C3 },
+    [CLDRoleSheetRow]           = { 0xE7E8EB, 0x2E3036 },
 };
 static void CLDLabOf(UIColor *c, double *L, double *A, double *B) {
     CGFloat v[4];
@@ -622,7 +674,6 @@ BOOL CLDThemeStrongChanged(void) {   // YES once after the switch was turned
         case CLDRoleSecondaryText:    k = 0.70; break;
         case CLDRoleFooterInk:        k = 0.65; break;
         case CLDRoleOutline:          k = 0.60; break;
-        case CLDRoleThumbOff:         k = 0.55; break;
         default: return c;
     }
     CGFloat a[4], b[4];
@@ -639,6 +690,7 @@ BOOL CLDThemeStrongChanged(void) {   // YES once after the switch was turned
         case CLDRoleContainer:        return [CLDTheme colorFromHex:TokensFor(self.accent).surface];
         case CLDRoleSheet:
         case CLDRoleContainerHigh:    return [CLDTheme colorFromHex:TokensFor(self.accent).surface2];
+        case CLDRoleSheetRow:         return CLDMixRGB([CLDTheme colorFromHex:TokensFor(self.accent).surface2], [self rawTextPrimary], 0.06);
         case CLDRolePrimaryContainer: return [CLDTheme colorFromHex:TokensFor(self.accent).pillBg];
         case CLDRoleOnContainer:      return [CLDTheme readable:[CLDTheme colorFromHex:TokensFor(self.accent).pillFg] on:[self role:CLDRolePrimaryContainer light:light] min:4.5];
         case CLDRolePrimary:          return [CLDTheme readable:self.accentBright on:[self role:CLDRoleContainer light:light] min:4.5];
@@ -727,6 +779,11 @@ static UIFontWeight CLDWeightFor(CGFloat wght) {
 }
 - (UIFont *)menuTitleOfSize:(CGFloat)size weight:(UIFontWeight)weight {
     return CLDMenuFont(size, CLDWghtOf(weight)) ?: [self displayFontOfSize:size * CLDMenuTextScale() weight:weight];
+}
++ (UIFont *)font:(UIFont *)f times:(CGFloat)k {
+    CGFloat size = floor(f.pointSize * k * 100) / 100;
+    if (lround(f.pointSize * 1000) % 10 == 3) size += 0.003;
+    return [f fontWithSize:size] ?: f;
 }
 - (UIFont *)m3FontOfSize:(CGFloat)size wght:(CGFloat)wght {
     return CLDMenuFont(size, wght) ?: [self bodyFontOfSize:size * CLDMenuTextScale() weight:CLDWeightFor(wght)];

@@ -40,12 +40,18 @@ static void CLDCosCatalog(void) {
         dispatch_async(dispatch_get_main_queue(), ^{ gCatalog = m; for (UIView *h in gCosHeaders.objectEnumerator) [h setNeedsLayout]; });
     }] resume];
 }
+id CLDKeptFor(NSString *kind, NSString *uid);   // CLDProfileMusic.m: what the server said last, from the disk
+void CLDKeepFor(NSString *kind, NSString *uid, id what);
 NSDictionary *CLDCosmeticsFor(NSString *uid, UIView *header) {
     if (!uid.length) return nil;
     if (!gCos) { gCos = [NSMutableDictionary dictionary]; gCosAt = [NSMutableDictionary dictionary];
                  gCosHeaders = [NSMapTable strongToWeakObjectsMapTable]; gCosImages = CLDPictureCache(12); }
     CLDCosCatalog();
     if (header) [gCosHeaders setObject:header forKey:uid];
+    if (!gCos[uid] && !gCosAt[uid]) {
+        id kept = CLDKeptFor(@"cosmetics", uid);
+        if ([kept isKindOfClass:NSDictionary.class]) gCos[uid] = kept;
+    }
     double now = CFAbsoluteTimeGetCurrent();
     if (now - gCosAt[uid].doubleValue > 45) {
         gCosAt[uid] = @(now);
@@ -57,6 +63,7 @@ NSDictionary *CLDCosmeticsFor(NSString *uid, UIView *header) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 BOOL changed = ![gCos[uid] isEqualToDictionary:j];
                 gCos[uid] = j;
+                CLDKeepFor(@"cosmetics", uid, j);
                 if (changed) [[gCosHeaders objectForKey:uid] setNeedsLayout];
             });
         }] resume];
@@ -210,7 +217,7 @@ static CLDStickerEditor *gEditor;
         dispatch_async(dispatch_get_main_queue(), ^{
             [[UINotificationFeedbackGenerator new] notificationOccurred:code == 200 ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
             NSMutableDictionary *c = [gCos[me] ?: @{} mutableCopy];
-            if (code == 200) { c[@"layout"] = lay; gCos[me] = c; }
+            if (code == 200) { c[@"layout"] = lay; gCos[me] = c; CLDKeepFor(@"cosmetics", me, c); }
             else CLDLog(@"stickers: layout not saved (%ld)", (long)code);
             CLDStickerLayer *l = objc_getAssociatedObject(header, kCosLayerKey);
             l.sig = nil;

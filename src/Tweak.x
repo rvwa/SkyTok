@@ -28,6 +28,7 @@ static double CLDProcessAge(void) {
 void CLDKeychainFixInit(void);
 void CLDBundleIdentityInit(void);
 BOOL CLDModDisabled(void);
+BOOL CLDSafeOnly(void);
 
 %ctor {
     double modStart = CLDProcessAge();
@@ -37,7 +38,7 @@ BOOL CLDModDisabled(void);
         // 2.1.1 version gate: a revoked version keeps only what TikTok itself needs on a re-signed install
         // (keychain / app-group fallbacks) and installs no feature at all; CLDVersionGate shows the card.
         if (CLDModDisabled()) {
-            CLDLog(@"skytok %@: version revoked on the server — mod off, TikTok runs plain", CLDVersionString());
+            CLDLog(@"skytok %@: %@, TikTok runs plain", CLDVersionString(), CLDSafeOnly() ? @"two starts in a row ended in a crash, the mod is off for this run" : @"version revoked on the server, mod off");
             CLDAuthFixInit();
             CLDKeychainFixInit();
             return;
@@ -66,7 +67,9 @@ BOOL CLDModDisabled(void);
             @"profile.avatarSide" : @1,     // 0 as in TikTok, 1 left, 2 right
             @"typing.delete"      : @1,     // 2.1.9: deleted text turns to dust
             @"feature.profileBanner" : @YES,
-            @"feature.fillVideo"  : @YES,
+            // 24.12 (Saved 338133 after 337170: «видосы обрезаются… через оригинальный ТТ текст был виден полностью»): a tall
+            // video is shown whole, as TikTok shows it; filling the screen is a choice
+            @"feature.fillVideo"  : @NO,
             @"feature.loader"     : @YES,
             @"feature.accentTint" : @YES,
             // feature.seekWave: no default here, it follows the design (CLDSettings storedBoolForKey:, 24.12)
@@ -153,7 +156,12 @@ BOOL CLDModDisabled(void);
             @"streak.thresholdHours" : @8,
         }];
         // Always on since 0.3: no longer switchable in the menu (older installs may have them off).
-        // 24.12 (Saved 337170: «видосы огромные… за экран заходят»): feature.fillVideo is a switch of «Лента и видео» again.
+        // 24.12 (Saved 337170: «видосы огромные… за экран заходят»): feature.fillVideo is a switch of «Лента и видео» again, off
+        // unless chosen. A «yes» kept from before says nothing: the mod itself wrote it while there was no switch.
+        if (![CLDSettings.shared objectForKey:@"fillVideo.asked"]) {
+            [CLDSettings.shared setObject:@YES forKey:@"fillVideo.asked"];
+            if ([CLDSettings.shared boolForKey:@"feature.fillVideo"]) [CLDSettings.shared setObject:nil forKey:@"feature.fillVideo"];
+        }
         if (![CLDSettings.shared boolForKey:@"feature.loader"]) [CLDSettings.shared setBool:YES forKey:@"feature.loader"];
         // 0.69 (owner): no longer switches in the menu, always on — profile banner, PiP without a break,
         // comment repost. Read by their hooks as before.

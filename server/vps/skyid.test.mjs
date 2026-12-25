@@ -274,3 +274,47 @@ test("admin lookup (22.12): by SkyID number, TikTok UID or @handle; linking call
   assert.equal(await s.adminLookup("100000"), null, "below the first SkyID, not a known UID");
   assert.equal(await s.adminLookup(""), null);
 });
+
+test("24.12: a migrated TikTok gets the badge at the sign-in or when the mod asks, once; a SkyID nobody can enter gives none", async () => {
+  const t = setup();
+  const { s, badges } = t;
+  const r = await s.migrate([{ uid: "801", handle: "with_tg", nick: "A", tg: { id: "555", username: "a" } },
+    { uid: "802", handle: "no_way_in", nick: "B" }, { uid: "803", handle: "by_mod", nick: "C", tg: { id: "556", username: "c" } }], { dryRun: false });
+  assert.deepEqual(badges, [], "the migration itself gives nothing");
+  await tgLogin(s, "555");
+  assert.deepEqual(badges, [["give", "801", "skyid"]]);
+  await tgLogin(s, "555");
+  await s.modSeen(r.map["801"], "801");
+  assert.equal(badges.length, 1, "once");
+  await s.modSeen(r.map["802"], "802");
+  assert.equal(badges.length, 1, "unclaimed: linked from the mod, not here");
+  await s.modSeen(r.map["803"], "803");
+  assert.deepEqual(badges.at(-1), ["give", "803", "skyid"]);
+  assert.equal(await s.badgeRegistered(), 0);
+  assert.equal(badges.length, 2);
+});
+
+test("24.12: those who signed in before the rule get the badge at the server's start; a failed write is tried again", async () => {
+  let fail = true;
+  const got = [];
+  const t = setup({ badge: { give: async (uid) => { if (fail) throw new Error("disk"); got.push(uid); return true; }, take: async () => {} } });
+  await t.s.migrate([{ uid: "811", handle: "early", nick: "E", tg: { id: "557", username: "e" } }], { dryRun: false });
+  await tgLogin(t.s, "557");
+  assert.deepEqual(got, []);
+  fail = false;
+  assert.equal(await t.s.badgeRegistered(), 1);
+  assert.equal(await t.s.badgeRegistered(), 0);
+  assert.deepEqual(got, ["811"]);
+});
+
+test("24.12: every registered SkyID has the badge after the server's start, in one write; nobody's SkyID and a badge taken away stay as they are", async () => {
+  const writes = [];
+  const t = setup({ badge: { give: async () => true, take: async () => {}, giveAll: async (uids, id) => { writes.push([[...uids].sort(), id]); return uids.length; } } });
+  const r = await t.s.migrate([{ uid: "821", handle: "never_in", nick: "N", tg: { id: "561", username: "n" } }, { uid: "822", handle: "nobody", nick: "B" },
+    { uid: "823", handle: "too", nick: "T", tg: { id: "562", username: "t" } }, { uid: "824", handle: "had_it", nick: "H", tg: { id: "563", username: "h" } }], { dryRun: false });
+  await t.s.modSeen(r.map["824"], "824");
+  assert.equal(await t.s.badgeRegistered(), 2);
+  assert.deepEqual(writes, [[["821", "823"], "skyid"]]);
+  assert.equal(await t.s.badgeRegistered(), 0);
+  assert.equal(writes.length, 1);
+});

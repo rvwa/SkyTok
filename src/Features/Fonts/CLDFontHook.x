@@ -547,15 +547,40 @@ static void CLDUnfitBoldLine(UILabel *l) {
 }
 %end
 
+// 25.12 (Saved 338252: «текст в меню печати не применяется»): a field was given the chosen face only through -setFont:. TikTok
+// gives it as the attributes of the text to come and as ready attributed text, too, and what was typed then stood in
+// TikTok's face.
+BOOL CLDInVideoEditor(UIView *v);   // CLDTypingAnim.m: words on a video keep the face picked there
+static NSDictionary *CLDTypedFace(UIView *field, NSDictionary *attrs) {
+    UIFont *f = [attrs isKindOfClass:NSDictionary.class] ? attrs[NSFontAttributeName] : nil;
+    if (!gEnabled || ![f isKindOfClass:UIFont.class] || CLDInVideoEditor(field)) return attrs;
+    UIFont *ours = CLDAdjust(f);
+    if (ours == f) return attrs;
+    NSMutableDictionary *m = [attrs mutableCopy];
+    m[NSFontAttributeName] = ours;
+    return m;
+}
 %hook UITextView
 - (void)setFont:(UIFont *)font {
     %orig(CLDAdjust(font));
+}
+- (void)setAttributedText:(NSAttributedString *)text {
+    %orig(gEnabled && !CLDInVideoEditor((UIView *)self) ? CLDRefont(text) : text);
+}
+- (void)setTypingAttributes:(NSDictionary *)attrs {
+    %orig(CLDTypedFace((UIView *)self, attrs));
 }
 %end
 
 %hook UITextField
 - (void)setFont:(UIFont *)font {
     %orig(CLDAdjust(font));
+}
+- (void)setAttributedText:(NSAttributedString *)text {
+    %orig(gEnabled && !CLDInVideoEditor((UIView *)self) ? CLDRefont(text) : text);
+}
+- (void)setDefaultTextAttributes:(NSDictionary *)attrs {
+    %orig(CLDTypedFace((UIView *)self, attrs));
 }
 %end
 
@@ -595,7 +620,10 @@ static BOOL CLDLayoutWorse(id fresh, id orig) {
 }
 // 2.1.99 (owner: «текст в комментариях слишком маленький»): the steps went down to 70 %; now at most 10 % smaller, and a
 // text that still does not fit keeps TikTok's face at its own size
-static const CGFloat kCLDShrinkSteps[] = { 0.95, 0.9 };
+// 24.12 (Saved 337804: «шрифт не везде применяется теперь»): since the face is drawn at its real weight (2.1.195) its words are
+// 4 % wider, and more comments failed both steps and fell back to TikTok's face. A line of Nunito at 86 % is no taller than
+// TikTok's and its words no wider, so the third step fits every one of them (480 real texts, three widths: 2 % left before, 0 now).
+static const CGFloat kCLDShrinkSteps[] = { 0.95, 0.9, 0.86 };
 // 2.1.98 (owner: «не пофикшено, что комментарии обрезаются иногда, их даже не раскрыть, они обрезаны «…»»): a comment whose
 // text TikTok already built in the mod's face (its fonts were re-fonted at creation) skipped every check above, yet
 // TikTok sized its box in its own face's lines; the mod's taller lines lost the last one to «…» with no «ещё» to open it.
@@ -650,7 +678,8 @@ static NSString *CLDFitKey(id container, NSAttributedString *text, char tag) {
 static BOOL CLDFarTooLong(id layout, NSAttributedString *text) {
     @try {
         NSValue *vis = [layout valueForKey:@"visibleRange"];
-        if (![vis isKindOfClass:NSValue.class] || !text.length) return NO;
+        // 24.12 (Saved 337806: «даже смайлики обрезаются с …»): two big emoji of which one is shown are «50 %», yet they fit at 85 %
+        if (![vis isKindOfClass:NSValue.class] || text.length <= 24) return NO;
         return (double)vis.rangeValue.length / text.length < 0.55;
     } @catch (__unused NSException *e) {}
     return NO;
@@ -870,6 +899,35 @@ static id CLDRefontLayout(id layout) {
 
 // 2.1.1 version gate: a revoked version installs none of these hooks (explicit %ctor instead of Logos auto-init).
 BOOL CLDModDisabled(void);
+// For a report the user sends: the texts on screen that are not in the chosen face (class, place, font; never the words).
+NSString *CLDFontOdd(UIView *root) {
+    if (!gEnabled || !gFamily || !root) return nil;
+    NSMutableDictionary<NSString *, NSNumber *> *odd = [NSMutableDictionary dictionary];
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
+    NSUInteger texts = 0;
+    for (NSUInteger i = 0; i < queue.count && i < 4000; i++) {
+        UIView *v = queue[i];
+        if (v.hidden || v.alpha < 0.01) continue;
+        [queue addObjectsFromArray:v.subviews];
+        if (![v respondsToSelector:@selector(font)] || ![v respondsToSelector:@selector(text)]) continue;
+        @try {
+            id words = [(id)v text];
+            if (![words isKindOfClass:NSString.class] || ![words length]) continue;
+            NSAttributedString *at = [v respondsToSelector:@selector(attributedText)] ? [(id)v attributedText] : nil;
+            UIFont *f = [at isKindOfClass:NSAttributedString.class] && at.length ? [at attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] : nil;
+            if (![f isKindOfClass:UIFont.class]) f = [(id)v font];
+            if (![f isKindOfClass:UIFont.class]) continue;
+            texts++;
+            if (!CLDIsTextFont(f) || CLDIsOurFace(f)) continue;
+            NSString *k = [NSString stringWithFormat:@"%@ in %@: %@ %.1f", NSStringFromClass(v.class), NSStringFromClass(v.superview.class), f.fontName, f.pointSize];
+            odd[k] = @(odd[k].integerValue + 1);
+        } @catch (__unused NSException *e) {}
+    }
+    NSMutableString *o = [NSMutableString stringWithFormat:@"%lu text(s), chosen %@, ×%.2f\n", (unsigned long)texts, gFamily == 4 ? gCustomFamily : @(gFamily), gScale];
+    NSUInteger n = 0;
+    for (NSString *k in odd) { if (n++ >= 14) break; [o appendFormat:@"%@ ×%@\n", k, odd[k]]; }
+    return o;
+}
 // 2.1.104 (owner: «шрифт в комментариях мелкий слишком!!!», twice): since 2.1.85 a comment keeps TikTok's size, so with
 // the mod's text at 120 % the comments were the smallest text in the app. The size is now raised where TikTok takes it
 // itself (+[AWECommentPanelBaseCellConfiguration commentFontSize] / commentTextFont): TikTok measures the rows, the fold

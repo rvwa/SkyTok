@@ -75,7 +75,7 @@ export function imageType(buf) {
  * @param {Function} [o.fetch]               for Google (tests pass their own)
  * @param {Function} [o.jwtVerify]           (idToken, {issuer, audience}) → payload; default: jose + Google's JWKS
  * @param {Function} [o.modVerified]         (uid, token) → bool — the mod's x-skytok-verify
- * @param {object}   [o.badge]               {give(uid, id), take(uid, id)} — the «SkyID» badge on a TikTok profile
+ * @param {object}   [o.badge]               {give(uid, id), take(uid, id), giveAll(uids, id)?} — the «SkyID» badge on a TikTok profile
  * @param {Function} [o.event]               news for the owner's bot
  * @param {Function} [o.now]
  */
@@ -156,6 +156,7 @@ export function createSkyID({ dir, origin = "https://skytok.site", site = origin
     const s = { id: rand(9), sky, created: t, seen: t, auth_at: t, kind, agent: String(agent || "").slice(0, 120) };
     await write(`sess/${sha(token)}.json`, s);
     await journal(sky, { op: "session", kind });
+    await giveBadge(sky);
     return token;
   }
   async function session(token) {
@@ -392,6 +393,50 @@ export function createSkyID({ dir, origin = "https://skytok.site", site = origin
     const a = await account(id);
     return !!a && a.status === "active" && !!a.run && !!a.legacy_uid && (await methods(id)).length === 0;
   }
+  // 24.12 (owner, Saved 337664: «некоторым людям бейджик скай айди не выдался и не выдается»): only a link confirmed on the
+  // site gave the «SkyID» badge. The TikToks the migration had linked by itself never got it, and could not: the mod shows
+  // them as linked and has nothing to confirm. The badge is due once the SkyID is somebody's: at a sign-in, and when the
+  // mod asks about its own TikTok. `badged` on the TikTok says it was given: one the owner took away does not come back.
+  async function giveBadge(sky, only = null) {   // inside serial()
+    const a = await account(sky);
+    if (!a || a.status !== "active" || await unclaimed(sky)) return 0;
+    const list = await tiktoks(sky);
+    let given = 0, marked = false;
+    for (const t of list) {
+      if (t.badged || (only && t.uid !== only)) continue;
+      const did = await badge.give(t.uid, "skyid").catch((e) => { console.error("skyid badge give:", e.message); return null; });
+      if (did === null) continue;   // tried again next time
+      t.badged = iso(); marked = true;
+      if (did !== false) given++;
+    }
+    if (marked) await write(`tiktok/${sky}.json`, list);
+    return given;
+  }
+  const modSeen = (sky, uid) => serial(() => giveBadge(sky, uid));
+  // Once at the server's start. 24.12 (owner, Saved 337795: «у всех людей, зарегистрированных в скай айди, должен появиться бейдж,
+  // кто зареган, но бейджа нету, выдай»): every SkyID somebody can enter, signed in since or not. All of them in one write.
+  const badgeRegistered = () => serial(async () => {
+    let names = [];
+    try { names = (await fsp.readdir(f("ids"))).filter((n) => n.endsWith(".json")); } catch {}
+    const due = [];
+    for (const n of names) {
+      const sky = n.slice(0, -5), a = await account(sky);
+      if (!a || a.status !== "active" || (await methods(sky)).length === 0) continue;
+      const uids = (await tiktoks(sky)).filter((t) => !t.badged).map((t) => t.uid);
+      if (uids.length) due.push([sky, new Set(uids)]);
+    }
+    if (!due.length) return 0;
+    const all = due.flatMap(([, uids]) => [...uids]);
+    let given = 0;
+    if (badge.giveAll) given = await badge.giveAll(all, "skyid");   // throws: nothing is marked, tried again at the next start
+    else for (const uid of all) if (await badge.give(uid, "skyid") !== false) given++;
+    for (const [sky, uids] of due) {
+      const list = await tiktoks(sky);
+      for (const t of list) if (uids.has(t.uid)) t.badged = iso();
+      await write(`tiktok/${sky}.json`, list);
+    }
+    return given;
+  });
   async function absorbInto(from, into, why) {   // inside serial()
     const src = await account(from), dst = await account(into);
     if (!src || !dst || from === into) return { error: "not_found" };
@@ -692,7 +737,7 @@ export function createSkyID({ dir, origin = "https://skytok.site", site = origin
     account, methods, tiktoks, publicOf, full, session, openSession, sessionsOf, closeSession, closeSessions, providerReady,
     tgStart, tgConfirm, tgPoll, tgCancel, googleStart, googleCallback,
     saveProfile, setAvatar, avatarFile, usernameFree, removeMethod,
-    linkRequest, linkState, linkView, linkConfirm, detachTikTok, skyOfTikTok, adminLookup, rightsView, grantRight, revokeRight, unclaimed, absorb,
+    linkRequest, linkState, linkView, linkConfirm, detachTikTok, skyOfTikTok, adminLookup, rightsView, grantRight, revokeRight, unclaimed, absorb, modSeen, badgeRegistered,
     deactivate, reactivate, deleteAccount, migrate, rollback, serial, journal,
     modVerified,
   };

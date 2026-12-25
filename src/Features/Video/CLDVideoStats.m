@@ -161,6 +161,7 @@ static NSString *CLDVSCompact(long long n) {
     NSString *num = fmod(r, 1) == 0 ? [NSString stringWithFormat:@"%.0f", r] : CLDVSDec(r, 1);
     return [NSString stringWithFormat:@"%@ %@", num, units[u]];
 }
+NSString *CLDShortCount(long long n) { return CLDVSCompact(n); }   // for the sound page too
 static NSString *CLDVSPct(double part, double play) {
     if (play <= 0 || part < 0) return @"—";
     return [CLDVSDec(100.0 * part / play, 2) stringByAppendingString:@"%"];

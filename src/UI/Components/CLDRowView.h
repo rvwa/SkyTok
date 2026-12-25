@@ -16,6 +16,7 @@
 // 24.12: how far the switch has got (0 off … 1 on), and a switch made anew going on from there: a page built again by the
 // switch's own tap cut its movement short
 @property (nonatomic, readonly) CGFloat travelled;
+- (void)lean:(BOOL)held;   // the look under the finger, for a row that turns the switch wherever it is tapped
 - (void)goOnFrom:(CGFloat)travelled;
 @end
 
@@ -54,11 +55,15 @@ typedef NS_ENUM(NSInteger, CLDRowTrailing) {
 // 0.70: a small live picture of the setting (CLDMiniPreview), right before the value / chevron.
 @property (nonatomic, strong) UIView *preview;
 @property (nonatomic, strong) UIColor *mark;      // 23.12: a colour's row — a dot of it before the value
-@property (nonatomic, copy) NSString *corner;     // 23.12: a small sign in the corner of the row's block (CLDSparkChip)
-@property (nonatomic) CGFloat m3Tall;     // 23.12: the height the page's frame gives its rows (0: the usual); more words make it taller
-@property (nonatomic) BOOL m3Quiet;      // 23.12: Material 3 — the name alone, the words about it stay in «Что это»
 @property (nonatomic, strong) UIImage *face;      // 23.12: a person's round picture before the value
 @property (nonatomic, strong) UIImage *picture;   // 23.12: a picture of its own in place of the symbol's block
+// 25.12 (owner: «если функция вырублена, то более тёмной становятся её настройки»): the row is a setting of the function with this
+// switch. While that is off the row stands back, its words paler and its tile nearer to the page; it still takes taps. A row
+// may have more than one. See CLDNeeds.h for the key and the block.
+- (void)cornersFrom:(CLDRowView *)old;   // the page was built again: the tile's corners go on from the old row's to their own
+- (void)needs:(NSString *)key;
+- (void)needs:(NSString *)key when:(BOOL (^)(void))on;
+@property (nonatomic, readonly) BOOL dependent;
 - (void)applyTheme;
 // 2.1.24 (owner: «меню как у эталона 1:1, Material 3»): in Material 3 a row is one tile of its list — its own fill, large
 // corners at the ends of the list and small ones inside, which spring round while the finger holds it.
@@ -83,6 +88,7 @@ typedef NS_ENUM(NSInteger, CLDRowTrailing) {
 @property (nonatomic, copy) void (^onPick)(NSInteger i);
 @property (nonatomic) BOOL tabs;   // 23.12: Material 3 — a page's tabs (48 high): the chosen one a primary pill
 @property (nonatomic) BOOL foot;   // the tabs' second line: its large corners are at the bottom
+@property (nonatomic) BOOL apart;  // 24.12: Material 3 — buttons of their own, 6 apart (the look card's designs)
 @property (nonatomic, strong) UIColor *ground;   // 23.12: Liquid Glass — the coloured glass it stands on; nil: the page
 @end
 
