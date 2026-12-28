@@ -1,0 +1,36 @@
+name: Build SkyTok
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git curl unzip zip ldid fakeroot dpkg perl libtinfo5 libncurses5
+
+      - name: Install Theos and iOS SDK
+        run: |
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          curl -fsSL https://github.com/theos/sdks/archive/refs/heads/master.zip -o /tmp/sdks.zip
+          unzip -q /tmp/sdks.zip -d /tmp
+          cp -r /tmp/sdks-master/*.sdk "$HOME/theos/sdks/"
+
+      - name: Run SkyTok build.sh
+        run: |
+          chmod +x build/*.sh
+          bash build/build.sh
+
+      - name: Upload built artifacts (.dylib / .deb)
+        uses: actions/upload-artifact@v4
+        with:
+          name: skytok-artifacts
+          path: |
+            src/.theos/obj/**/*.dylib
+            src/packages/*.deb
