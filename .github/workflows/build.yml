@@ -5,15 +5,13 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential git curl unzip zip ldid fakeroot dpkg perl libtinfo5 libncurses5
+        run: brew install ldid xz dpkg fakeroot
 
       - name: Install Theos and iOS SDK
         run: |
