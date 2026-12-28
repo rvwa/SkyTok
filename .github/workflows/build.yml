@@ -5,13 +5,17 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install build dependencies
-        run: brew install ldid xz dpkg fakeroot
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git curl unzip zip fakeroot dpkg perl libtinfo6 libncurses6
+          sudo curl -fsSL https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64 -o /usr/local/bin/ldid
+          sudo chmod +x /usr/local/bin/ldid
 
       - name: Install Theos and iOS SDK
         run: |
