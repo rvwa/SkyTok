@@ -24,10 +24,15 @@ jobs:
           unzip -q /tmp/sdks.zip -d /tmp
           cp -r /tmp/sdks-master/*.sdk "$HOME/theos/sdks/"
 
-      - name: Run SkyTok build.sh
+      - name: Run SkyTok build
         run: |
-          chmod +x build/*.sh
-          bash build/build.sh
+          export THEOS="$HOME/theos"
+          cd src
+          make clean >/dev/null 2>&1 || true
+          make FINALPACKAGE=1
+          echo "--- artifacts ---"
+          find .theos/obj -name '*.dylib' -exec sh -c 'echo "$1"; file "$1"' _ {} \;
+          find packages -name '*.deb' 2>/dev/null -exec ls -la {} \; || true
 
       - name: Upload built artifacts (.dylib / .deb)
         uses: actions/upload-artifact@v4
