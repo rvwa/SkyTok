@@ -19,12 +19,10 @@ jobs:
 
       - name: Install Theos, iOS Toolchain, and SDK
         run: |
-          sudo apt-get install -y xz-utils lzma
+          sudo apt-get install -y xz-utils
           git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
-          mkdir -p "$HOME/theos/toolchain/linux/iphone"
-          curl -fsSL https://github.com/sbingner/llvm-project/releases/latest/download/linux-ios-arm64e-clang-toolchain.tar.lzma -o /tmp/toolchain.tar.lzma
-          tar -xf /tmp/toolchain.tar.lzma -C /tmp
-          mv /tmp/ios-arm64e-clang-toolchain/* "$HOME/theos/toolchain/linux/iphone/"
+          mkdir -p "$HOME/theos/toolchain"
+          curl -fsSL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz | tar -xJ -C "$HOME/theos/toolchain"
           curl -fsSL https://github.com/theos/sdks/archive/refs/heads/master.zip -o /tmp/sdks.zip
           unzip -q /tmp/sdks.zip -d /tmp
           cp -r /tmp/sdks-master/*.sdk "$HOME/theos/sdks/"
@@ -43,6 +41,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: skytok-artifacts
+          include-hidden-files: true
           path: |
             src/.theos/obj/**/*.dylib
             src/packages/*.deb
